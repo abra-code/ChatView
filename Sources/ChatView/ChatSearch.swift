@@ -34,8 +34,8 @@ public struct ChatSearchScope: OptionSet, Sendable, Hashable, Codable {
     public static let messages = ChatSearchScope(rawValue: 1 << 0)
     /// Streamed reasoning (thought items).
     public static let thoughts = ChatSearchScope(rawValue: 1 << 1)
-    /// Tool-call titles and their Markdown detail text (the expanded card's body). The card's raw
-    /// input / output code blocks and a diff are not searched.
+    /// Tool-call titles, their Markdown detail text (the expanded card's body), and the card's raw
+    /// input / output code blocks. A diff is not searched.
     public static let toolCalls = ChatSearchScope(rawValue: 1 << 2)
 
     public static let `default`: ChatSearchScope = [.messages]
@@ -48,6 +48,8 @@ public enum ChatSearchField: String, Sendable, Codable {
     case title      // a tool-call title
     case caption    // a system / error / session / member / call caption
     case fileName   // a file item's name
+    case input      // a tool call's raw input (the card's monospaced Input block)
+    case output     // a tool call's raw output (the card's monospaced Output block)
 }
 
 /// One hit: the item, the field, the UTF-16 range in that field's displayed text, and a snippet.
@@ -140,7 +142,13 @@ public enum ChatSearch {
             fields.append((.title, call.title))
             // The card renders the detail through the same cap the search must honor: text past the
             // cap is not on screen, so a hit there could not be highlighted.
-            fields.append((.body, ToolDetailText.capped(call.contentText)))
+            fields.append((.body, ToolDetailText.capped(ToolDetailText.body(of: call))))
+            if let rawInput = call.rawInput {
+                fields.append((.input, ToolDetailText.capped(rawInput)))
+            }
+            if let rawOutput = call.rawOutput {
+                fields.append((.output, ToolDetailText.capped(rawOutput)))
+            }
         case .image(let item):
             // A photo's caption is a body like a message's; a photo without one shows no text.
             guard scope.contains(.messages), let caption = item.caption else {

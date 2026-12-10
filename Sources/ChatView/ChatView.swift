@@ -469,6 +469,8 @@ public struct ChatView: View {
                         showsDiff: config.surfaces.diffs != .hidden,
                         titleFind: store.find.ranges(for: call.id, field: .title),
                         detailHighlights: store.find.highlights(for: call.id, style: chatFindStyle),
+                        inputFind: store.find.ranges(for: call.id, field: .input),
+                        outputFind: store.find.ranges(for: call.id, field: .output),
                         remoteImages: config.remoteImages)
         case .image(let item):
             ImageRow(role: item.role, image: item.image, config: config)
@@ -1594,6 +1596,13 @@ private struct SessionStatusBar: View {
 enum ToolDetailText {
     static let cap = 4000
 
+    /// The Markdown body a card shows. Empty when it only repeats the raw output: agents often send a
+    /// command's output as both, and rendering it as Markdown turns a script's "#" comments into
+    /// headings and folds its lines together. The monospaced Output block already shows it.
+    static func body(of call: ToolCallModel) -> String {
+        call.contentText == call.rawOutput ? "" : call.contentText
+    }
+
     static func capped(_ text: String) -> String {
         // UTF-16 length: `count` walks every grapheme of a megabyte read, twice, before the cap applies.
         let length = text.utf16.count
@@ -1622,6 +1631,8 @@ private struct ToolCallRow: View {
     let showsDiff: Bool   // surfaces.diffs != .hidden
     let titleFind: (ranges: [NSRange], current: Int?)?
     let detailHighlights: RichTextHighlights?
+    let inputFind: (ranges: [NSRange], current: Int?)?
+    let outputFind: (ranges: [NSRange], current: Int?)?
     let remoteImages: ChatConfiguration.RemoteImages
     @State private var expanded = false
 
@@ -1635,7 +1646,7 @@ private struct ToolCallRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // The current hit is in the folded detail: open the card so the reader lands on it. `initial:
         // true` for the lazy row materialized by the scroll to its hit (see ThoughtRow).
-        .onChange(of: detailHighlights?.current != nil, initial: true) { _, isCurrent in
+        .onChange(of: hasCurrentDetailHit, initial: true) { _, isCurrent in
             if isCurrent && hasDetail {
                 expanded = true
             }
@@ -1680,8 +1691,8 @@ private struct ToolCallRow: View {
 
     @ViewBuilder
     private var detail: some View {
-        if !call.contentText.isEmpty {
-            RichText(markdown: ToolDetailText.capped(call.contentText)).findHighlights(detailHighlights)
+        if !ToolDetailText.body(of: call).isEmpty {
+            RichText(markdown: ToolDetailText.capped(ToolDetailText.body(of: call))).findHighlights(detailHighlights)
                 .remoteImages(remoteImages.richText)
         }
         if showsDiff, let diff = call.diff {
@@ -1691,11 +1702,16 @@ private struct ToolCallRow: View {
             DiffView(oldText: diff.oldText ?? "", newText: diff.newText)
         }
         if let rawInput = call.rawInput {
-            labeledCode("Input", ToolDetailText.capped(rawInput))
+            labeledCode("Input", ToolDetailText.capped(rawInput), find: inputFind)
         }
         if let rawOutput = call.rawOutput {
-            labeledCode("Output", ToolDetailText.capped(rawOutput))
+            labeledCode("Output", ToolDetailText.capped(rawOutput), find: outputFind)
         }
+    }
+
+    /// The current find hit is in the detail: the Markdown body or a raw input / output block.
+    private var hasCurrentDetailHit: Bool {
+        detailHighlights?.current != nil || inputFind?.current != nil || outputFind?.current != nil
     }
 
     private var hasDetail: Bool {
@@ -1703,15 +1719,16 @@ private struct ToolCallRow: View {
     }
 
     @ViewBuilder
-    private func labeledCode(_ title: String, _ text: String) -> some View {
+    private func labeledCode(_ title: String, _ text: String,
+                             find: (ranges: [NSRange], current: Int?)?) -> some View {
         Text(title)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
-        codeBlock(text)
+        codeBlock(text, find: find)
     }
 
-    private func codeBlock(_ text: String) -> some View {
-        Text(text)
+    private func codeBlock(_ text: String, find: (ranges: [NSRange], current: Int?)? = nil) -> some View {
+        ChatHighlightedText(text, find: find)
             .font(.system(.caption, design: .monospaced))
             .textSelection(.enabled)
             .padding(6)

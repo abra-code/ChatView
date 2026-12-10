@@ -136,6 +136,18 @@ final class ChatFindTests: XCTestCase {
         XCTAssertEqual(thoughtsOnly.map(\.itemID), ["t1"])
     }
 
+    func testRawInputAndOutputAreSearchedAndARepeatedBodyIsNot() {
+        // An agent that sends a command's output as both content and raw output: the card draws only
+        // the monospaced Output block, so the hit is there, as displayed (no Markdown rendering).
+        let output = "# fox comment\nline two"
+        let call = ToolCallModel(id: "c9", title: "run", kind: .execute, status: .completed,
+                                 contentText: output, rawInput: "{\"command\":\"cat fox.py\"}", rawOutput: output)
+        let hits = ChatSearch.matches(in: [.toolCall(call)], query: "fox", scope: .all)
+        XCTAssertEqual(hits.map(\.field), [.input, .output])
+        XCTAssertEqual(hits[1].range, NSRange(location: 2, length: 3))
+        XCTAssertEqual(ToolDetailText.body(of: call), "")
+    }
+
     func testBodyRangesAreInTheRenderedTextTheViewHighlights() {
         // "**fox**" renders as "fox": the range must address the rendered string, not the Markdown.
         let hit = ChatSearch.matches(in: [items[0]], query: "fox")[0]
