@@ -141,11 +141,17 @@ enum ChatViewDiagnostics {
 
     /// One geometry sample and what the pin state machine did with it. Goes to os_log AND stderr:
     /// stderr keeps a redirected run readable, and survives a crash without a log-stream attached.
+    /// `scrollView` is the backing scroll view's own geometry (ChatTranscriptScroller.traceGeometry),
+    /// evaluated only while the trace is on.
     static func pinSample(decision: String, pinned: Bool, distanceFromBottom: CGFloat,
-                          contentHeight: CGFloat, containerHeight: CGFloat, userScrollUp: CGFloat) {
+                          contentHeight: CGFloat, containerHeight: CGFloat, userScrollUp: CGFloat,
+                          scrollView: @autoclosure () -> String? = nil) {
         guard pinTraceEnabled else { return }
-        let line = "pin \(decision) pinned=\(pinned) gap=\(fmt(distanceFromBottom)) "
+        var line = "pin \(decision) pinned=\(pinned) gap=\(fmt(distanceFromBottom)) "
             + "content=\(fmt(contentHeight)) container=\(fmt(containerHeight)) up=\(fmt(userScrollUp))"
+        if let geometry = scrollView() {
+            line += " " + geometry
+        }
         pinLog.debug("\(line, privacy: .public)")
         FileHandle.standardError.write(Data("[pin] \(line)\n".utf8))
     }

@@ -85,6 +85,16 @@ final class ChatTranscriptScroller {
         scrollView.autohidesScrollers = (scrollView.scrollerStyle == .overlay)
     }
 
+    /// The scroll view's own geometry, for the pin trace only (CHATVIEW_PIN_TRACE): document height and
+    /// the clip view's origin and height. Beside the transcript stack's own numbers it shows which of the
+    /// two a blank area below the content comes from. Nil before the finder has attached.
+    func traceGeometry() -> String? {
+        guard let scrollView, let document = scrollView.documentView else { return nil }
+        let clip = scrollView.contentView.bounds
+        return String(format: "doc=%.1f clipY=%.1f clipH=%.1f",
+                      document.frame.height, clip.origin.y, clip.height)
+    }
+
     /// Scrolls the viewport to the bottom of the content. Returns false when there is no scroll view to
     /// move, or when it is not the shape this assumes - before the finder has attached, or if a future
     /// SwiftUI stops backing ScrollView with a flipped-document NSScrollView - so the caller can fall
@@ -258,6 +268,8 @@ final class ChatTranscriptScroller {
 
     /// No-op: the scroller-width loop is an AppKit legacy-scroller behavior with no UIKit equivalent.
     func stabilizeScrollerWidth() {}
+
+    func traceGeometry() -> String? { nil }
 }
 
 #endif

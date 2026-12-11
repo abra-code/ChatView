@@ -398,7 +398,8 @@ public struct ChatView: View {
         ChatViewDiagnostics.pinSample(decision: "\(decision)", pinned: isPinnedToBottom,
                                       distanceFromBottom: distanceFromBottom, contentHeight: contentHeight,
                                       containerHeight: containerHeight,
-                                      userScrollUp: pinTracker.lastUserScrollUp)
+                                      userScrollUp: pinTracker.lastUserScrollUp,
+                                      scrollView: scroller.traceGeometry())
         switch decision {
         case .ignore, .keep:
             break
