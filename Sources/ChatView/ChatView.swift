@@ -206,7 +206,7 @@ public struct ChatView: View {
                         if isAwaitingReply && awaitingLongEnough {
                             awaitingIndicator
                         }
-                        bottomSentinel(viewport: viewport)
+                        bottomSentinel
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -217,6 +217,9 @@ public struct ChatView: View {
                     // effect). On the vstack rather than in it, so a lazy row scrolling off screen can
                     // never take the reference with it.
                     .background(transcriptScrollViewFinder)
+                    // The pin's geometry (see transcriptMetrics). On the vstack for the same reason:
+                    // a lazy row, the bottom sentinel included, stops reporting once off screen.
+                    .background(transcriptMetrics(viewport: viewport))
                 }
                 .trackScrolledToBottom { distanceFromBottom, contentHeight, containerHeight in
                     updatePin(distanceFromBottom: distanceFromBottom,
@@ -330,28 +333,35 @@ public struct ChatView: View {
         #endif
     }
 
-    /// The bottom-of-content marker: the scroll anchor plus, for the pre-macOS-15 fallback path, a
-    /// GeometryReader that reports the transcript geometry the pin update needs - how far the bottom is
-    /// below the fold, plus the content and container heights so a growth/resize can be told from a
-    /// user scroll (the same three values `onScrollGeometryChange` yields directly on macOS 15+).
-    private func bottomSentinel(viewport: GeometryProxy) -> some View {
+    /// The bottom-of-content marker: the scrollTo target for "the bottom". Reports nothing - a lazy row
+    /// is discarded once it scrolls off screen, so the pin's geometry comes from transcriptMetrics.
+    private var bottomSentinel: some View {
         Color.clear
             .frame(height: 1)
             .id(bottomAnchor)
-            .background(
-                GeometryReader { marker in
-                    Color.clear.preference(
-                        key: SentinelMetricsKey.self,
-                        value: SentinelMetrics(
-                            // Points of content below the fold: marker sits at the very bottom of the
-                            // content, so its global maxY beyond the viewport's is the overshoot.
-                            distanceFromBottom: marker.frame(in: .global).maxY - viewport.frame(in: .global).maxY,
-                            // The marker's y in the scroll-invariant content space is the total content
-                            // height (it is the last element); grows as messages stream in.
-                            contentHeight: marker.frame(in: .named(ChatViewDiagnostics.transcriptSpace)).maxY,
-                            containerHeight: viewport.size.height))
-                }
-            )
+    }
+
+    /// Reports the transcript geometry the pin update needs, as a SentinelMetricsKey preference, from
+    /// a background on the whole content stack (always present, unlike any lazy row): how far its
+    /// bottom is below the fold, its height, and the viewport height - the three values
+    /// onScrollGeometryChange would give.
+    ///
+    /// Deliberately NOT onScrollGeometryChange. Its action dispatcher requests an immediate extra update
+    /// whenever the reported value changes, and while an answer streams, collapsing a tool card can leave
+    /// the transcript settling on a different height on each pass (one line of rewrap either way). Each
+    /// difference then bought another pass in the same frame until AppKit gave up with "more Update
+    /// Constraints in Window passes than there are views in the window" (NSGenericException). A
+    /// preference is delivered within the update already running, so the same wobble costs at most a
+    /// frame of jitter.
+    private func transcriptMetrics(viewport: GeometryProxy) -> some View {
+        GeometryReader { content in
+            Color.clear.preference(
+                key: SentinelMetricsKey.self,
+                value: SentinelMetrics(
+                    distanceFromBottom: content.frame(in: .global).maxY - viewport.frame(in: .global).maxY,
+                    contentHeight: content.size.height,
+                    containerHeight: viewport.size.height))
+        }
     }
 
     /// A bottom-trailing pill that returns to (and re-pins) the latest entry.
@@ -378,8 +388,8 @@ public struct ChatView: View {
     /// resizing both push the bottom off screen but are NOT the user reading back, so they chase the
     /// new bottom rather than unpin; only a genuine user scroll-up releases the pin. `distanceFromBottom`
     /// is points of content below the fold (<= threshold means the latest entry is on screen).
-    /// Runs inside the layout pass (onScrollGeometryChange), so the chase it triggers is deferred a
-    /// runloop turn through ChatScrollChaser - never a synchronous scrollTo from here.
+    /// Called from the SentinelMetricsKey preference handler, mid view update, so the chase it triggers
+    /// is deferred a runloop turn through ChatScrollChaser - never a synchronous scrollTo from here.
     private func updatePin(distanceFromBottom: CGFloat, contentHeight: CGFloat,
                            containerHeight: CGFloat, proxy: ScrollViewProxy) {
         let decision = pinTracker.decide(isPinned: isPinnedToBottom, distanceFromBottom: distanceFromBottom,
@@ -1033,23 +1043,27 @@ public struct ChatView: View {
 
 // MARK: - Scroll-to-bottom tracking
 
-/// The transcript geometry the pin update consumes on the pre-macOS-15 fallback path (the macOS 15+
-/// path gets the same three values straight from `onScrollGeometryChange`). Emitted by the bottom
-/// sentinel; the last (bottom-most) sentinel wins. The default encodes "the bottom is far off screen":
-/// when the LazyVStack de-materializes the off-screen sentinel (the user scrolled far up, so the view
-/// is already unpinned), the pin update sees a huge distance and simply stays unpinned - it never
-/// re-pins and yanks the reader back on the next streaming delta.
-private struct SentinelMetrics: Equatable, Sendable {
+/// The transcript geometry the pin update consumes, emitted by ChatView.transcriptMetrics. The default
+/// encodes "the bottom is far off screen", so a pass with no emitter (before the first layout) reads as
+/// not actionable and never re-pins or yanks the reader.
+struct SentinelMetrics: Equatable, Sendable {
     var distanceFromBottom: CGFloat
     var contentHeight: CGFloat
     var containerHeight: CGFloat
 }
 
-private struct SentinelMetricsKey: PreferenceKey {
+struct SentinelMetricsKey: PreferenceKey {
     static let defaultValue = SentinelMetrics(distanceFromBottom: .greatestFiniteMagnitude,
                                               contentHeight: 0, containerHeight: 0)
+    /// Keeps the real sample. Siblings that set no value contribute the default implicitly, and a
+    /// `.background` is combined BEFORE the content it sits behind, so a plain last-wins rule let the
+    /// transcript's rows overwrite transcriptMetrics with the default on every pass and the pin never
+    /// saw a sample. The default (containerHeight 0) therefore never replaces a value.
     static func reduce(value: inout SentinelMetrics, nextValue: () -> SentinelMetrics) {
-        value = nextValue()
+        let next = nextValue()
+        if next.containerHeight > 0 {
+            value = next
+        }
     }
 }
 
@@ -1064,28 +1078,14 @@ private struct ScrolledNearTopKey: PreferenceKey {
 }
 
 private extension View {
-    /// Reports the transcript geometry the pin update needs on every scroll / layout change: distance
-    /// of the bottom below the fold, plus the content and container heights (so a growth / resize can
-    /// be told from a user scroll). Uses the precise `onScrollGeometryChange` on macOS 15+ / iOS 18+ /
-    /// visionOS 2+, and the `SentinelMetricsKey` preference (emitted by the bottom sentinel) otherwise.
-    @ViewBuilder
+    /// Delivers the transcript geometry (see ChatView.transcriptMetrics) to the pin update on every
+    /// scroll / layout change: distance of the bottom below the fold, plus the content and container
+    /// heights (so a growth / resize can be told from a user scroll).
     func trackScrolledToBottom(
         update: @escaping (_ distanceFromBottom: CGFloat, _ contentHeight: CGFloat, _ containerHeight: CGFloat) -> Void
     ) -> some View {
-        if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *) {
-            onScrollGeometryChange(for: SentinelMetrics.self) { geometry in
-                SentinelMetrics(
-                    distanceFromBottom: geometry.contentSize.height
-                        - (geometry.contentOffset.y + geometry.containerSize.height),
-                    contentHeight: geometry.contentSize.height,
-                    containerHeight: geometry.containerSize.height)
-            } action: { _, metrics in
-                update(metrics.distanceFromBottom, metrics.contentHeight, metrics.containerHeight)
-            }
-        } else {
-            onPreferenceChange(SentinelMetricsKey.self) { metrics in
-                update(metrics.distanceFromBottom, metrics.contentHeight, metrics.containerHeight)
-            }
+        onPreferenceChange(SentinelMetricsKey.self) { metrics in
+            update(metrics.distanceFromBottom, metrics.contentHeight, metrics.containerHeight)
         }
     }
 

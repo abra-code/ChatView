@@ -7,8 +7,8 @@
 // scroll-up (which must stop the following so streaming does not fight the reader).
 //
 // Fed one sample per scroll / layout change: distanceFromBottom (points of content below the fold),
-// contentHeight, containerHeight. On macOS 15+ these come straight from onScrollGeometryChange; on the
-// older baseline from the bottom-sentinel preference. See ChatView.updatePin for the wiring.
+// contentHeight, containerHeight, from a geometry preference on the transcript's content stack (not
+// onScrollGeometryChange - see ChatView.transcriptMetrics). See ChatView.updatePin for the wiring.
 //
 // Two rules run the whole thing, and both exist because the offset algebra below is exact about HOW
 // MUCH the viewport moved and silent about WHO moved it:
@@ -173,10 +173,10 @@ final class ChatScrollPinTracker {
     /// of content below the fold that still count as "following the latest entry").
     func decide(isPinned: Bool, distanceFromBottom: CGFloat, contentHeight: CGFloat,
                 containerHeight: CGFloat, threshold: CGFloat) -> ChatScrollPinDecision {
-        // The pre-macOS-15 bottom sentinel emits a 0-height default when the LazyVStack de-materializes
-        // it (the user scrolled far up). A real viewport always has a positive height, so drop that
-        // sample rather than reading its collapse-to-zero as a giant layout change (which would else
-        // snap a still-pinned reader back to the bottom on the fallback path).
+        // The geometry preference's 0-height default (a pass with no emitter, e.g. before the first
+        // layout). A real viewport always has a positive height, so drop that sample rather than
+        // reading its collapse-to-zero as a giant layout change (which would snap a still-pinned reader
+        // back to the bottom).
         guard containerHeight > 0 else { return .ignore }
 
         let contentDelta = contentHeight - lastContentHeight

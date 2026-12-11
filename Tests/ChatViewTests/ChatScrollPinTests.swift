@@ -4,7 +4,7 @@
 // the behaviors that were impossible to verify by eye and that a regression here would silently break:
 // staying pinned + chasing through streaming growth, releasing on a real user scroll-up (including one
 // that coincides with a growth flush), never unpinning while a programmatic scroll carries us DOWN to
-// the bottom, following a resize, and ignoring the fallback sentinel's empty default.
+// the bottom, following a resize, and ignoring the geometry preference's empty default.
 //
 // Geometry model used throughout: a 100 pt viewport (containerHeight). "distance" is points of content
 // below the fold; distance <= threshold (24) counts as at-bottom. A sample where the caller has chased
@@ -324,14 +324,30 @@ final class ChatScrollPinTests: XCTestCase {
         XCTAssertEqual(decide(t, pinned: false, distance: 300, content: 400), .keep)
     }
 
-    // MARK: - Fallback sentinel default
+    // MARK: - Empty geometry default
 
-    /// Finding 2: the pre-macOS-15 sentinel emits containerHeight 0 when it de-materializes. That sample
-    /// must be ignored, not read as a huge layout change that snaps a still-pinned reader to the bottom.
+    /// The geometry preference's default (containerHeight 0, before anything emitted) must be ignored,
+    /// not read as a huge layout change that snaps a still-pinned reader to the bottom.
     func testZeroContainerHeightIsIgnored() {
         let t = seededTracker(content: 400)
         XCTAssertEqual(decide(t, pinned: true, distance: .greatestFiniteMagnitude, content: 0, container: 0), .ignore)
         XCTAssertEqual(decide(t, pinned: false, distance: .greatestFiniteMagnitude, content: 0, container: 0), .ignore)
+    }
+
+    /// The transcript's rows contribute the preference default implicitly, and SwiftUI combines them
+    /// AFTER the stack's own background that emits the real sample. A last-wins reduce let that default
+    /// overwrite every sample, so the pin never saw one (no follow, no unpin): the default must never
+    /// replace a real value, while a newer real sample still does.
+    func testMetricsKeyKeepsRealSampleOverDefault() {
+        let real = SentinelMetrics(distanceFromBottom: 12, contentHeight: 900, containerHeight: 600)
+        var value = SentinelMetricsKey.defaultValue
+        SentinelMetricsKey.reduce(value: &value) { real }
+        XCTAssertEqual(value, real)
+        SentinelMetricsKey.reduce(value: &value) { SentinelMetricsKey.defaultValue }
+        XCTAssertEqual(value, real, "a row's implicit default must not erase the transcript's sample")
+        let newer = SentinelMetrics(distanceFromBottom: 0, contentHeight: 950, containerHeight: 600)
+        SentinelMetricsKey.reduce(value: &value) { newer }
+        XCTAssertEqual(value, newer)
     }
 
     // MARK: - First sample
