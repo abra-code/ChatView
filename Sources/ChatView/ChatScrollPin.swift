@@ -107,6 +107,10 @@ final class ChatScrollPinTracker {
     /// How much the content may SHRINK in one sample before the sample is disqualified from unpinning.
     /// Above 0 for the same pixel-snapping reason as scrollEpsilon; see the shrink guard in `decide`.
     private static let shrinkEpsilon: CGFloat = 1
+    /// The downward move that counts as the reader arriving at the bottom (see the unpinned branch of
+    /// `decide`). Below scrollEpsilon so the slow last step of a trackpad scroll still counts; above
+    /// zero so the sub-point rounding of a re-measure with the offset unchanged does not.
+    private static let arrivalEpsilon: CGFloat = 0.5
 
     /// How many samples a disturbance keeps the viewport "settling". Within that window an apparent
     /// scroll-up needs a second consecutive sample to be believed; outside it a single sample still
@@ -238,7 +242,25 @@ final class ChatScrollPinTracker {
         seeded = true
 
         guard isPinned else {
-            return atBottom ? .repin : .keep
+            // Once the content overfills the viewport, only the reader moving DOWN onto the bottom
+            // re-pins. A lazy transcript re-estimates rows the reader has scrolled away from, often far
+            // smaller than they measured, and that alone puts an unpinned reader "at the bottom" with
+            // no move of theirs: the shrink leaves the bottom above the fold (seen at -600 pt and more),
+            // the scroll view then clamps the offset up onto the new, shorter end, and the rows keep
+            // re-measuring by a few points either way after it. Each of those samples re-pinned, and the
+            // next streaming chase pulled a reader who was going through older turns down to the newest
+            // one. A move down is the one thing none of them produce, while every real arrival does:
+            // scrolling down, a shrink that lands while scrolling down, the elastic overscroll past the
+            // end. The cost: a reader left at the bottom by something else (a window resize, a jump to
+            // the last item) stays unpinned until they scroll or use jump-to-latest. A transcript that
+            // fits the viewport has no such artifact and re-pins at the bottom as before.
+            guard contentHeight > containerHeight else {
+                return atBottom ? .repin : .keep
+            }
+            // Not on the first sample after a reset either: with no prior to diff against, its move is
+            // minus the whole offset, a "move down" nobody made (a conversation loaded in place with a
+            // find hit to show would be re-pinned and chased off the hit).
+            return wasSeeded && atBottom && userScrollUp < -Self.arrivalEpsilon ? .repin : .keep
         }
         if atBottom {
             return .keep

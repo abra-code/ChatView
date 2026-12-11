@@ -319,6 +319,66 @@ final class ChatScrollPinTests: XCTestCase {
         XCTAssertEqual(decide(t, pinned: false, distance: 10, content: 400), .repin, "back within threshold re-pins")
     }
 
+    /// Reading back with the offset still, the lazy transcript re-estimates the rows below the viewport
+    /// smaller: the content shrinks so far that its bottom sits above the fold, the scroll view clamps
+    /// the offset up onto the new end, and rows go on re-measuring a few points either way. None of it
+    /// is the reader arriving at the bottom, so none may re-pin (the next chase would pull them down to
+    /// the newest turn). Scrolling down to the bottom afterwards still re-pins.
+    func testShrinkBelowViewportDoesNotRepin() {
+        let t = seededTracker(content: 400)
+        XCTAssertEqual(decide(t, pinned: false, distance: 100, content: 400), .keep, "reading back stays unpinned")
+        XCTAssertEqual(decide(t, pinned: false, distance: -50, content: 250), .keep,
+                       "a shrink that leaves the bottom above the fold is not an arrival")
+        XCTAssertEqual(decide(t, pinned: false, distance: 0, content: 250), .keep,
+                       "the clamp onto the shorter end moves the viewport up: not an arrival either")
+        XCTAssertEqual(decide(t, pinned: false, distance: -5, content: 245), .keep,
+                       "a small shrink wobble with the offset unchanged is not an arrival")
+        XCTAssertEqual(decide(t, pinned: false, distance: 10, content: 260), .keep,
+                       "nor is a row re-measuring larger")
+        XCTAssertEqual(decide(t, pinned: false, distance: 605, content: 860), .keep, "rows re-measure back up")
+        XCTAssertEqual(decide(t, pinned: false, distance: 0, content: 860), .repin,
+                       "the reader scrolling down to the bottom re-pins")
+    }
+
+    /// A reader scrolling DOWN when the rows below shrink lands at (or past) the new end in one sample.
+    /// That is a real arrival and must re-pin, not leave them unpinned at the bottom.
+    func testShrinkWhileScrollingDownRepins() {
+        let t = seededTracker(content: 400)
+        XCTAssertEqual(decide(t, pinned: false, distance: 200, content: 400), .keep)
+        // Offset 100 -> 200 while the content drops 400 -> 250: distance 250 - 200 - 100 = -50.
+        XCTAssertEqual(decide(t, pinned: false, distance: -50, content: 250), .repin)
+    }
+
+    /// The first sample after a reset has no prior, so its "move" is minus the whole offset - not an
+    /// arrival. An unpinned view whose first sample happens to sit at the bottom stays unpinned.
+    func testFirstSampleAfterResetDoesNotRepin() {
+        let t = ChatScrollPinTracker()
+        XCTAssertEqual(decide(t, pinned: false, distance: 0, content: 1400), .keep)
+    }
+
+    /// A reader still at the bottom of an overfilled transcript, unpinned by something other than their
+    /// own move (here: arriving there and then a growth that came and went), is not re-pinned by a
+    /// sample in which they did not move. This is the stated cost of the rule.
+    func testStillReaderAtBottomIsNotRepinnedWithoutMoving() {
+        let t = seededTracker(content: 400)
+        XCTAssertEqual(decide(t, pinned: false, distance: 60, content: 460), .keep)
+        XCTAssertEqual(decide(t, pinned: false, distance: 0, content: 400), .keep)
+    }
+
+    /// The elastic overscroll past the end is a real arrival: negative distance, no shrink, moving down.
+    func testOverscrollPastBottomRepins() {
+        let t = seededTracker(content: 400)
+        XCTAssertEqual(decide(t, pinned: false, distance: 200, content: 400), .keep)
+        XCTAssertEqual(decide(t, pinned: false, distance: -40, content: 400), .repin)
+    }
+
+    /// A transcript shorter than the viewport always has its bottom above the fold; a shrink there is no
+    /// overshoot, so the bottom still re-pins.
+    func testShrinkInShortTranscriptRepins() {
+        let t = seededTracker(content: 60)
+        XCTAssertEqual(decide(t, pinned: false, distance: -50, content: 50), .repin)
+    }
+
     func testUnpinnedAwayFromBottomKeeps() {
         let t = seededTracker(content: 400)
         XCTAssertEqual(decide(t, pinned: false, distance: 300, content: 400), .keep)
