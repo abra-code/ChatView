@@ -685,6 +685,11 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             return seen
         }
         if !alreadyShowing {
+            // What the request says about the call goes onto its card first, so the card has the
+            // input to show while it waits.
+            if let update = ACPWire.permissionToolCallUpdate(params["toolCall"] as? [String: Any]) {
+                eventSink.yield(.toolCallUpdate(update))
+            }
             eventSink.yield(.permissionRequest(Self.parsePermissionRequest(params, requestKey: requestKey)))
         }
 

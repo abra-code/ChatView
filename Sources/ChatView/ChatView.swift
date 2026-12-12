@@ -1649,8 +1649,9 @@ private struct ToolCallRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // A call waiting for approval opens, so its input is on screen beside the question rather
         // than folded away under a title that names only the tool. It is not folded again after.
-        .onChange(of: awaitingPermission, initial: true) { _, awaiting in
-            if awaiting && hasDetail {
+        // Observes the conjunction so detail arriving after the request (a later update) opens it too.
+        .onChange(of: awaitingPermission && hasDetail, initial: true) { _, open in
+            if open {
                 expanded = true
             }
         }

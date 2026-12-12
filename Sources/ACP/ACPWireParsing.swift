@@ -69,6 +69,9 @@ enum ACPWire {
     /// Maps an ACP tool_call_update payload; only the fields present on the wire are
     /// non-nil, so the store mutates just what changed.
     static func parseToolCallUpdate(_ update: [String: Any]) -> ToolCallUpdate {
+        // A JSON null (which the schema allows) says nothing: it must not clear the card's content
+        // or show as "<null>" in its input or output.
+        let update = update.filter { !($0.value is NSNull) }
         let content = update["content"] != nil ? parseToolCallContent(update["content"]) : (text: "", diff: nil)
         return ToolCallUpdate(
             id: (update["toolCallId"] as? String) ?? "acp-tool-unidentified",
@@ -80,6 +83,25 @@ enum ACPWire {
             rawInput: prettyJSON(update["rawInput"]),
             rawOutput: prettyJSON(update["rawOutput"])
         )
+    }
+
+    /// The tool call a session/request_permission names, as an update to that call's card: its
+    /// kind, input and content. ACP lets an agent describe the call inside the request, and one
+    /// that does so only there would otherwise leave the card with nothing to show beside the
+    /// question. The request's title is left out (it is the question, not the call's name), and so
+    /// is its status. Nil when the request names no call or describes nothing to show.
+    static func permissionToolCallUpdate(_ toolCall: [String: Any]?) -> ToolCallUpdate? {
+        // A JSON null is "nothing said" here: kept, it would replace the card's input with "<null>"
+        // and clear its content.
+        guard let toolCall = toolCall?.filter({ !($0.value is NSNull) }), toolCall["toolCallId"] is String,
+              toolCall["rawInput"] != nil || toolCall["content"] != nil || toolCall["kind"] != nil else {
+            return nil
+        }
+        var update = parseToolCallUpdate(toolCall)
+        update.title = nil
+        update.status = nil
+        update.rawOutput = nil
+        return update
     }
 
     /// session/new result -> the session's selectable options. Parses OpenCode's
@@ -201,7 +223,7 @@ enum ACPWire {
             return text
         }
         guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
               let text = String(data: data, encoding: .utf8) else {
             return String(describing: value)
         }

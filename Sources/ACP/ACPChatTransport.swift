@@ -986,6 +986,11 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
             title: (toolCall?["title"] as? String) ?? "Allow this tool call?",
             options: options
         )
+        // What the request says about the call goes onto its card first, so the card has the
+        // input to show while it waits.
+        if let update = ACPWire.permissionToolCallUpdate(toolCall) {
+            eventSink.yield(.toolCallUpdate(update))
+        }
         eventSink.yield(.permissionRequest(request))
 
         let chosen = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in

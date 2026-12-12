@@ -457,6 +457,55 @@ final class ACPPermissionTests: XCTestCase {
         return nil
     }
 
+    /// A request that describes the call (input, content) updates the call's card before the
+    /// question is shown, without renaming the card to the question.
+    func testRequestDescribingTheCallUpdatesItsCard() async throws {
+        let transport = try ACPChatTransport(config: ChatTransportConfig(settings: ["command": ["true"]]), logger: ACPTestLogger())
+        let params: [String: Any] = [
+            "sessionId": "s1",
+            "toolCall": [
+                "toolCallId": "t7", "title": "Allow execute_command?", "kind": "execute", "status": "pending",
+                "rawInput": ["command": "ls -la /tmp"],
+                "content": [["type": "content", "content": ["type": "text", "text": "ls -la /tmp"]]],
+            ] as [String: Any],
+            "options": [["optionId": "allow", "name": "Allow", "kind": "allow_once"]],
+        ]
+        let responseTask = Task { () -> Bool in
+            let response = await transport.handleRequest("session/request_permission", params)
+            return response != nil
+        }
+        var update: ToolCallUpdate?
+        var request: PermissionRequest?
+        for await event in transport.events {
+            if case .toolCallUpdate(let u) = event, request == nil { update = u }
+            if case .permissionRequest(let r) = event { request = r; break }
+        }
+        let card = try XCTUnwrap(update, "the card update comes before the question")
+        XCTAssertEqual(card.id, "t7")
+        XCTAssertNil(card.title, "the question does not rename the card")
+        XCTAssertNil(card.status)
+        XCTAssertEqual(card.kind, .execute)
+        XCTAssertTrue(card.rawInput?.contains("ls -la /tmp") == true, "\(card.rawInput ?? "nil")")
+        XCTAssertEqual(card.contentText, "ls -la /tmp")
+        XCTAssertEqual(request?.toolCallID, "t7")
+        XCTAssertEqual(request?.title, "Allow execute_command?")
+        await transport.send(.permissionResponse(requestID: try XCTUnwrap(request).id, optionID: "allow"))
+        let answered = await responseTask.value
+        XCTAssertTrue(answered)
+    }
+
+    /// A request with only an id and a title changes no card.
+    func testBareRequestLeavesTheCardAlone() {
+        XCTAssertNil(ACPWire.permissionToolCallUpdate(["toolCallId": "t1", "title": "Edit main.py"]))
+        XCTAssertNil(ACPWire.permissionToolCallUpdate(["title": "Edit main.py", "rawInput": ["a": 1]]))
+        XCTAssertNil(ACPWire.permissionToolCallUpdate(nil))
+        XCTAssertNil(ACPWire.permissionToolCallUpdate(["toolCallId": "t1", "rawInput": NSNull(), "content": NSNull()]))
+        let update = ACPWire.permissionToolCallUpdate(["toolCallId": "t1", "kind": "edit", "rawInput": NSNull(), "content": NSNull()])
+        XCTAssertEqual(update?.kind, .edit)
+        XCTAssertNil(update?.rawInput, "a null input leaves the card's input alone")
+        XCTAssertNil(update?.contentText, "a null content leaves the card's content alone")
+    }
+
     func testSelectedOutcome() async throws {
         let transport = try ACPChatTransport(config: ChatTransportConfig(settings: ["command": ["true"]]), logger: ACPTestLogger())
         let responseTask = spawnPermissionRequest(on: transport)
