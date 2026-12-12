@@ -482,7 +482,8 @@ public struct ChatView: View {
                         detailHighlights: store.find.highlights(for: call.id, style: chatFindStyle),
                         inputFind: store.find.ranges(for: call.id, field: .input),
                         outputFind: store.find.ranges(for: call.id, field: .output),
-                        remoteImages: config.remoteImages)
+                        remoteImages: config.remoteImages,
+                        awaitingPermission: store.pendingPermissions.contains { $0.toolCallID == call.id })
         case .image(let item):
             ImageRow(role: item.role, image: item.image, config: config)
         case .system(let id, let text):
@@ -1635,6 +1636,7 @@ private struct ToolCallRow: View {
     let inputFind: (ranges: [NSRange], current: Int?)?
     let outputFind: (ranges: [NSRange], current: Int?)?
     let remoteImages: ChatConfiguration.RemoteImages
+    let awaitingPermission: Bool   // a permission request names this call and is not answered yet
     @State private var expanded = false
 
     var body: some View {
@@ -1645,6 +1647,13 @@ private struct ToolCallRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // A call waiting for approval opens, so its input is on screen beside the question rather
+        // than folded away under a title that names only the tool. It is not folded again after.
+        .onChange(of: awaitingPermission, initial: true) { _, awaiting in
+            if awaiting && hasDetail {
+                expanded = true
+            }
+        }
         // The current hit is in the folded detail: open the card so the reader lands on it. `initial:
         // true` for the lazy row materialized by the scroll to its hit (see ThoughtRow).
         .onChange(of: hasCurrentDetailHit, initial: true) { _, isCurrent in
