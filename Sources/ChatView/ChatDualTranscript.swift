@@ -15,6 +15,7 @@
 import SwiftUI
 import RichText
 import AsyncImageCache
+import Combine
 import AVFoundation
 #if canImport(AppKit)
 import AppKit
@@ -1105,14 +1106,14 @@ enum ChatDateFormat {
         return dayFormatter.string(from: date)
     }
 
-    nonisolated(unsafe) private static let timeFormatter: DateFormatter = {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.timeStyle = .short
         formatter.dateStyle = .none
         return formatter
     }()
 
-    nonisolated(unsafe) private static let dayFormatter: DateFormatter = {
+    private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .none

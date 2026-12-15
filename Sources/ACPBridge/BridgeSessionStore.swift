@@ -112,7 +112,7 @@ package final class BridgeSessionStore: @unchecked Sendable {
             guard let opened = try? FileHandle(forWritingTo: logURL) else {
                 return nil
             }
-            try? opened.seekToEnd()
+            _ = try? opened.seekToEnd()
             handle = opened
             return opened
         }

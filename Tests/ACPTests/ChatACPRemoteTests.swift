@@ -234,7 +234,7 @@ private final class ScriptedBridge: @unchecked Sendable {
             // Asynchronously, because the real bridge cannot possibly deliver replayed
             // notifications before the response that announces them. Delivering them inline
             // would let this double pass an ordering the real server never produces.
-            let entries = replayOnAttach
+            nonisolated(unsafe) let entries = replayOnAttach   // read once, on the one block below
             DispatchQueue.global().async {
                 for entry in entries {
                     socket.deliver(["jsonrpc": "2.0", "method": entry.method, "params": entry.params])
