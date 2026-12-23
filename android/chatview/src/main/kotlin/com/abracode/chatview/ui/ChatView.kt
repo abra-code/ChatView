@@ -242,12 +242,22 @@ fun ChatView(
         }
     }
 
+    // Scrolls to something in the transcript and releases the bottom pin, so a live turn does not pull the reader back
+    // down. When the target leaves the list at its end - it all fits, or the target is near the end - the pin returns.
+    // The effect on `atBottom` cannot do that: the value was true before and has not changed.
+    suspend fun scrollOffLatest(scroll: suspend () -> Unit) {
+        isPinnedToBottom = false
+        scroll()
+        if (atBottom == true) isPinnedToBottom = true
+    }
+
     fun jumpTo(id: String) {
         highlightedItemID = id
-        isPinnedToBottom = false
         uiScope.launch {
-            val idx = lazyIndexOfItem(id)
-            if (idx >= 0) listState.animateScrollToItem(idx)
+            scrollOffLatest {
+                val idx = lazyIndexOfItem(id)
+                if (idx >= 0) listState.animateScrollToItem(idx)
+            }
         }
     }
 
@@ -343,16 +353,16 @@ fun ChatView(
                 )
             }
 
-            // A new current hit: bring its row into view (which also materializes a lazy row far away), releasing
-            // the bottom pin so a live turn does not pull the reader back down. The in-row alignment below follows
-            // once the row's RichText has reported the match's bounds.
+            // A new current hit: bring its row into view (which also materializes a lazy row far away). The in-row
+            // alignment below follows once the row's RichText has reported the match's bounds.
             LaunchedEffect(store.find.current) {
                 val hit = store.find.current ?: return@LaunchedEffect
                 findAlignedIndex = null
                 findMatchBounds = null
-                isPinnedToBottom = false
-                val idx = lazyIndexOfItem(hit.itemID)
-                if (idx >= 0) listState.animateScrollToItem(idx)
+                scrollOffLatest {
+                    val idx = lazyIndexOfItem(hit.itemID)
+                    if (idx >= 0) listState.animateScrollToItem(idx)
+                }
             }
             // Once per hit: if the match inside the (already shown) row is still outside the viewport - a long
             // message - scroll by the amount that puts it a third of the way down.
@@ -367,7 +377,7 @@ fun ChatView(
                 val top = list.windowToLocal(bounds.topLeft).y
                 val height = list.size.height.toFloat()
                 if (top < 0f || top + bounds.height > height) {
-                    listState.animateScrollBy(top - height / 3f)
+                    scrollOffLatest { listState.animateScrollBy(top - height / 3f) }
                 }
             }
 

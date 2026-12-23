@@ -83,5 +83,7 @@ class SingleAlignmentInstrumentedTest {
         rule.waitUntil(5_000) {
             runCatching { rule.onNodeWithText("Message 10 needle", substring = true).assertIsDisplayed() }.isSuccess
         }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
     }
 }

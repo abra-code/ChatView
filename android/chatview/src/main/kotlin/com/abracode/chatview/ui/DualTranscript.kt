@@ -75,6 +75,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -86,6 +87,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.abracode.asyncimagecache.CachedImage
@@ -1005,7 +1007,9 @@ private fun CodeBlock(text: String) {
 
 @Composable
 internal fun DisclosureChevron(expanded: Boolean) {
-    val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "disclosure")
+    // The mirrored arrow points left in right-to-left text, so it reaches "down" by turning the other way.
+    val quarterTurn = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -90f else 90f
+    val rotation by animateFloatAsState(if (expanded) quarterTurn else 0f, label = "disclosure")
     Icon(
         Icons.AutoMirrored.Filled.KeyboardArrowRight,
         contentDescription = null,
