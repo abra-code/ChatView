@@ -52,10 +52,9 @@ class JumpToLatestInstrumentedTest {
         rule.waitForIdle()
         rule.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
 
-        // And it is really at the latest: more messages than fit are followed. The last but one, because the list can
-        // stay one row behind.
+        // And it is really at the latest: more messages than fit are followed.
         (4..30).forEach { id -> rule.runOnIdle { source.append(message(id, "Message $id")) } }
         rule.waitForIdle()
-        rule.onNodeWithText("Message 29", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Message 30", substring = true).assertIsDisplayed()
     }
 }

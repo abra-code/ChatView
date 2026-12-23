@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -198,31 +199,18 @@ fun ChatView(
         }
     }
 
-    // Pinned follow / prepend: chase new content (non-animated) while pinned; a prepend holds position (keyed rows).
+    // Follows the end while pinned, from the measured layout. The transcript itself changes too early for this: the list
+    // does not have the new row yet, and a scroll then stops at the old end. The layout also tells of what has no change
+    // in the transcript: a picture that gets its height, an indicator row, less room (the plan panel, the keyboard).
     LaunchedEffect(listState) {
-        var prevCount = 0
-        var prevFirstId: String? = null
-        snapshotFlow { store.items.toList() }.collect { list ->
-            val size = list.size
-            val firstId = list.firstOrNull()?.id
-            val prepended = prevCount > 0 && size > prevCount && firstId != prevFirstId
-            if (!prepended && isPinnedToBottom) {
-                listState.scrollToItem(currentSlots(drawnItems(list, isDual).size).bottomIndex)
-            }
-            prevCount = size
-            prevFirstId = firstId
-        }
-    }
-    // Indicator rows (typing / awaiting) also grow the list; keep following them while pinned.
-    LaunchedEffect(awaitingLong, typingVisible) {
-        if (isPinnedToBottom) listState.scrollToItem(bottomIndex)
-    }
-    // A shorter transcript (the plan panel appears or opens, a permission card, the keyboard) keeps its top row, so the
-    // newest rows would drop below the fold of a pinned reader. Follow the bottom, as Swift's pin chases a resize.
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
-            if (height > 0 && isPinnedToBottom && !listState.isScrollInProgress) {
-                listState.scrollToItem(currentSlots(drawnItems(store.items, isDual).size).bottomIndex)
+        var isAfterScroll = false
+        snapshotFlow { if (listState.isScrollInProgress) null else listState.distanceToEnd() }.collect { distance ->
+            if (distance == null) {
+                isAfterScroll = true
+            } else {
+                // Where a scroll has stopped is where the reader wants to be, also a little above the end.
+                if (!isAfterScroll && distance > 0 && isPinnedToBottom) listState.scrollToEnd()
+                isAfterScroll = false
             }
         }
     }
@@ -468,6 +456,7 @@ fun ChatView(
                         uiScope.launch {
                             isPinnedToBottom = true
                             listState.animateScrollToItem(bottomIndex)
+                            listState.scrollToEnd()   // what was added during the animation
                         }
                     },
             ) {
@@ -506,6 +495,17 @@ fun ChatView(
       }
     }
 }
+
+/** How many pixels of the content lie below the viewport; Int.MAX_VALUE when the last row is not laid out. */
+private fun LazyListState.distanceToEnd(): Int {
+    if (!canScrollForward) return 0
+    val info = layoutInfo
+    val last = info.visibleItemsInfo.lastOrNull()
+    if (last == null || last.index != info.totalItemsCount - 1) return Int.MAX_VALUE
+    return maxOf(1, last.offset + last.size + info.afterContentPadding - info.viewportEndOffset)
+}
+
+private suspend fun LazyListState.scrollToEnd() = scrollToItem(maxOf(0, layoutInfo.totalItemsCount - 1))
 
 @Composable
 private fun LoadEarlierHeader() {
