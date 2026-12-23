@@ -204,7 +204,7 @@ final class ChatStore: ObservableObject {
     // transcript at most ~20 Hz, so the Markdown re-parse runs on a fixed cadence instead of once
     // per token (however fast the transport streams).
     private var streamBuffers: [String: String] = [:]
-    private var flushPending = false
+    private var flushTask: Task<Void, Never>?
 
     // Session transcript seam. A saved session RESTORES through the content source's
     // content channel at runtime (in an ActionUI host: states["content"] via setElementState /
@@ -532,9 +532,11 @@ final class ChatStore: ObservableObject {
             // with the transcript it just showed - and the new transport, primed from `items`
             // immediately afterwards, would start from that same shortened conversation.
             closeInterruptedTurn(reason: "The conversation was handed to another agent before this finished.")
-            streamBuffers.removeAll()
+            discardStreamedText()
             pendingPermissions.removeAll()
             scheduler.cancel(Self.readMarkKey)   // it is about an item of the old transport
+            isLoadingEarlier = false             // nobody will answer the old transport's request
+            hasEarlier = true                    // the new one has not said yet
             isStreaming = false
             awaitingReply = false
             plan = []
@@ -949,7 +951,7 @@ final class ChatStore: ObservableObject {
         // conversation the user comes back to - and start() re-primes the rebuilt transport from
         // exactly these items.
         closeInterruptedTurn(reason: "The conversation was closed before this finished.")
-        streamBuffers.removeAll()
+        discardStreamedText()
         pendingPermissions.removeAll()
         scheduler.cancel(Self.readMarkKey)
         for participant in typingParticipants {
@@ -962,6 +964,7 @@ final class ChatStore: ObservableObject {
         awaitingReply = false
         connectionState = .connecting   // reset for cleanliness; the composer is already gated by isConfigured while torn down
         sessionInfo = nil               // the agent is being stopped; its session id and pid name nothing after this
+        isLoadingEarlier = false        // nobody will answer the request; hasEarlier stays, start() resumes this conversation
         let transport = self.transport
         self.transport = nil
         Task { await transport?.stop() }
@@ -1582,7 +1585,10 @@ final class ChatStore: ObservableObject {
         isStreaming = false
         awaitingReply = false
         pendingPermissions.removeAll()
-        streamBuffers.removeAll()
+        discardStreamedText()
+        // What was asked and learned about earlier history belongs to the replaced conversation.
+        isLoadingEarlier = false
+        hasEarlier = true
         // A restored session supersedes any read-mark / typing state.
         lastReadMarkItemID = nil
         typingParticipants.removeAll()
@@ -1709,18 +1715,27 @@ final class ChatStore: ObservableObject {
     /// Ensures one flush is scheduled ~50 ms out (≈20 Hz). Repeated deltas within the window do not
     /// stack up - they all land in `streamBuffers` and are applied by the single pending flush.
     private func scheduleFlush() {
-        if flushPending {
+        if flushTask != nil {
             return
         }
-        flushPending = true
-        Task { [weak self] in
+        flushTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 50_000_000)
+            guard !Task.isCancelled else { return }
             self?.applyBufferedText()
         }
     }
 
+    /// Drops the buffered text and the flush scheduled for it. Left scheduled, the flush would run on
+    /// what the next session has buffered by then: a message that has just started, still empty, would
+    /// empty a finished one with the same id.
+    private func discardStreamedText() {
+        streamBuffers.removeAll()
+        flushTask?.cancel()
+        flushTask = nil
+    }
+
     private func applyBufferedText() {
-        flushPending = false
+        flushTask = nil
         for (itemID, text) in streamBuffers {
             guard let index = messageIndex(itemID) else {
                 continue

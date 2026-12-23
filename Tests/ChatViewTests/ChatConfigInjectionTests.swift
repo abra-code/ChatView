@@ -1190,6 +1190,87 @@ final class ChatConfigInjectionTests: XCTestCase {
         withExtendedLifetime(source) {}
     }
 
+    // MARK: - A text flush that was scheduled before the session ended
+
+    func testAScheduledFlushDoesNotEmptyAFinishedMessageWhoseIDIsUsedAgain() async {
+        let transcript = ChatTranscript(items: [.message(ChatMessage(id: "m1", role: .agent, text: "answer", isStreaming: false))])
+        let endings: [(name: String, end: @MainActor (ChatStore, FakeConfigSource, (String) -> Void) -> Void)] = [
+            ("switch", { _, _, switchTo in switchTo("B") }),
+            ("restore", { _, source, _ in source.content = transcript }),
+            ("teardown", { store, _, _ in store.teardown(); store.start() }),
+        ]
+        for (name, end) in endings {
+            let (store, source, _, switchTo) = makeRecordedStore(sink: InjectionEntrySink())
+            store.route(.messageStart(itemID: "m1", role: .agent))
+            store.route(.messageDelta(itemID: "m1", text: "answer"))
+
+            end(store, source, switchTo)
+            store.route(.messageStart(itemID: "m1", role: .agent))
+            try? await Task.sleep(nanoseconds: 150_000_000)   // the flush is due after 50 ms
+
+            guard case .message(let finished) = store.items.first else { return XCTFail(name) }
+            XCTAssertEqual(finished.text, "answer", name)
+            store.teardown()
+        }
+    }
+
+    // MARK: - Paging: a page that was asked for may never come once its session is gone
+
+    /// A store that shows one message and can load earlier ones.
+    private func makePagingStore() -> (store: ChatStore, source: FakeConfigSource, built: BuiltTransports, switchTo: (String) -> Void) {
+        let made = makeRecordedStore(sink: InjectionEntrySink(), capabilities: { _ in ChatTransportCapabilities(paging: true) })
+        made.store.route(.messageReceived(ChatMessage(id: "top", role: .remote, text: "hi", isStreaming: false)))
+        return made
+    }
+
+    private func pageRequests(_ transport: FakeInjectTransport) -> [String] {
+        transport.commands.compactMap { command in
+            guard case .loadEarlier(let id, _) = command else { return nil }
+            return id
+        }
+    }
+
+    func testASwitchARestoreAndATeardownForgetTheRequestedPage() async {
+        let endings: [(name: String, requests: [String], end: @MainActor (ChatStore, FakeConfigSource, (String) -> Void) -> Void)] = [
+            ("switch", ["top"], { _, _, switchTo in switchTo("B") }),
+            ("restore", ["top", "m0"], { _, source, _ in
+                source.content = ChatTranscript(items: [.message(ChatMessage(id: "m0", role: .agent, text: "hi", isStreaming: false))])
+            }),
+            ("teardown", ["top"], { store, _, _ in store.teardown() }),
+        ]
+        for (name, requests, end) in endings {
+            let (store, source, built, switchTo) = makePagingStore()
+            store.scrolledNearTop()
+            await settle()
+            XCTAssertTrue(store.isLoadingEarlier, name)
+
+            end(store, source, switchTo)
+
+            XCTAssertFalse(store.isLoadingEarlier, name)
+            store.start()
+            store.scrolledNearTop()
+            await settle()
+            XCTAssertEqual(pageRequests(built.last), requests, name)
+            store.teardown()
+        }
+    }
+
+    func testTheEndOfTheHistoryHoldsForItsSessionAndConversationOnly() {
+        let (store, source, _, switchTo) = makePagingStore()
+        store.route(.historyPage(items: [], hasMore: false))
+        store.teardown()
+        store.start()
+        XCTAssertFalse(store.hasEarlier, "the same session settings and conversation")
+
+        switchTo("B")
+        XCTAssertTrue(store.hasEarlier)
+
+        store.route(.historyPage(items: [], hasMore: false))
+        source.content = ChatTranscript(items: [.message(ChatMessage(id: "m0", role: .agent, text: "hi", isStreaming: false))])
+        XCTAssertTrue(store.hasEarlier)
+        store.teardown()
+    }
+
     func testASwitchCancelsAScheduledReadMark() {
         let sink = InjectionEntrySink()
         let scheduler = RecordingScheduler()

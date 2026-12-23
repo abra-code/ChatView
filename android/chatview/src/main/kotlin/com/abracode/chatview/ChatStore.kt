@@ -169,7 +169,7 @@ internal class ChatStore(
 
     // Coalescing: streaming deltas accumulate per item and flush at most ~20 Hz.
     private val streamBuffers = mutableMapOf<String, String>()
-    private var flushPending = false
+    private var flushJob: Job? = null
 
     // Session transcript seam: restore-in + incremental per-entry persistence.
     private var lastLoadedContent: ChatTranscript? = null
@@ -393,9 +393,11 @@ internal class ChatStore(
             // to be stopped, so no MessageEnd is coming. Without this, text the user has already read would leave the
             // screen, fire no entry, and be missing from what the new transport is primed with.
             closeInterruptedTurn("The conversation was handed to another agent before this finished.")
-            streamBuffers.clear()
+            discardStreamedText()
             _pendingPermissions.clear()
             scheduler.cancel(readMarkKey)   // it is about an item of the old transport
+            isLoadingEarlier = false        // nobody will answer the old transport's request
+            hasEarlier = true               // the new one has not said yet
             isStreaming = false
             awaitingReply = false
             plan = emptyList()
@@ -765,7 +767,7 @@ internal class ChatStore(
         // As in a re-configuration: nothing will end the turn in flight, and the store outlives the view, so the user
         // comes back to these items and start() primes the rebuilt transport from them.
         closeInterruptedTurn("The conversation was closed before this finished.")
-        streamBuffers.clear()
+        discardStreamedText()
         _pendingPermissions.clear()
         scheduler.cancel(readMarkKey)
         for (participant in typingParticipants) {
@@ -777,6 +779,7 @@ internal class ChatStore(
         awaitingReply = false
         connectionState = ChatConnectionState.CONNECTING   // reset for cleanliness; the composer is gated by isConfigured while torn down
         sessionInfo = null                                 // the agent is being stopped; its session id and pid name nothing after this
+        isLoadingEarlier = false                           // nobody will answer the request; hasEarlier stays, start() resumes this conversation
         val transport = this.transport
         this.transport = null
         scope.launch { transport?.stop() }
@@ -1386,7 +1389,10 @@ internal class ChatStore(
         isStreaming = false
         awaitingReply = false
         _pendingPermissions.clear()
-        streamBuffers.clear()
+        discardStreamedText()
+        // What was asked and learned about earlier history belongs to the replaced conversation.
+        isLoadingEarlier = false
+        hasEarlier = true
         // A restored session supersedes any read-mark / typing state.
         lastReadMarkItemID = null
         _typingParticipants.clear()
@@ -1494,18 +1500,28 @@ internal class ChatStore(
 
     /** Ensures one flush is scheduled ~50 ms out. Repeated deltas within the window all land in streamBuffers. */
     private fun scheduleFlush() {
-        if (flushPending) {
+        if (flushJob != null) {
             return
         }
-        flushPending = true
-        scope.launch {
+        flushJob = scope.launch {
             delay(50)
             applyBufferedText()
         }
     }
 
+    /**
+     * Drops the buffered text and the flush scheduled for it. Left scheduled, the flush would run on what the next
+     * session has buffered by then: a message that has just started, still empty, would empty a finished one with the
+     * same id.
+     */
+    private fun discardStreamedText() {
+        streamBuffers.clear()
+        flushJob?.cancel()
+        flushJob = null
+    }
+
     private fun applyBufferedText() {
-        flushPending = false
+        flushJob = null
         for ((itemID, text) in streamBuffers) {
             val index = messageIndex(itemID) ?: continue
             if (streamingText(index) != text) {

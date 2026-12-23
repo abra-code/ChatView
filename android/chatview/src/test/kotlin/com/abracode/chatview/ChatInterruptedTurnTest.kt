@@ -2,8 +2,12 @@ package com.abracode.chatview
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -747,6 +751,96 @@ class ChatInterruptedTurnTest {
         source.config = config("B")
 
         assertTrue(scheduler.keys.isEmpty())
+    }
+
+    // --- A text flush that was scheduled before the session ended. ---
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aScheduledFlushDoesNotEmptyAFinishedMessageWhoseIDIsUsedAgain() = runTest {
+        val endings = mapOf<String, (ChatStore) -> Unit>(
+            "switch" to { source.config = config("B") },
+            "restore" to { source.content = restored(true, "m1") },
+            "teardown" to { it.teardown(); it.start() },
+        )
+        for ((name, end) in endings) {
+            source.config = config("A")
+            val store = startedStore(CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+            store.route(ChatEvent.MessageStart("m1", ChatRole.AGENT))
+            store.route(ChatEvent.MessageDelta("m1", "m1"))
+
+            end(store)
+            store.route(ChatEvent.MessageStart("m1", ChatRole.AGENT))
+            advanceTimeBy(150)   // the flush is due after 50 ms
+
+            assertEquals(name, "m1", (store.items.first() as ChatItem.Message).message.text)
+            store.teardown()
+        }
+    }
+
+    // --- Paging. A page that was asked for may never come once its session is gone. ---
+
+    private fun QueuedTransport.pageRequests() = commands.filterIsInstance<ChatCommand.LoadEarlier>().map { it.beforeItemID }
+
+    /** A store that shows one message and can load earlier ones. */
+    private fun pagingStore(): ChatStore {
+        capabilities = ChatTransportCapabilities(paging = true)
+        return inlineStore().also { it.route(ChatEvent.MessageReceived(message("top", "hi").message)) }
+    }
+
+    @Test
+    fun aSwitchForgetsTheRequestedPage() {
+        val store = pagingStore()
+        store.scrolledNearTop()
+        assertTrue(store.isLoadingEarlier)
+
+        source.config = config("B")
+
+        assertFalse(store.isLoadingEarlier)
+        store.scrolledNearTop()
+        assertEquals("the new session can page", listOf("top"), built.last().pageRequests())
+    }
+
+    @Test
+    fun aRestoreForgetsTheRequestedPage() {
+        val store = pagingStore()
+        store.scrolledNearTop()
+
+        source.content = restored(true, "m0")
+
+        assertFalse(store.isLoadingEarlier)
+        store.scrolledNearTop()
+        assertEquals(listOf("top", "m0"), built.last().pageRequests())
+    }
+
+    @Test
+    fun aTeardownForgetsTheRequestedPage() {
+        val store = pagingStore()
+        store.scrolledNearTop()
+
+        store.teardown()
+
+        assertFalse(store.isLoadingEarlier)
+        store.start()
+        store.scrolledNearTop()
+        assertEquals(listOf("top"), built.last().pageRequests())
+    }
+
+    @Test
+    fun theEndOfTheHistoryHoldsForItsSessionAndConversationOnly() {
+        val store = pagingStore()
+        val end = ChatEvent.HistoryPage(items = emptyList(), hasMore = false)
+        store.route(end)
+        store.teardown()
+        store.start()
+        assertFalse("the same session settings and conversation", store.hasEarlier)
+
+        source.config = config("B")
+        assertTrue(store.hasEarlier)
+
+        store.route(end)
+        source.content = restored(true, "m0")
+        assertTrue(store.hasEarlier)
     }
 
     // --- Events of an abandoned transport. Dispatchers.Unconfined runs the drain inline, as Main.immediate does. ---
