@@ -47,7 +47,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     private let systemPrompt: String
     private let params: [String: Any]     // immutable after init; merged into each request body
 
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var conversation: [[String: Any]] = []   // the wire history (role/content), owned here
     private var resolvedModel: String                // "auto" until start() resolves it (if it can)
     private var itemCounter = 0
@@ -283,8 +283,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
                 if payload == "[DONE]" {
                     break
                 }
-                guard let data = payload.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                guard let json = ChatHostValue.object(from: payload, keys: ["choices", "usage"]) else {
                     continue
                 }
                 let chunk = Self.parseChunk(json)
@@ -429,8 +428,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     private func makeRequest(url: URL, body: [String: Any]?) -> URLRequest? {
         var request = URLRequest(url: url)
         if let body {
-            guard JSONSerialization.isValidJSONObject(body),
-                  let data = try? JSONSerialization.data(withJSONObject: body) else {
+            guard let data = ChatHostValue.json(body) else {
                 return nil
             }
             request.httpMethod = "POST"
@@ -455,7 +453,14 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         guard line.hasPrefix("data:") else {
             return nil
         }
-        return line.dropFirst("data:".count).trimmingCharacters(in: CharacterSet(charactersIn: " \t\r"))
+        func isFraming(_ scalar: Unicode.Scalar) -> Bool {
+            scalar == " " || scalar == "\t" || scalar == "\r"
+        }
+        var payload = line.unicodeScalars.dropFirst("data:".count).drop(while: isFraming)
+        while let last = payload.last, isFraming(last) {
+            payload.removeLast()
+        }
+        return String(payload)
     }
 
     /// One chat.completion.chunk -> the deltas it carries (content, reasoning, tool-call
@@ -479,7 +484,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
             result.toolCalls = toolCalls.map { toolCall in
                 let function = toolCall["function"] as? [String: Any]
                 return ToolCallFragment(
-                    index: (toolCall["index"] as? NSNumber)?.intValue ?? 0,
+                    index: ChatHostValue.int(toolCall["index"]) ?? 0,
                     id: toolCall["id"] as? String,
                     name: function?["name"] as? String,
                     argumentsDelta: function?["arguments"] as? String)
@@ -492,9 +497,9 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     /// total_tokens when present, else prompt+completion. No context-window size / cost is
     /// reported by the wire, so `used` is the whole-turn total and size stays nil.
     static func parseUsage(_ usage: [String: Any]) -> UsageInfo? {
-        let total = (usage["total_tokens"] as? NSNumber)?.intValue
-        let prompt = (usage["prompt_tokens"] as? NSNumber)?.intValue
-        let completion = (usage["completion_tokens"] as? NSNumber)?.intValue
+        let total = ChatHostValue.int(usage["total_tokens"])
+        let prompt = ChatHostValue.int(usage["prompt_tokens"])
+        let completion = ChatHostValue.int(usage["completion_tokens"])
         guard let used = total ?? prompt.map({ $0 + (completion ?? 0) }) else {
             return nil
         }
@@ -503,7 +508,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
 
     /// GET /models response { data: [{ id }] } -> the model ids.
     static func parseModelsList(_ data: Data) -> [String] {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let json = ChatHostValue.object(from: data, keys: ["data"]),
               let list = json["data"] as? [[String: Any]] else {
             return []
         }
@@ -515,7 +520,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     /// messages / stream / stream_options set. Internal for tests.
     static func chatRequestBody(model: String, messages: [[String: Any]], params: [String: Any]) -> [String: Any] {
         var body = params
-        if let maxTokens = (params["max_tokens"] as? NSNumber)?.intValue, maxTokens == 0 {
+        if let maxTokens = ChatHostValue.int(params["max_tokens"]), maxTokens == 0 {
             body["max_tokens"] = nil
         }
         body["model"] = model
@@ -528,14 +533,13 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     /// Pretty-prints a tool call's accumulated arguments JSON; falls back to the raw string
     /// when it is not valid JSON (a partial / malformed stream). nil for empty arguments.
     static func prettyArguments(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingWhitespaceAndNewlines()
         guard !trimmed.isEmpty else {
             return nil
         }
         if let data = trimmed.data(using: .utf8),
-           let object = try? JSONSerialization.jsonObject(with: data),
-           JSONSerialization.isValidJSONObject(object),
-           let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+           let object = ChatHostValue.parse(data),
+           let pretty = ChatHostValue.json(object, .readable),
            let text = String(data: pretty, encoding: .utf8) {
             return text
         }
@@ -556,12 +560,12 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         } catch {
             // Use whatever was collected before the read failed.
         }
-        if let json = try? JSONSerialization.jsonObject(with: collected) as? [String: Any],
+        if let json = ChatHostValue.object(from: collected, keys: ["error"]),
            let error = json["error"] as? [String: Any],
            let message = error["message"] as? String {
             return "openai-sse HTTP \(status): \(message)"
         }
-        let raw = (String(data: collected, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = (String(data: collected, encoding: .utf8) ?? "").trimmingWhitespaceAndNewlines()
         return raw.isEmpty ? "openai-sse HTTP \(status)" : "openai-sse HTTP \(status): \(raw)"
     }
 

@@ -1,7 +1,8 @@
 // Sources/ChatView/ChatHostValue.swift
 //
-// Reads the untyped values a host hands over: the config, content, append and lead channels, and the transport
-// settings. The other core files read them only through here.
+// Reads and writes untyped values: those a host hands over (the config, content, append and lead channels, and the
+// transport settings), and the JSON messages of the network and agent transports. The other files of the package, the
+// transports' included, do it only through here.
 //
 // Apple platforms use Foundation, whose values these often are there (NSNumber, NSNull, NSDictionary).
 // FoundationEssentials has neither those nor JSONSerialization, so elsewhere ChatPlainHostValue reads plain
@@ -13,7 +14,7 @@ import FoundationEssentials
 import Foundation
 #endif
 
-enum ChatHostValue {
+package enum ChatHostValue {
     /// Decodes a value given as JSON text, as UTF-8 data, or as a dictionary. nil for anything else, and for what
     /// does not decode.
     static func decode<Value: Decodable>(_ type: Value.Type, from value: Any?) -> Value? {
@@ -36,7 +37,7 @@ enum ChatHostValue {
 
     /// An object given in the same three shapes. From text, only `keys` are sure to be read; a dictionary comes
     /// back as it is.
-    static func object(from value: Any?, keys: [String]) -> [String: Any]? {
+    package static func object(from value: Any?, keys: [String]) -> [String: Any]? {
         switch value {
         case let object as [String: Any]:
             return object
@@ -49,14 +50,35 @@ enum ChatHostValue {
         }
     }
 
+    /// How `json` writes its text.
+    package enum JSONStyle {
+        /// On one line, "/" as "\/".
+        case compact
+        /// On one line, "/" as it is.
+        case plainSlashes
+        /// For people: indented, the keys sorted, "/" as it is.
+        case readable
+    }
+
     #if canImport(Darwin)
-    private static func json(_ object: [String: Any]) -> Data? {
+    /// `value`, an array or a dictionary, as JSON text; nil for anything else, and when JSON cannot hold what is in it.
+    package static func json(_ value: Any, _ style: JSONStyle = .compact) -> Data? {
         // For NaN, infinity, a Date or a key that is not a String, `data` raises an exception, which `try?` does not
         // catch, and the app would end.
-        guard JSONSerialization.isValidJSONObject(object) else {
+        guard JSONSerialization.isValidJSONObject(value) else {
             return nil
         }
-        return try? JSONSerialization.data(withJSONObject: object)
+        let options: JSONSerialization.WritingOptions = switch style {
+        case .compact: []
+        case .plainSlashes: [.withoutEscapingSlashes]
+        case .readable: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        }
+        return try? JSONSerialization.data(withJSONObject: value, options: options)
+    }
+
+    /// The array or dictionary that JSON text holds; nil for any other text.
+    package static func parse(_ data: Data) -> Any? {
+        try? JSONSerialization.jsonObject(with: data)
     }
 
     private static func object(parsing data: Data, keys: [String]) -> [String: Any]? {
@@ -64,21 +86,21 @@ enum ChatHostValue {
     }
 
     /// Any number or Bool, cut to a whole number.
-    static func int(_ value: Any?) -> Int? {
+    package static func int(_ value: Any?) -> Int? {
         (value as? NSNumber)?.intValue
     }
 
     /// Any number or Bool.
-    static func double(_ value: Any?) -> Double? {
+    package static func double(_ value: Any?) -> Double? {
         (value as? NSNumber)?.doubleValue
     }
 
     /// A Bool, or an NSNumber that is 0 or 1.
-    static func flag(_ value: Any?) -> Bool? {
+    package static func flag(_ value: Any?) -> Bool? {
         value as? Bool
     }
 
-    static func isNull(_ value: Any) -> Bool {
+    package static func isNull(_ value: Any) -> Bool {
         value is NSNull
     }
 
@@ -86,8 +108,14 @@ enum ChatHostValue {
         NSDictionary(dictionary: first).isEqual(to: second)
     }
     #else
-    private static func json(_ object: [String: Any]) -> Data? {
-        ChatPlainHostValue.json(object)
+    /// `value`, an array or a dictionary, as JSON text; nil for anything else, and when JSON cannot hold what is in it.
+    package static func json(_ value: Any, _ style: JSONStyle = .compact) -> Data? {
+        ChatPlainHostValue.json(value, style)
+    }
+
+    /// The array or dictionary that JSON text holds; nil for any other text.
+    package static func parse(_ data: Data) -> Any? {
+        ChatPlainHostValue.parse(data)
     }
 
     private static func object(parsing data: Data, keys: [String]) -> [String: Any]? {
@@ -95,21 +123,21 @@ enum ChatHostValue {
     }
 
     /// Any number or Bool, cut to a whole number.
-    static func int(_ value: Any?) -> Int? {
+    package static func int(_ value: Any?) -> Int? {
         value.flatMap(ChatPlainHostValue.int)
     }
 
     /// Any number or Bool.
-    static func double(_ value: Any?) -> Double? {
+    package static func double(_ value: Any?) -> Double? {
         value.flatMap(ChatPlainHostValue.double)
     }
 
     /// A Bool, or a number that is 0 or 1.
-    static func flag(_ value: Any?) -> Bool? {
+    package static func flag(_ value: Any?) -> Bool? {
         value.flatMap(ChatPlainHostValue.flag)
     }
 
-    static func isNull(_ value: Any) -> Bool {
+    package static func isNull(_ value: Any) -> Bool {
         ChatPlainHostValue.isNull(value)
     }
 
@@ -137,8 +165,25 @@ struct ChatPlainHostValue: Codable {
 
     // MARK: JSON text
 
-    static func json(_ object: [String: Any]) -> Data? {
-        try? JSONEncoder().encode(ChatPlainHostValue(object))
+    static func json(_ value: Any, _ style: ChatHostValue.JSONStyle = .compact) -> Data? {
+        guard value is [String: Any] || value is [Any] else {
+            return nil
+        }
+        let encoder = JSONEncoder()
+        switch style {
+        case .compact: break
+        case .plainSlashes: encoder.outputFormatting = [.withoutEscapingSlashes]
+        case .readable: encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        }
+        return try? encoder.encode(ChatPlainHostValue(value))
+    }
+
+    static func parse(_ data: Data) -> Any? {
+        guard let value = (try? JSONDecoder().decode(ChatPlainHostValue.self, from: data))?.value,
+              value is [String: Any] || value is [Any] else {
+            return nil
+        }
+        return value
     }
 
     /// The top-level object's `keys`, those that are there. Reading only those keeps a long transcript, whose other

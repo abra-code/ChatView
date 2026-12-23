@@ -79,6 +79,25 @@ final class ACPConnectionTests: XCTestCase {
         XCTAssertEqual(outcome, "-32000: auth required")
     }
 
+    func testRequestThatJSONCannotHoldFailsInsteadOfWaiting() async throws {
+        // Not sent, so no answer will ever come: the request must fail at once, not wait forever.
+        let connection = makeConnection()
+        defer { connection.stop() }
+        let outcome = LockedBox<String>()
+        Task {
+            do {
+                _ = try await connection.request("session/prime", ["value": Double.nan])
+                outcome.value = "no error"
+            } catch let error as ACPConnectionError {
+                outcome.value = error.message
+            }
+        }
+        for _ in 0..<50 where outcome.value == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(outcome.value?.contains("session/prime"), true, outcome.value ?? "still waiting")
+    }
+
     func testNotificationDispatch() {
         let seen = LockedBox<(method: String, sessionID: String?)>()
         let connection = makeConnection(onNotification: { method, params in

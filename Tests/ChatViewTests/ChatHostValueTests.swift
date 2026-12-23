@@ -55,6 +55,52 @@ final class ChatHostValueTests: XCTestCase {
         }
     }
 
+    // MARK: JSON messages
+
+    /// Both forms, as closures, so each check runs on the platform's own and on the plain one.
+    private let writers: [(Any, ChatHostValue.JSONStyle) -> Data?] = [
+        { ChatHostValue.json($0, $1) }, { ChatPlainHostValue.json($0, $1) },
+    ]
+    private let parsers: [(Data) -> Any?] = [{ ChatHostValue.parse($0) }, { ChatPlainHostValue.parse($0) }]
+
+    func testJSONStyles() throws {
+        let message: [String: Any] = ["method": "session/new"]
+        for write in writers {
+            func text(_ value: Any, _ style: ChatHostValue.JSONStyle) throws -> String {
+                String(decoding: try XCTUnwrap(write(value, style)), as: UTF8.self)
+            }
+            XCTAssertEqual(try text(message, .compact), #"{"method":"session\/new"}"#)
+            XCTAssertEqual(try text(message, .plainSlashes), #"{"method":"session/new"}"#)
+            XCTAssertEqual(try text([1, true, "a", null] as [Any], .compact), #"[1,true,"a",null]"#)
+            // The spacing around ":" is the platform's.
+            let lines = try text(["b": 1, "a": "x/y"] as [String: Any], .readable)
+                .split(separator: "\n").map { $0.filter { $0 != " " } }
+            XCTAssertEqual(lines, ["{", #""a":"x/y","#, #""b":1"#, "}"])
+        }
+    }
+
+    func testJSONIsOnlyWrittenForArraysAndDictionaries() {
+        for write in writers {
+            for value in ["a", 1, true, null, ["a": Double.nan], [Date(timeIntervalSince1970: 0)]] as [Any] {
+                XCTAssertNil(write(value, .compact), "\(value)")
+            }
+        }
+    }
+
+    func testParse() throws {
+        for parse in parsers {
+            let object = try XCTUnwrap(parse(Data(#"{"id": 7, "result": {"turns": [1, 2.5], "none": null}}"#.utf8)) as? [String: Any])
+            XCTAssertEqual(object["id"] as? Int, 7)
+            let result = try XCTUnwrap(object["result"] as? [String: Any])
+            XCTAssertEqual((result["turns"] as? [Any])?.map { ChatHostValue.double($0) }, [1, 2.5])
+            XCTAssertEqual(result["none"].map { ChatHostValue.isNull($0) || ChatPlainHostValue.isNull($0) }, true)
+            XCTAssertEqual((parse(Data(#"[{"a": 1}]"#.utf8)) as? [[String: Any]])?.count, 1)
+            for text in ["", "5", #""a""#, "null", "{", "{} {}"] {
+                XCTAssertNil(parse(Data(text.utf8)), text)
+            }
+        }
+    }
+
     // MARK: Values JSON cannot hold
 
     /// On Apple platforms JSONSerialization raises an exception for these, which ends the app if nothing asks first.

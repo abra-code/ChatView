@@ -63,7 +63,7 @@ package final class ACPConnection: @unchecked Sendable {
     private let outPipe = Pipe()    // agent stdout -> client
     private let errPipe = Pipe()    // agent stderr -> log
 
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var process: Process?
     private var nextRequestID = 1
     private var pending: [Int: CheckedContinuation<[String: Any], any Error>] = [:]
@@ -75,7 +75,7 @@ package final class ACPConnection: @unchecked Sendable {
     // must be one critical section (see startReading), and that section must not contend
     // with the request/response state under `lock` - `send` holds `lock` across a blocking
     // write to the agent, and a stderr reader has no business waiting behind it.
-    private let stderrLock = NSLock()
+    private let stderrLock = ChatLock()
     private var stderrBuffer = Data()
     private var stderrTail: [String] = []
     private static let stderrTailMax = 40           // retained lines
@@ -361,7 +361,11 @@ package final class ACPConnection: @unchecked Sendable {
                 continuation.resume(throwing: ACPConnectionError(code: nil, message: "agent connection is closed"))
                 return
             }
-            send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+            // Not sent, so no answer will come: fail it here, unless a close already did.
+            if !send(["jsonrpc": "2.0", "id": id, "method": method, "params": params]),
+               let waiting = lock.withLock({ pending.removeValue(forKey: id) }) {
+                waiting.resume(throwing: ACPConnectionError(code: nil, message: "the \(method) request cannot be written as JSON"))
+            }
         }
     }
 
@@ -441,7 +445,7 @@ package final class ACPConnection: @unchecked Sendable {
             return
         }
         guard let data = line.data(using: .utf8),
-              let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+              let message = ChatHostValue.parse(data) as? [String: Any] else {
             logger.log("ACP: dropping non-JSON line from agent: \(line.prefix(200))", .warning)
             return
         }
@@ -464,13 +468,13 @@ package final class ACPConnection: @unchecked Sendable {
         }
 
         // A response: correlate by id.
-        guard let id = (message["id"] as? NSNumber)?.intValue,
+        guard let id = ChatHostValue.int(message["id"]),
               let continuation = lock.withLock({ pending.removeValue(forKey: id) }) else {
             logger.log("ACP: response with no matching request; dropping", .verbose)
             return
         }
         if let error = message["error"] as? [String: Any] {
-            let code = (error["code"] as? NSNumber)?.intValue
+            let code = ChatHostValue.int(error["code"])
             let text = (error["message"] as? String) ?? "agent error"
             continuation.resume(throwing: ACPConnectionError(code: code, message: text))
         } else {
@@ -482,13 +486,15 @@ package final class ACPConnection: @unchecked Sendable {
 
     /// Serializes one JSON-RPC message onto the agent's stdin as a single line.
     /// Writes are serialized by `lock` so concurrent tasks cannot interleave lines.
-    /// `.withoutEscapingSlashes`: method names like "session/new" go out literally
-    /// (JSONSerialization would otherwise emit "session\\/new" - valid JSON, but
+    /// `.plainSlashes`: method names like "session/new" go out literally
+    /// (the default would emit "session\\/new" - valid JSON, but
     /// needlessly unlike what every other ACP implementation puts on the wire).
-    private func send(_ message: [String: Any]) {
-        guard var data = try? JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes]) else {
+    /// Returns false only when JSON cannot hold `message`.
+    @discardableResult
+    private func send(_ message: [String: Any]) -> Bool {
+        guard var data = ChatHostValue.json(message, .plainSlashes) else {
             logger.log("ACP: failed to encode outbound message", .warning)
-            return
+            return false
         }
         data.append(0x0A)   // newline framing
         lock.withLock {
@@ -501,6 +507,7 @@ package final class ACPConnection: @unchecked Sendable {
                 logger.log("ACP: writing to agent failed: \(error)", .warning)
             }
         }
+        return true
     }
 
     // MARK: - Teardown

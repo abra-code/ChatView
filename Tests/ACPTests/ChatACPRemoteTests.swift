@@ -170,6 +170,15 @@ private final class ScriptedSocketFactory: ACPRemoteSocketFactory, @unchecked Se
     }
 }
 
+final class ACPRemoteSecondsTextTests: XCTestCase {
+    func testWholeAndFractionalSeconds() {
+        for (seconds, text) in [(15, "15s"), (2.5, "2.5s"), (0.25, "0.2s"), (0.35, "0.3s"), (0.75, "0.8s"), (0.04, "0.0s"),
+                                (0.96, "1.0s"), (86_399.95, "86399.9s"), (59.99, "60.0s")] as [(TimeInterval, String)] {
+            XCTAssertEqual(ACPRemoteTransport.secondsText(seconds), text)
+        }
+    }
+}
+
 // MARK: - A bridge written from the wire spec
 
 /// Answers the client's requests per the wire spec and lets a test push notifications.

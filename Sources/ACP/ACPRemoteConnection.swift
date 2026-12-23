@@ -78,7 +78,7 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
     private let onOpen: OpenHandler
     private let onClose: CloseHandler
 
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var socket: (any ACPRemoteSocket)?
     private var nextRequestID = 1
     private var pending: [Int: CheckedContinuation<[String: Any], any Error>] = [:]
@@ -145,7 +145,7 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
 
     func socketDidReceiveText(_ text: String) {
         guard let data = text.data(using: .utf8),
-              let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+              let message = ChatHostValue.parse(data) as? [String: Any] else {
             // A frame we cannot parse is dropped, not fatal: forward compatibility beats
             // tearing down a working session over one bad message.
             logger.log("acp-remote: dropping an unparseable frame", .warning)
@@ -235,8 +235,7 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
     }
 
     private func send(_ object: [String: Any]) {
-        guard JSONSerialization.isValidJSONObject(object),
-              let data = try? JSONSerialization.data(withJSONObject: object),
+        guard let data = ChatHostValue.json(object),
               let text = String(data: data, encoding: .utf8) else {
             logger.log("acp-remote: refusing to send an unserializable message", .error)
             return
@@ -280,7 +279,7 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
 }
 
 /// Carries parsed JSON across a concurrency boundary. Same reasoning as the bridge's
-/// BridgeJSON: these values come straight out of JSONSerialization, are never mutated after
+/// BridgeJSON: these values come straight out of the JSON parser, are never mutated after
 /// boxing, and have exactly one consumer.
 struct ACPRemoteBox<T>: @unchecked Sendable {
     let value: T
@@ -326,7 +325,7 @@ private final class URLSessionSocket: NSObject, ACPRemoteSocket, @unchecked Send
     private let session: URLSession
     private let task: URLSessionWebSocketTask
     private let delegate: any ACPRemoteSocketDelegate
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var opened = false
     private var finished = false
 

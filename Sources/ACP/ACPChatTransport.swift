@@ -50,7 +50,7 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
     private let initialConfig: [(optionID: String, value: String)]   // transport.sessionConfig, sorted by option id
     let startupTimeout: TimeInterval                  // internal so tests can pin the "absent means none" default
 
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var connection: ACPConnection?
     private var startupTimedOut = false               // the startup watchdog fired (wording for the error)
     private var startupFinished = false               // start() reached its end; the watchdog must no longer fire
@@ -108,7 +108,7 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
         // Refused outright when malformed rather than dropped like a bad env value: it
         // usually carries a restriction (a permission mode), and starting without it
         // would run the agent freer than the host asked for.
-        if let raw = config.settings["sessionConfig"], !(raw is NSNull) {
+        if let raw = config.settings["sessionConfig"], !ChatHostValue.isNull(raw) {
             guard let strings = raw as? [String: String] else {
                 throw ACPConnectionError(code: nil, message: "transport.sessionConfig must be an object of option ids to string values")
             }
@@ -229,12 +229,12 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
                 // to be present as a string when clientInfo is given at all.
                 "clientInfo": ["name": "ActionUIChat", "title": "ActionUI Chat", "version": "1.0"],
             ])
-            if let version = (initResult["protocolVersion"] as? NSNumber)?.intValue, version != 1 {
+            if let version = ChatHostValue.int(initResult["protocolVersion"]), version != 1 {
                 logger.log("ACP: agent negotiated protocol version \(version) (client speaks 1); continuing", .warning)
             }
             let agentCaps = initResult["agentCapabilities"] as? [String: Any]
             let agentInfo = initResult["agentInfo"] as? [String: Any]
-            let negotiatedVersion = (initResult["protocolVersion"] as? NSNumber)?.intValue
+            let negotiatedVersion = ChatHostValue.int(initResult["protocolVersion"])
             lock.withLock { supportsPrime = (agentCaps?["sessionPrime"] as? Bool) ?? false }
             let authMethods = (initResult["authMethods"] as? [[String: Any]]) ?? []
 
@@ -511,7 +511,7 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
                     // the content parser because a host can build this struct directly, and an
                     // agent is entitled to read "   " as a value it does not recognize.
                     if let backend = condense.backend?
-                        .trimmingCharacters(in: .whitespacesAndNewlines), !backend.isEmpty
+                        .trimmingWhitespaceAndNewlines(), !backend.isEmpty
                     {
                         ask["backend"] = backend
                     }
@@ -521,7 +521,7 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
                     params["condense"] = ask
                 }
                 let result = try await connection.request("session/prime", params)
-                let count = (result["primed"] as? NSNumber)?.intValue ?? wire.count
+                let count = ChatHostValue.int(result["primed"]) ?? wire.count
                 logger.log("ACP: primed \(count) messages (\(wire.count) sent)", .verbose)
                 emitCondensationEvent(from: result, requested: condense != nil)
                 return
@@ -566,11 +566,11 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
     /// announcing "nothing was summarized" on every ordinary restore would be noise.
     private func emitCondensationEvent(from result: [String: Any], requested: Bool) {
         let answered = result["condensed"] != nil
-        let condensed = (result["condensed"] as? NSNumber)?.boolValue ?? false
+        let condensed = (ChatHostValue.double(result["condensed"]) ?? 0) != 0
         guard condensed else {
             if requested {
                 let reason = (result["reason"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingWhitespaceAndNewlines()
                 logger.log(
                     "ACP: prime was not condensed - \(reason ?? "no reason given")", .verbose)
                 // ONLY WHEN THE AGENT ANSWERED THE QUESTION. The KEY's presence is what separates
@@ -597,8 +597,8 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
 
         let summarizer = result["summarizer"] as? String
         let dropped = result["dropped"] as? [String: Any]
-        let droppedTurns = (dropped?["turns"] as? NSNumber)?.intValue
-        let primed = (result["primed"] as? NSNumber)?.intValue
+        let droppedTurns = ChatHostValue.int(dropped?["turns"])
+        let primed = ChatHostValue.int(result["primed"])
         let body = result["digest"] as? [String: Any] ?? [:]
 
         // The verbatim tail is what the reader most wants bounded ("how much of this is exact?").
@@ -916,7 +916,7 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
         // as a whitespace-only chunk with no message open. Drop those. Once a bubble IS open, blank
         // text flows through normally so inter-word spacing inside a message is never lost.
         let hasOpenSegment = lock.withLock { openMessageID != nil && openMessageRole == role }
-        if !hasOpenSegment, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !hasOpenSegment, text.trimmingWhitespaceAndNewlines().isEmpty {
             return
         }
         lock.withLock { openThoughtID = nil }

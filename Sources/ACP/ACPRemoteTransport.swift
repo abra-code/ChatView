@@ -36,7 +36,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private let configuredResumeAfterSeq: Int?
     private let socketFactory: any ACPRemoteSocketFactory
 
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var connection: ACPRemoteConnection?
     private var sessionID: String?
     private var sessionOptions: [SessionConfigOption] = []
@@ -117,7 +117,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         guard scheme == "ws" || scheme == "wss" else {
             throw ACPRemoteError(code: nil, message: "the acp-remote url must be ws:// or wss://, got '\(scheme)://'")
         }
-        let allowInsecure = (settings["allowInsecure"] as? Bool) ?? false
+        let allowInsecure = ChatHostValue.flag(settings["allowInsecure"]) ?? false
         if scheme == "ws", !allowInsecure, !Self.isPrivateHost(parsed.host ?? "") {
             // Cleartext to a public host would put a token that is remote code execution on
             // the wire. Refuse at construction, the way `acp` refuses a missing command.
@@ -134,7 +134,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // minted for: with "new" or "latest" there is nothing for it to line up with, and a
         // cursor applied to the wrong session silently skips that session's history.
         if let raw = settings["resumeAfterSeq"] {
-            let value = (raw as? NSNumber)?.intValue
+            let value = ChatHostValue.int(raw)
             if sessionSelector == "new" || sessionSelector == "latest" {
                 logger.log("acp-remote: ignoring resumeAfterSeq with session '\(sessionSelector)'; "
                            + "a checkpoint only means something against an explicit session id", .warning)
@@ -240,7 +240,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     }
 
     private static func clampedTimeout(_ raw: Any?, default fallback: TimeInterval) -> TimeInterval {
-        guard let seconds = (raw as? NSNumber)?.doubleValue else {
+        guard let seconds = ChatHostValue.double(raw) else {
             return fallback
         }
         guard seconds.isFinite, seconds > 0 else {
@@ -908,7 +908,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // A whitespace-only chunk never OPENS a bubble (it may extend one) - carried over from
         // the stdio transport, where agents emit leading whitespace before real content.
         let existing: String? = lock.withLock { openMessageID }
-        if existing == nil, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if existing == nil, text.trimmingWhitespaceAndNewlines().isEmpty {
             return
         }
         if lock.withLock({ openThoughtID != nil }) {
@@ -981,7 +981,18 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         eventSink.yield(.resumeCheckpoint(sessionID: session, afterSeq: seq))
     }
 
-    private static func secondsText(_ seconds: TimeInterval) -> String {
-        seconds == seconds.rounded() ? "\(Int(seconds))s" : String(format: "%.1fs", seconds)
+    /// "15s", or with one decimal as "%.1fs" writes it, "2.5s". Internal for tests.
+    static func secondsText(_ seconds: TimeInterval) -> String {
+        if seconds == seconds.rounded() {
+            return "\(Int(seconds))s"
+        }
+        // The product can round onto a half that the exact value is just beside: `error` says on which side.
+        let product = seconds * 10
+        let error = (-product).addingProduct(seconds, 10)
+        var tenths = product.rounded(.toNearestOrEven)
+        if abs(product - product.rounded(.down)) == 0.5, error != 0 {
+            tenths = product.rounded(error > 0 ? .up : .down)
+        }
+        return "\(Int(tenths) / 10).\(Int(tenths) % 10)s"
     }
 }

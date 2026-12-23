@@ -1,12 +1,12 @@
 // Sources/ChatView/ChatStrings.swift
 //
-// The few string operations the core took from full Foundation, over the standard library alone, so it also
-// builds with FoundationEssentials. Each gives exactly the result of the Foundation call it is named after.
+// The few string operations the core and the transports took from full Foundation, over the standard library alone,
+// so they also build with FoundationEssentials. Each gives exactly the result of the Foundation call it is named after.
 // Both work on Unicode scalars, as those calls do, and not on Characters: "\r\n" is one Character.
 
 extension String {
     /// `trimmingCharacters(in: .whitespacesAndNewlines)`.
-    func trimmingWhitespaceAndNewlines() -> String {
+    package func trimmingWhitespaceAndNewlines() -> String {
         let scalars = unicodeScalars
         guard let first = scalars.firstIndex(where: { !$0.isTrimmed }),
               let last = scalars.lastIndex(where: { !$0.isTrimmed }) else {

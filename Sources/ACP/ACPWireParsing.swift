@@ -71,7 +71,7 @@ enum ACPWire {
     static func parseToolCallUpdate(_ update: [String: Any]) -> ToolCallUpdate {
         // A JSON null (which the schema allows) says nothing: it must not clear the card's content
         // or show as "<null>" in its input or output.
-        let update = update.filter { !($0.value is NSNull) }
+        let update = update.filter { !ChatHostValue.isNull($0.value) }
         let content = update["content"] != nil ? parseToolCallContent(update["content"]) : (text: "", diff: nil)
         return ToolCallUpdate(
             id: (update["toolCallId"] as? String) ?? "acp-tool-unidentified",
@@ -93,7 +93,7 @@ enum ACPWire {
     static func permissionToolCallUpdate(_ toolCall: [String: Any]?) -> ToolCallUpdate? {
         // A JSON null is "nothing said" here: kept, it would replace the card's input with "<null>"
         // and clear its content.
-        guard let toolCall = toolCall?.filter({ !($0.value is NSNull) }), toolCall["toolCallId"] is String,
+        guard let toolCall = toolCall?.filter({ !ChatHostValue.isNull($0.value) }), toolCall["toolCallId"] is String,
               toolCall["rawInput"] != nil || toolCall["content"] != nil || toolCall["kind"] != nil else {
             return nil
         }
@@ -177,13 +177,13 @@ enum ACPWire {
     /// `usage_update` -> UsageInfo (the shape OpenCode emits: used / size /
     /// cost { amount, currency }). Returns nil without a usable `used`. Internal for tests.
     static func parseUsage(_ update: [String: Any]) -> UsageInfo? {
-        guard let used = (update["used"] as? NSNumber)?.intValue else {
+        guard let used = ChatHostValue.int(update["used"]) else {
             return nil
         }
         let cost = update["cost"] as? [String: Any]
         return UsageInfo(used: used,
-                         size: (update["size"] as? NSNumber)?.intValue,
-                         costAmount: (cost?["amount"] as? NSNumber)?.doubleValue,
+                         size: ChatHostValue.int(update["size"]),
+                         costAmount: ChatHostValue.double(cost?["amount"]),
                          costCurrency: cost?["currency"] as? String)
     }
 
@@ -222,8 +222,7 @@ enum ACPWire {
         if let text = value as? String {
             return text
         }
-        guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+        guard let data = ChatHostValue.json(value, .readable),
               let text = String(data: data, encoding: .utf8) else {
             return String(describing: value)
         }
