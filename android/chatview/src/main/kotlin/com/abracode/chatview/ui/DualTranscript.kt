@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -133,7 +134,14 @@ internal fun DualTranscriptRow(ctx: DualRowContext, actions: DualRowActions, hig
                 val icon = if (item.event.isVideo == true) Icons.Filled.Videocam else Icons.Filled.Call
                 CenteredCaption(callEventText(item.event), icon, tint, find.caption)
             }
-            is ChatItem.System, is ChatItem.Error, is ChatItem.Thought, is ChatItem.ToolCall, is ChatItem.SessionEventItem ->
+            // The find ranges are into the headline, which the caption starts with. A digest is not shown here, as in Swift.
+            is ChatItem.SessionEventItem -> CenteredCaption(
+                displayedSessionEventLines(item.event).joined,
+                Icons.Filled.History,
+                MaterialTheme.colorScheme.onSurfaceVariant,
+                find.caption,
+            )
+            is ChatItem.System, is ChatItem.Error, is ChatItem.Thought, is ChatItem.ToolCall ->
                 SharedItemRow(item, actions, find)
         }
     }
@@ -160,11 +168,7 @@ internal fun SharedItemRow(item: ChatItem, actions: DualRowActions, find: RowFin
             find = find,
             actions = actions,
         )
-        // DRAWS NOTHING YET, ON PURPOSE. Decoding a session marker is what stops one destroying a whole
-        // transcript, and that is this change; rendering it (Swift draws a centered caption, and an expandable
-        // digest in the agentic transcript) is its own piece of work. Until then the item survives a restore and
-        // round-trips untouched - it is invisible, not lost.
-        is ChatItem.SessionEventItem -> Unit
+        is ChatItem.SessionEventItem -> SessionEventRow(item.event, find.caption)
         // These have a layout of their own in each alignment, or none in single.
         is ChatItem.Message, is ChatItem.Image, is ChatItem.File,
         is ChatItem.MemberEventItem, is ChatItem.CallEventItem -> Unit
@@ -1000,7 +1004,7 @@ private fun CodeBlock(text: String) {
 }
 
 @Composable
-private fun DisclosureChevron(expanded: Boolean) {
+internal fun DisclosureChevron(expanded: Boolean) {
     val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "disclosure")
     Icon(
         Icons.AutoMirrored.Filled.KeyboardArrowRight,

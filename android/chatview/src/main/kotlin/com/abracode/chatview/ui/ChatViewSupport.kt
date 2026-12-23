@@ -33,6 +33,8 @@ import com.abracode.chatview.ChatRole
 import com.abracode.chatview.ChatTimestamp
 import com.abracode.chatview.ChatTranscriptLayout
 import com.abracode.chatview.MemberEvent
+import com.abracode.chatview.SessionDigest
+import com.abracode.chatview.SessionEvent
 import com.abracode.chatview.Participant
 import com.abracode.chatview.ToolCallModel
 import java.time.Instant
@@ -73,6 +75,9 @@ private val shortTimeFormatter: DateTimeFormatter =
 private val mediumDateFormatter: DateTimeFormatter =
     DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 
+private val mediumDateTimeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+
 /** A short local clock time ("3:04 PM") for a caption, or null when the value is absent / unparseable. */
 internal fun shortTime(timestamp: String?): String? {
     val instant = ChatTimestamp.parse(timestamp) ?: return null
@@ -105,6 +110,45 @@ internal fun memberEventText(event: MemberEvent): String {
         MemberEvent.Kind.ROLE_CHANGED -> "$subject is now ${event.detail ?: "updated"}"
         MemberEvent.Kind.RENAMED -> "$actor changed the name to ${event.detail ?: "a new name"}"
     }
+}
+
+/** A session marker in words: WHAT happened, and WHEN. The time is null when the host sent none or it does not parse. */
+internal data class SessionEventLines(val headline: String, val timestamp: String?) {
+    /** Both as one line, for a screen reader and for the one-line caption of dual alignment. */
+    val joined: String get() = listOfNotNull(headline, timestamp).joinToString(" ")
+}
+
+/** The lines a row draws. Both alignments and the find use this one, so a search range is a range into the drawn text. */
+internal fun displayedSessionEventLines(event: SessionEvent): SessionEventLines =
+    sessionEventLines(event, event.digest?.takeUnless { it.isEmpty })
+
+/**
+ * Composed from what is present, since a model and a time are both optional. With a digest the headline says how much
+ * was summarized and by which model, which is how a reader judges whether to open it.
+ */
+internal fun sessionEventLines(event: SessionEvent, digest: SessionDigest? = null): SessionEventLines {
+    val verb = when (event.kind) {
+        SessionEvent.Kind.STARTED -> "Started"
+        SessionEvent.Kind.RESUMED -> "Resumed"
+        SessionEvent.Kind.MODEL_CHANGED -> "Switched"
+    }
+    val model = event.model?.takeIf { it.isNotEmpty() }
+    val headline = when {
+        digest != null -> {
+            val count = when (val dropped = digest.droppedTurns) {
+                null -> "earlier messages"
+                1 -> "1 earlier message"
+                else -> "$dropped earlier messages"
+            }
+            val by = digest.summarizer?.takeIf { it.isNotEmpty() }?.let { " by $it" }.orEmpty()
+            "$verb - $count summarized$by"
+        }
+        model == null -> verb
+        event.kind == SessionEvent.Kind.MODEL_CHANGED -> "$verb to $model"
+        else -> "$verb with $model"
+    }
+    val stamp = ChatTimestamp.parse(event.timestamp)?.let { mediumDateTimeFormatter.format(it.atZone(ZoneId.systemDefault())) }
+    return SessionEventLines(headline, stamp)
 }
 
 /** The centered-caption text for a call-log entry. */
@@ -297,13 +341,13 @@ internal fun buildRowContext(
 
 /**
  * Whether the single-alignment transcript draws the item. Files, member events and call events belong to
- * person-to-person chats and are drawn in dual alignment only, as in Swift. A session marker has no row yet in
- * either alignment. An item that is not drawn gets no list slot, so it leaves no gap between its neighbors.
+ * person-to-person chats and are drawn in dual alignment only, as in Swift. An item that is not drawn gets no list
+ * slot, so it leaves no gap between its neighbors.
  */
 internal fun isDrawnInSingleAlignment(item: ChatItem): Boolean = when (item) {
     is ChatItem.Message, is ChatItem.Image, is ChatItem.Thought, is ChatItem.ToolCall,
-    is ChatItem.System, is ChatItem.Error -> true
-    is ChatItem.File, is ChatItem.MemberEventItem, is ChatItem.CallEventItem, is ChatItem.SessionEventItem -> false
+    is ChatItem.System, is ChatItem.Error, is ChatItem.SessionEventItem -> true
+    is ChatItem.File, is ChatItem.MemberEventItem, is ChatItem.CallEventItem -> false
 }
 
 /** The items that get a row, in order. */

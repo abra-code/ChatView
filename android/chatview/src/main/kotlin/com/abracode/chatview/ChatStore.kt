@@ -916,6 +916,12 @@ internal class ChatStore(
                 logger.log("Chat session ready: ${event.sessionID}", ChatLogLevel.VERBOSE)
             }
 
+            is ChatEvent.SessionEventReceived -> {
+                val item = ChatItem.SessionEventItem(event.event)
+                _items.add(item)
+                fireEntry("sessionEvent", item.id) { itemElement(item) }
+            }
+
             is ChatEvent.SessionInfo -> {
                 sessionInfo = event.info
                 fireEntry("session", event.info.sessionId) {
@@ -1072,6 +1078,16 @@ internal class ChatStore(
                 val itemID = "system-$localCounter"
                 _items.add(ChatItem.System(id = itemID, text = event.text))
                 fireEntry("system", itemID) { itemElement(ChatItem.System(id = itemID, text = event.text)) }
+            }
+
+            is ChatEvent.TransientSystem -> {
+                // No entry (see the event). One restore can be primed several times, and each prime reports the same
+                // thing again, so a line that is already the last one is not repeated.
+                if ((items.lastOrNull() as? ChatItem.System)?.text == event.text) {
+                    return
+                }
+                localCounter += 1
+                _items.add(ChatItem.System(id = "system-$localCounter", text = event.text))
             }
 
             is ChatEvent.Error -> {

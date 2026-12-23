@@ -32,9 +32,9 @@ class ChatTranscriptSlotsTest {
         TranscriptSlots(isDual, isLoadingEarlier = loading, rowCount = 5, isTyping = typing, isAwaiting = awaiting)
 
     @Test
-    fun singleAlignmentLeavesOutPersonToPersonItemsAndSessionMarkers() {
+    fun singleAlignmentLeavesOutPersonToPersonItems() {
         assertEquals(
-            listOf("message", "thought", "tool", "image", "system", "error"),
+            listOf("session", "message", "thought", "tool", "image", "system", "error"),
             drawnItems(items, isDual = false).map { it.id },
         )
     }

@@ -1,6 +1,7 @@
 package com.abracode.chatview
 
 import com.abracode.chatview.ui.callEventText
+import com.abracode.chatview.ui.displayedSessionEventLines
 import com.abracode.chatview.ui.memberEventText
 import com.abracode.richtext.model.RichTextDocument
 import com.abracode.richtext.rendering.RichTextRenderedText
@@ -139,8 +140,7 @@ object ChatSearch {
                 fields.add(ChatSearchField.CAPTION to item.text)
             }
             // The captions are searched as COMPOSED - the sentence the row draws - so a range is a range into
-            // what is on screen. A session marker draws nothing on Android yet, so it is not searched here
-            // (Swift searches its headline); when the row lands, search what it draws.
+            // what is on screen.
             is ChatItem.MemberEventItem -> {
                 if (ChatSearchScope.MESSAGES !in scope) return emptyList()
                 fields.add(ChatSearchField.CAPTION to memberEventText(item.event))
@@ -154,7 +154,10 @@ object ChatSearch {
                 fields.add(ChatSearchField.FILE_NAME to item.file.name)
                 item.file.caption?.let { fields.add(ChatSearchField.BODY to it) }
             }
-            is ChatItem.SessionEventItem -> return emptyList()
+            is ChatItem.SessionEventItem -> {
+                if (ChatSearchScope.MESSAGES !in scope) return emptyList()
+                fields.add(ChatSearchField.CAPTION to displayedSessionEventLines(item.event).headline)
+            }
         }
         return fields.filter { it.second.isNotEmpty() }
     }

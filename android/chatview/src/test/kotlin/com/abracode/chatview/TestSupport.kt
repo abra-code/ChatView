@@ -298,6 +298,7 @@ object FixtureEventCodec {
             "usage" -> ChatEvent.Usage(model("usage", UsageInfo.serializer()))
             "error" -> ChatEvent.Error(str("message"), (obj["recoverable"] as? JsonPrimitive)?.booleanOrNull ?: false)
             "system" -> ChatEvent.System(str("text"))
+            "transientSystem" -> ChatEvent.TransientSystem(str("text"))
             "image" -> ChatEvent.Image(str("itemID"), role("role"), model("image", ChatImage.serializer()))
             "imageAdded" -> ChatEvent.ImageAdded(model("item", ChatImageItem.serializer()))
             "messageReceived" -> ChatEvent.MessageReceived(model("message", ChatMessage.serializer()))

@@ -912,7 +912,16 @@ sealed interface ChatEvent {
 
     /** Insert / upsert a photo item by id, with its sender, time, status and reactions. */
     data class ImageAdded(val item: ChatImageItem) : ChatEvent
+    /** A session marker the agent reports. Added to the end of the transcript and journaled like any other item. */
+    data class SessionEventReceived(val event: SessionEvent) : ChatEvent
     data class System(val text: String) : ChatEvent
+
+    /**
+     * A system line for THIS session only: shown like [System], and never journaled. For a notice about what just
+     * happened, for example that a restore could not be summarized. A journaled one would come back with every restore
+     * and be joined by a new copy.
+     */
+    data class TransientSystem(val text: String) : ChatEvent
     data class Error(val message: String, val recoverable: Boolean) : ChatEvent
 
     /**

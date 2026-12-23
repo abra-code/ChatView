@@ -38,7 +38,7 @@ The transcript find bar opens with Cmd-F (`showFindBar: false` in the configurat
 
 The same search is available with no view. `ChatSearch.matches(in:query:)` takes items or a decoded `ChatTranscript` and returns hits (item id, field, UTF-16 range, snippet) with exactly the rules the bar uses - Markdown bodies are searched as RENDERED text, so a hit found headless is the range the view highlights when that conversation is opened. `ChatItem.searchableText(scope:)` / `ChatTranscript.searchableText(scope:)` give an indexer the plain text a reader sees. A host with its own search field (a chat list filtered by a term) drives the bar through the content source's `observeChatSearch` channel: a String query runs the search, highlights, and presents the bar; "" dismisses it.
 
-The Android port has the same pieces (`ChatSearch`, `ChatFindState` on the store, the `showFindBar` key, the `search` channel); the bar is opened by a search button floated at the transcript's top edge instead of Cmd-F, and a session marker is not searched there until its row draws something.
+The Android port has the same pieces (`ChatSearch`, `ChatFindState` on the store, the `showFindBar` key, the `search` channel); the bar is opened by a search button floated at the transcript's top edge instead of Cmd-F.
 
 ## Demo
 
