@@ -58,8 +58,17 @@ private final class ScriptedHTTPClient: ChatHTTPClient, @unchecked Sendable {
     }
 }
 
-private struct NoLogger: ChatLogger {
-    func log(_ message: String, _ level: ChatLogLevel) {}
+private final class WarningLogger: ChatLogger, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+
+    var warnings: [String] { lock.withLock { stored } }
+
+    func log(_ message: String, _ level: ChatLogLevel) {
+        if level == .warning {
+            lock.withLock { stored.append(message) }
+        }
+    }
 }
 
 final class ChatHTTPClientTests: XCTestCase {
@@ -68,7 +77,7 @@ final class ChatHTTPClientTests: XCTestCase {
     private func turn(_ client: ScriptedHTTPClient, settings: [String: Any] = [:], cancelAfterText: Bool = false) async throws -> [ChatEvent] {
         let base: [String: Any] = ["baseURL": "http://stub.local/v1", "model": "m"]
         let config = ChatTransportConfig(settings: base.merging(settings) { $1 })
-        let transport = try OpenAIChatTransport(config: config, logger: NoLogger(), client: client)
+        let transport = try OpenAIChatTransport(config: config, logger: WarningLogger(), client: client)
         await transport.send(.prompt(text: "hi"))
         let timeout = Task {
             try await Task.sleep(nanoseconds: 5_000_000_000)
@@ -141,7 +150,7 @@ final class ChatHTTPClientTests: XCTestCase {
         let list = Data(#"{"data":[{"id":"first"},{"id":"second"}]}"#.utf8)
         let client = ScriptedHTTPClient(pieces: [list.prefix(20), list.dropFirst(20)])
         let config = ChatTransportConfig(settings: ["baseURL": "http://stub.local/v1/"])
-        let transport = try OpenAIChatTransport(config: config, logger: NoLogger(), client: client)
+        let transport = try OpenAIChatTransport(config: config, logger: WarningLogger(), client: client)
         await transport.start()
         await transport.stop()
         var model: String?
@@ -183,6 +192,34 @@ final class ChatHTTPClientTests: XCTestCase {
         XCTAssertNil(error(events))
         XCTAssertEqual(stopReason(events), "cancelled", "half an answer must not pass for a whole one")
         XCTAssertEqual(client.stoppedCount, 1)
+    }
+
+    // MARK: - The key over http
+
+    private func warnings(_ baseURL: String, apiKey: String = "s3cret") throws -> [String] {
+        let logger = WarningLogger()
+        let config = ChatTransportConfig(settings: ["baseURL": baseURL, "apiKey": apiKey])
+        _ = try OpenAIChatTransport(config: config, logger: logger, client: ScriptedHTTPClient(pieces: []))
+        return logger.warnings
+    }
+
+    func testKeyOverHTTPToAPublicAddressIsWarnedAbout() throws {
+        for (url, host) in [("http://api.example.com/v1", "api.example.com"), ("HTTP://8.8.8.8:8080/v1", "8.8.8.8"),
+                            ("http://user:s3cret@api.example.com/v1?key=s3cret", "api.example.com"),
+                            ("http://[2001:db8::1]:8080/v1", "2001:db8::1")] {
+            let logged = try warnings(url)
+            XCTAssertEqual(logged.count, 1, url)
+            XCTAssertTrue(logged.first?.contains(host) ?? false, logged.first ?? "")
+            XCTAssertFalse(logged.first?.contains("s3cret") ?? true, "the key must not be in the log")
+        }
+    }
+
+    func testNoWarningForAPrivateAddressHTTPSOrNoKey() throws {
+        for url in ["http://127.0.0.1:8080/v1", "http://localhost:8080/v1", "http://[::1]:8080/v1", "http://[fd00::1]/v1",
+                    "http://192.168.1.5/v1", "http://mac.local/v1", "https://api.example.com/v1", "HTTPS://8.8.8.8/v1"] {
+            XCTAssertEqual(try warnings(url), [], url)
+        }
+        XCTAssertEqual(try warnings("http://api.example.com/v1", apiKey: ""), [])
     }
 
     // MARK: - The splitter

@@ -84,6 +84,10 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         self.params = config.dictionary("params") ?? [:]
         self.logger = logger
         self.client = client
+        if !apiKey.isEmpty, let host = chatURL.host, chatURL.scheme?.lowercased() == "http", !ChatHost.isPrivate(host) {
+            logger.log("openai-sse: the API key goes to \(host) over http, where others on the way can read it; "
+                       + "use an https address if the server has one", .warning)
+        }
         var captured: AsyncStream<ChatEvent>.Continuation!
         self.events = AsyncStream(bufferingPolicy: .unbounded) { captured = $0 }
         self.eventSink = captured

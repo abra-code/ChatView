@@ -649,16 +649,6 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         XCTAssertThrowsError(try make(["url": "http://mac.local/acp"]), "only ws/wss are transports here")
     }
 
-    func testPrivateHostClassification() {
-        for host in ["127.0.0.1", "localhost", "mac.local", "10.0.0.5", "192.168.1.2",
-                     "172.16.0.1", "172.31.255.255", "169.254.1.1", "100.64.0.1"] {
-            XCTAssertTrue(ACPRemoteTransport.isPrivateHost(host), "\(host) should be private")
-        }
-        for host in ["example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", ""] {
-            XCTAssertFalse(ACPRemoteTransport.isPrivateHost(host), "\(host) should NOT be private")
-        }
-    }
-
     func testHandshakeTimeoutDefaultAndClamping() throws {
         let bridge = ScriptedBridge()
         let (defaulted, _, collector) = try makeTransport(bridge: bridge)
@@ -972,22 +962,6 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         XCTAssertTrue(collector.log.contains { $0.contains("timed out") },
                       "a returning user must see why the request is gone, not a silent disappearance")
         await transport.stop()
-    }
-
-    func testPrivateHostRejectsSpoofedAndMalformedNames() {
-        // The gate that decides whether an RCE token may travel in cleartext must fail closed.
-        // Splitting on "." and keeping only the numeric labels made every one of these look
-        // private, which handed the token to whoever registered the name.
-        for host in ["127.0.0.1.evil.com", "10.0.0.1.attacker.example", "100.64.0.1.evil.net",
-                     "a.10.b.0.c.0.d.1.evil.com", "0177.0.0.1", "10.0.0",
-                     "10.0.0.1.2", "127.0.0.01", "10.0.0.256", "192.168.1.evil"] {
-            XCTAssertFalse(ACPRemoteTransport.isPrivateHost(host), "\(host) must NOT count as private")
-        }
-        // A trailing root dot is the fully-qualified spelling of the same name, not a trick.
-        for host in ["127.0.0.1", "127.0.0.1.", "10.0.0.5", "mac.local.",
-                     "::1", "fd00::1", "fe80::1%en0"] {
-            XCTAssertTrue(ACPRemoteTransport.isPrivateHost(host), "\(host) should be private")
-        }
     }
 
     func testSpoofedHostIsRefusedByTheFactory() {
