@@ -16,7 +16,6 @@
 // continuation is safe to yield from any context.
 
 import Foundation
-import CoreGraphics
 
 final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 

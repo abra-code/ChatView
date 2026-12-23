@@ -21,8 +21,6 @@
 //      guess enforced by scrolling also feeds its own next sample - which is how the previous version
 //      of this file latched and pulled a scrolling reader back indefinitely.
 
-import CoreGraphics
-
 /// What the caller should do with the pin after one scroll / layout sample.
 enum ChatScrollPinDecision: Equatable {
     case ignore   // not an actionable sample (e.g. the sentinel's empty default) - change nothing
@@ -74,9 +72,9 @@ final class ChatScrollChaser {
 /// synchronization.
 @MainActor
 final class ChatScrollPinTracker {
-    private var lastContentHeight: CGFloat = 0
-    private var lastContainerHeight: CGFloat = 0
-    private var lastDistanceFromBottom: CGFloat = 0
+    private var lastContentHeight: ChatLength = 0
+    private var lastContainerHeight: ChatLength = 0
+    private var lastDistanceFromBottom: ChatLength = 0
     private var seeded = false
     /// Samples remaining in the settling window (see settlingSamples). Zero means neither a
     /// re-measure nor a programmatic scroll has disturbed the viewport recently.
@@ -96,21 +94,21 @@ final class ChatScrollPinTracker {
     /// The `userScrollUp` the last `decide` computed - the value the unpin turns on. Exposed for the
     /// pin trace (ChatViewDiagnostics.pinSample) so a spurious unpin can be read off a log instead of
     /// inferred; the state machine itself stays pure.
-    private(set) var lastUserScrollUp: CGFloat = 0
+    private(set) var lastUserScrollUp: ChatLength = 0
 
     /// A genuine user scroll-up must move the viewport by at least this many points to release the pin.
     /// Above 0 to absorb sub-point layout jitter - especially on the pre-macOS-15 fallback, where
     /// `distanceFromBottom` and `contentHeight` come from two independently pixel-snapped GeometryReader
     /// reads that could disagree by a hair; a real scroll is many points, so nothing genuine is missed.
-    private static let scrollEpsilon: CGFloat = 1
+    private static let scrollEpsilon: ChatLength = 1
 
     /// How much the content may SHRINK in one sample before the sample is disqualified from unpinning.
     /// Above 0 for the same pixel-snapping reason as scrollEpsilon; see the shrink guard in `decide`.
-    private static let shrinkEpsilon: CGFloat = 1
+    private static let shrinkEpsilon: ChatLength = 1
     /// The downward move that counts as the reader arriving at the bottom (see the unpinned branch of
     /// `decide`). Below scrollEpsilon so the slow last step of a trackpad scroll still counts; above
     /// zero so the sub-point rounding of a re-measure with the offset unchanged does not.
-    private static let arrivalEpsilon: CGFloat = 0.5
+    private static let arrivalEpsilon: ChatLength = 0.5
 
     /// How many samples a disturbance keeps the viewport "settling". Within that window an apparent
     /// scroll-up needs a second consecutive sample to be believed; outside it a single sample still
@@ -175,8 +173,8 @@ final class ChatScrollPinTracker {
 
     /// Maps one scroll / layout sample to a pin action. `threshold` is the at-bottom tolerance (points
     /// of content below the fold that still count as "following the latest entry").
-    func decide(isPinned: Bool, distanceFromBottom: CGFloat, contentHeight: CGFloat,
-                containerHeight: CGFloat, threshold: CGFloat) -> ChatScrollPinDecision {
+    func decide(isPinned: Bool, distanceFromBottom: ChatLength, contentHeight: ChatLength,
+                containerHeight: ChatLength, threshold: ChatLength) -> ChatScrollPinDecision {
         // The geometry preference's 0-height default (a pass with no emitter, e.g. before the first
         // layout). A real viewport always has a positive height, so drop that sample rather than
         // reading its collapse-to-zero as a giant layout change (which would snap a still-pinned reader

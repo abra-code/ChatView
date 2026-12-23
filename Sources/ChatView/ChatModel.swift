@@ -21,7 +21,6 @@
 // transport boundary (ChatMessage, ChatItem) stays internal.
 
 import Foundation
-import CoreGraphics
 
 /// The party a transcript item belongs to. A transport maps its own participants
 /// onto these keys; the JSON `roles` map then resolves each key to a side / label
@@ -189,9 +188,9 @@ public struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
 public struct ChatImage: Sendable, Equatable, Codable {
     public let url: URL
     public let alt: String
-    public let pixelSize: CGSize?
+    public let pixelSize: ChatSize?
 
-    public init(url: URL, alt: String = "", pixelSize: CGSize? = nil) {
+    public init(url: URL, alt: String = "", pixelSize: ChatSize? = nil) {
         self.url = url
         self.alt = alt
         self.pixelSize = pixelSize
@@ -209,7 +208,7 @@ public struct ChatImage: Sendable, Equatable, Codable {
         self.alt = try container.decodeIfPresent(String.self, forKey: .alt) ?? ""
         if let width = try container.decodeIfPresent(Double.self, forKey: .pixelWidth),
            let height = try container.decodeIfPresent(Double.self, forKey: .pixelHeight) {
-            self.pixelSize = CGSize(width: width, height: height)
+            self.pixelSize = ChatSize(width: width, height: height)
         } else {
             self.pixelSize = nil
         }

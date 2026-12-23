@@ -14,7 +14,6 @@
 // against. LocalChatTransport / ChatReplyContent stay internal.
 
 import Foundation
-import CoreGraphics
 
 /// Which P2P (v2) conversation affordances a transport backs. The store consults this
 /// before emitting the corresponding command (typing signals, read marks, paging, ...),
@@ -533,7 +532,7 @@ enum ChatReplyContent {
         guard let url = URL(string: "https://picsum.photos/seed/\(cleaned)/480/320") else {
             return nil
         }
-        return ChatImage(url: url, alt: "A sample image", pixelSize: CGSize(width: 480, height: 320))
+        return ChatImage(url: url, alt: "A sample image", pixelSize: ChatSize(width: 480, height: 320))
     }
 
     private static func markdownShowcase(prompt: String) -> String {
