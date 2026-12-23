@@ -331,8 +331,9 @@ final class ChatStoreV2BehaviorTests: XCTestCase {
 
     func testScrolledNearTopRequestsAPageOnce() async {
         let (store, sink) = makeStarted()
+        store.route(.connectionStateChanged(.connected))
         store.route(.messageReceived(remote("top")))
-        store.scrolledNearTop()
+        store.setNearTop(true)
         await settle()
         XCTAssertTrue(store.isLoadingEarlier)
         XCTAssertEqual(sink.all().count, 1)
@@ -343,7 +344,7 @@ final class ChatStoreV2BehaviorTests: XCTestCase {
             XCTFail("expected loadEarlier")
         }
         // A second trigger while a page is in flight does nothing.
-        store.scrolledNearTop()
+        store.setNearTop(true)
         await settle()
         XCTAssertEqual(sink.all().count, 1, "no double request while loading")
     }
@@ -351,7 +352,7 @@ final class ChatStoreV2BehaviorTests: XCTestCase {
     func testScrolledNearTopNoPagingCapabilityIsInert() async {
         let (store, sink) = makeStarted(capabilities: ChatTransportCapabilities())
         store.route(.messageReceived(remote("top")))
-        store.scrolledNearTop()
+        store.setNearTop(true)
         await settle()
         XCTAssertTrue(sink.all().isEmpty, "no paging capability -> no request")
         XCTAssertFalse(store.isLoadingEarlier)

@@ -1240,15 +1240,16 @@ final class ChatConfigInjectionTests: XCTestCase {
         ]
         for (name, requests, end) in endings {
             let (store, source, built, switchTo) = makePagingStore()
-            store.scrolledNearTop()
+            store.setNearTop(true)
             await settle()
             XCTAssertTrue(store.isLoadingEarlier, name)
+            store.setNearTop(false)   // the next session would ask at once
 
             end(store, source, switchTo)
 
             XCTAssertFalse(store.isLoadingEarlier, name)
             store.start()
-            store.scrolledNearTop()
+            store.setNearTop(true)
             await settle()
             XCTAssertEqual(pageRequests(built.last), requests, name)
             store.teardown()

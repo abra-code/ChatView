@@ -791,38 +791,40 @@ class ChatInterruptedTurnTest {
     @Test
     fun aSwitchForgetsTheRequestedPage() {
         val store = pagingStore()
-        store.scrolledNearTop()
+        store.setNearTop(true)
         assertTrue(store.isLoadingEarlier)
+        store.setNearTop(false)   // the next session would ask at once
 
         source.config = config("B")
 
         assertFalse(store.isLoadingEarlier)
-        store.scrolledNearTop()
+        store.setNearTop(true)
         assertEquals("the new session can page", listOf("top"), built.last().pageRequests())
     }
 
     @Test
     fun aRestoreForgetsTheRequestedPage() {
         val store = pagingStore()
-        store.scrolledNearTop()
+        store.setNearTop(true)
 
         source.content = restored(true, "m0")
 
         assertFalse(store.isLoadingEarlier)
-        store.scrolledNearTop()
+        store.setNearTop(true)
         assertEquals(listOf("top", "m0"), built.last().pageRequests())
     }
 
     @Test
     fun aTeardownForgetsTheRequestedPage() {
         val store = pagingStore()
-        store.scrolledNearTop()
+        store.setNearTop(true)
+        store.setNearTop(false)   // the next session would ask at once
 
         store.teardown()
 
         assertFalse(store.isLoadingEarlier)
         store.start()
-        store.scrolledNearTop()
+        store.setNearTop(true)
         assertEquals(listOf("top"), built.last().pageRequests())
     }
 

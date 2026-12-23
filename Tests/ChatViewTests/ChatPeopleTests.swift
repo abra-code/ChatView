@@ -555,19 +555,73 @@ final class ChatPeopleTests: XCTestCase {
 
     // MARK: - The connection
 
+    private func pageRequests(_ transport: Int) -> Int {
+        transports[transport].commands.filter { $0.hasPrefix("load") }.count
+    }
+
     func testALostConnectionForgetsTheRequestedPage() async {
         for state in [ChatConnectionState.reconnecting, .offline] {
             transports = []
             let store = makeStore()
             store.route(.messageReceived(message("top")))
-            store.scrolledNearTop()
+            store.route(.connectionStateChanged(.connected))
+            store.setNearTop(true)
             store.route(.connectionStateChanged(.connected))
             XCTAssertTrue(store.isLoadingEarlier)
             store.route(.connectionStateChanged(state))
             XCTAssertFalse(store.isLoadingEarlier, "\(state)")
-            store.scrolledNearTop()
+            store.route(.connectionStateChanged(.connected))
             await settle()
             XCTAssertEqual(transports[0].commands, ["load top", "load top"])
+            store.teardown()
+        }
+    }
+
+    func testOlderItemsAreAskedForOnlyWhileThereIsAConnection() async {
+        let store = makeStore()
+        store.route(.messageReceived(message("top")))
+        for state in [ChatConnectionState.connecting, .reconnecting, .offline] {
+            store.route(.connectionStateChanged(state))
+            store.setNearTop(true)
+            await settle()
+            XCTAssertEqual(pageRequests(0), 0, "\(state)")
+            XCTAssertFalse(store.isLoadingEarlier, "\(state)")
+        }
+        store.route(.connectionStateChanged(.connected))
+        store.route(.connectionStateChanged(.connected))
+        await settle()
+        XCTAssertEqual(pageRequests(0), 1)
+
+        store.route(.historyPage(items: [], hasMore: true))
+        store.setNearTop(false)
+        store.route(.connectionStateChanged(.connected))
+        await settle()
+        XCTAssertEqual(pageRequests(0), 1, "the reader has moved on")
+
+        store.setNearTop(true)
+        store.reconcileRestoredContent(["version": 2, "items": [["type": "system", "id": "s", "text": "another conversation"]]])
+        store.route(.connectionStateChanged(.connected))
+        await settle()
+        XCTAssertEqual(store.items.map(\.id), ["s"])
+        XCTAssertEqual(pageRequests(0), 2, "it opens at its end")
+    }
+
+    func testATransportThatDoesNotReportItsConnectionIsAskedWhenItBegins() async {
+        for closes in [false, true] {
+            transports = []
+            let store = makeStore(capabilities: ChatTransportCapabilities(paging: true))
+            store.route(.messageReceived(message("top")))
+            store.setNearTop(true)
+            if closes {
+                store.teardown()
+                store.start()
+            } else {
+                switchTransport()
+            }
+            await settle()
+            XCTAssertEqual(transports.map(\.commands), [["load top"], ["load top"]], "closes: \(closes)")
+            XCTAssertTrue(store.isLoadingEarlier)
+            store.teardown()
         }
     }
 }

@@ -312,6 +312,7 @@ final class ChatStore: ObservableObject {
     // typing-expiry / read-mark-debounce / typing-throttle logic is tested with a virtual clock.
     private let scheduler: any ChatScheduler
     private var pinnedToBottom = true            // the view reports scroll pinning (drives read marks)
+    private var isNearTop = false                // the view reports a reader near the top (drives paging)
     private var sceneActive = true               // the view reports foreground/active (drives read marks)
     private var lastReadMarkItemID: String?      // the last id we emitted markRead up to (advance-only)
     private var isTypingActive = false           // we have an outstanding setTyping(true) not yet stopped
@@ -623,6 +624,7 @@ final class ChatStore: ObservableObject {
                 self?.route(event)
             }
         }
+        loadEarlierIfNearTop()   // no event says that a transport is ready which does not report its connection
     }
 
     /// Seeds the active transport's wire history from the current transcript's message items,
@@ -947,10 +949,17 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Person-to-person (v2) store-initiated behaviors
 
-    /// The view reports the transcript scrolled near the top. When the transport pages and there is
-    /// (or may be) earlier history not already loading, request the previous page.
-    func scrolledNearTop() {
-        guard capabilities.paging, hasEarlier, !isLoadingEarlier, let topID = items.first?.id else {
+    /// The view reports whether the reader is near the top. The previous page is requested then, or as
+    /// soon as there is a connection.
+    func setNearTop(_ isNearTop: Bool) {
+        self.isNearTop = isNearTop
+        loadEarlierIfNearTop()
+    }
+
+    /// Requests the previous page when the transport pages and there is (or may be) earlier history that
+    /// is not loading already. Without a connection the request could get lost.
+    private func loadEarlierIfNearTop() {
+        guard isNearTop, capabilities.paging, isConnectionReady, hasEarlier, !isLoadingEarlier, let topID = items.first?.id else {
             return
         }
         isLoadingEarlier = true
@@ -1319,8 +1328,9 @@ final class ChatStore: ObservableObject {
         case .connectionStateChanged(let state):
             connectionState = state
             if state == .reconnecting || state == .offline {
-                isLoadingEarlier = false   // the answer went with the connection; the reader can ask again
+                isLoadingEarlier = false   // the answer went with the connection
             }
+            loadEarlierIfNearTop()
         }
     }
 
@@ -1668,6 +1678,7 @@ final class ChatStore: ObservableObject {
         // What was asked and learned about earlier history belongs to the replaced conversation.
         isLoadingEarlier = false
         hasEarlier = true
+        isNearTop = false   // the view shows the end of the new one
         // A restored session supersedes any read-mark / typing state.
         lastReadMarkItemID = nil
         typingParticipants.removeAll()

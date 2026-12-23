@@ -62,6 +62,7 @@ public struct ChatView: View {
     // Paging: the id of the former top item, captured when a page is requested, so the scroll position
     // can be restored to it after older items prepend (no visual jump).
     @State private var pagingAnchorID: String?
+    @State private var isTopInReach = false
     // Find: the hit index the last in-row alignment served, so each hit is re-aligned at most once.
     @State private var findAlignedIndex: Int?
     @StateObject private var audio = ChatAudioController()
@@ -281,6 +282,13 @@ public struct ChatView: View {
                 }
                 .onChange(of: isPinnedToBottom) { _, pinned in
                     store.setPinnedToBottom(pinned)
+                }
+                .onChange(of: isNearTop) { _, isNearTop in
+                    store.setNearTop(isNearTop)
+                }
+                .onChange(of: store.isLoadingEarlier) { _, isLoading in
+                    // A page is on its way: anchor the top item, so that the prepend does not jump the view.
+                    if isLoading { pagingAnchorID = store.items.first?.id }
                 }
                 .onAppear {
                     // Loaded/restored transcripts start pinned at the latest entry.
@@ -567,11 +575,7 @@ public struct ChatView: View {
                         value: marker.frame(in: .global).minY >= viewport.frame(in: .global).minY - 200)
                 }
             )
-            .onPreferenceChange(ScrolledNearTopKey.self) { nearTop in
-                if nearTop {
-                    requestEarlierPage()
-                }
-            }
+            .onPreferenceChange(ScrolledNearTopKey.self) { isTopInReach = $0 }
     }
 
     private var loadEarlierHeader: some View {
@@ -584,16 +588,10 @@ public struct ChatView: View {
         .padding(.vertical, 6)
     }
 
-    /// Requests the previous page, anchoring the current top item so the prepend does not jump the view.
-    /// Gated on NOT being pinned to the bottom so a short seed (whose content fits the viewport, leaving
-    /// the top sentinel near-top on first appear) does not auto-load history before the user scrolls up.
-    private func requestEarlierPage() {
-        guard !isPinnedToBottom, store.hasEarlier, !store.isLoadingEarlier else {
-            return
-        }
-        pagingAnchorID = store.items.first?.id
-        store.scrolledNearTop()
-    }
+    /// Whether the reader is near the top, for the store, which asks for older messages then. NOT while
+    /// pinned to the bottom: a short seed fits the viewport, with its top in reach from the start, and must
+    /// not load history before the user scrolls up.
+    private var isNearTop: Bool { isTopInReach && !isPinnedToBottom }
 
     /// Starts a reply to a message, a photo or a file: the banner quotes the body, the caption, or the
     /// item's name in that order (`ChatItemExcerpt`), attributed to the resolved sender.

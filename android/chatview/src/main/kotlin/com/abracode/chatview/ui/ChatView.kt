@@ -234,7 +234,7 @@ fun ChatView(
                 !isPinnedToBottom
         }
     }
-    LaunchedEffect(nearTop) { if (isDual && nearTop) store.scrolledNearTop() }
+    LaunchedEffect(nearTop) { store.setNearTop(isDual && nearTop) }
 
     // Reply-jump highlight fades after 1s.
     LaunchedEffect(highlightedItemID) {

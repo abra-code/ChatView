@@ -54,15 +54,16 @@ class ChatStoreV2BehaviorTest {
     @Test
     fun scrolledNearTopRequestsAPageOnce() = runTest {
         val (store, sink) = makeStarted()
+        store.route(ChatEvent.ConnectionStateChanged(ChatConnectionState.CONNECTED))
         store.route(ChatEvent.MessageReceived(remote("top")))
-        store.scrolledNearTop()
+        store.setNearTop(true)
         advanceUntilIdle()
         assertTrue(store.isLoadingEarlier)
         assertEquals(1, sink.all().size)
         val first = sink.all().first()
         assertTrue(first is ChatCommand.LoadEarlier && first.beforeItemID == "top" && first.limit == 50)
         // A second trigger while a page is in flight does nothing.
-        store.scrolledNearTop()
+        store.setNearTop(true)
         advanceUntilIdle()
         assertEquals("no double request while loading", 1, sink.all().size)
     }
@@ -71,7 +72,7 @@ class ChatStoreV2BehaviorTest {
     fun scrolledNearTopNoPagingCapabilityIsInert() = runTest {
         val (store, sink) = makeStarted(capabilities = ChatTransportCapabilities())
         store.route(ChatEvent.MessageReceived(remote("top")))
-        store.scrolledNearTop()
+        store.setNearTop(true)
         advanceUntilIdle()
         assertTrue("no paging capability -> no request", sink.all().isEmpty())
         assertFalse(store.isLoadingEarlier)

@@ -579,19 +579,70 @@ class ChatPeopleTest {
 
     // --- The connection. ---
 
+    private fun pageRequests() = commands(0).count { it.startsWith("load") }
+
     @Test
     fun aLostConnectionForgetsTheRequestedPage() {
+        val connected = ChatEvent.ConnectionStateChanged(ChatConnectionState.CONNECTED)
         for (state in listOf(ChatConnectionState.RECONNECTING, ChatConnectionState.OFFLINE)) {
             transports.clear()
             val store = makeStore()
             store.route(ChatEvent.MessageReceived(message("top")))
-            store.scrolledNearTop()
-            store.route(ChatEvent.ConnectionStateChanged(ChatConnectionState.CONNECTED))
+            store.route(connected)
+            store.setNearTop(true)
+            store.route(connected)
             assertTrue(store.isLoadingEarlier)
             store.route(ChatEvent.ConnectionStateChanged(state))
             assertFalse("$state", store.isLoadingEarlier)
-            store.scrolledNearTop()
+            store.route(connected)
             assertEquals(listOf("load top", "load top"), commands(0))
+            store.teardown()
+        }
+    }
+
+    @Test
+    fun olderItemsAreAskedForOnlyWhileThereIsAConnection() {
+        val store = makeStore()
+        val connected = ChatEvent.ConnectionStateChanged(ChatConnectionState.CONNECTED)
+        store.route(ChatEvent.MessageReceived(message("top")))
+        for (state in listOf(ChatConnectionState.CONNECTING, ChatConnectionState.RECONNECTING, ChatConnectionState.OFFLINE)) {
+            store.route(ChatEvent.ConnectionStateChanged(state))
+            store.setNearTop(true)
+            assertEquals("$state", 0, pageRequests())
+            assertFalse("$state", store.isLoadingEarlier)
+        }
+        store.route(connected)
+        store.route(connected)
+        assertEquals(1, pageRequests())
+
+        store.route(ChatEvent.HistoryPage(emptyList(), hasMore = true))
+        store.setNearTop(false)
+        store.route(connected)
+        assertEquals("the reader has moved on", 1, pageRequests())
+
+        store.setNearTop(true)
+        store.reconcileRestoredContent("""{"version": 2, "items": [{"type": "system", "id": "s", "text": "another conversation"}]}""")
+        store.route(connected)
+        assertEquals(listOf("s"), store.items.map { it.id })
+        assertEquals("it opens at its end", 2, pageRequests())
+    }
+
+    @Test
+    fun aTransportThatDoesNotReportItsConnectionIsAskedWhenItBegins() {
+        for (closes in listOf(false, true)) {
+            val store = makeStore(ChatTransportCapabilities(paging = true))
+            transports.subList(0, transports.size - 1).clear()
+            store.route(ChatEvent.MessageReceived(message("top")))
+            store.setNearTop(true)
+            if (closes) {
+                store.teardown()
+                store.start()
+            } else {
+                switchTransport()
+            }
+            assertEquals("closes: $closes", listOf(listOf("load top"), listOf("load top")), transports.map { it.commands })
+            assertTrue(store.isLoadingEarlier)
+            store.teardown()
         }
     }
 }
