@@ -1,0 +1,90 @@
+package com.abracode.chatview
+
+// Port of Tests/ChatViewTests/ChatRemoteImagesConfigTests.swift.
+//
+// The remoteImages setting: when images in message Markdown are fetched from the network. The default is automatic;
+// "on-click" and "never" are what a host sets for a model or an agent, whose Markdown can use an image URL to send
+// data out, and an unrecognized value fails closed to on-click. What each policy does to a rendered image is
+// RichText's to test; here, that the setting parses, defaults and maps onto it.
+
+import com.abracode.chatview.ChatConfiguration.RemoteImages
+import com.abracode.richtext.RichTextRemoteImages
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatRemoteImagesConfigTest {
+
+    private class RecordingLogger : ChatLogger {
+        val messages = mutableListOf<Pair<String, ChatLogLevel>>()
+
+        override fun log(message: String, level: ChatLogLevel) {
+            messages.add(message to level)
+        }
+    }
+
+    private val logger = RecordingLogger()
+
+    private fun parsed(value: JsonElement): RemoteImages =
+        ChatConfiguration.fromJson(JsonObject(mapOf("remoteImages" to value)), logger).remoteImages
+
+    private fun parsed(value: String): RemoteImages = parsed(JsonPrimitive(value))
+
+    @Test
+    fun theDefaultIsAutomatic() {
+        val absent = ChatConfiguration.fromJson(JsonObject(emptyMap()), logger)
+        assertEquals("an existing document keeps fetching as before", RemoteImages.AUTOMATIC, absent.remoteImages)
+        assertEquals("and so does a programmatic host", RemoteImages.AUTOMATIC, ChatConfiguration().remoteImages)
+        assertTrue(logger.messages.isEmpty())
+    }
+
+    @Test
+    fun eachValueParses() {
+        assertEquals(RemoteImages.AUTOMATIC, parsed("automatic"))
+        assertEquals(RemoteImages.ON_CLICK, parsed("on-click"))
+        assertEquals(RemoteImages.NEVER, parsed("never"))
+        assertTrue(logger.messages.isEmpty())
+    }
+
+    @Test
+    fun anUnknownValueFailsClosedAndSaysSo() {
+        // Whoever set the key meant to restrict fetching; a typo must not turn the protection off.
+        assertEquals(RemoteImages.ON_CLICK, parsed("onClick"))
+        assertEquals(1, logger.messages.size)
+        val (message, level) = logger.messages.first()
+        assertEquals(ChatLogLevel.WARNING, level)
+        assertTrue("the warning names the rejected value", message.contains("'onClick'"))
+        assertTrue("and the accepted spelling", message.contains("on-click"))
+        assertEquals(RemoteImages.ON_CLICK, parsed("off"))
+        assertEquals("values are case sensitive, as on Apple", RemoteImages.ON_CLICK, parsed("Automatic"))
+    }
+
+    @Test
+    fun aWrongTypeFailsClosed() {
+        val wrong = listOf(
+            JsonPrimitive(true), JsonPrimitive(false), JsonPrimitive(0), JsonNull,
+            JsonObject(emptyMap()), JsonArray(listOf(JsonPrimitive("automatic"))),
+        )
+        for (value in wrong) {
+            assertEquals("$value", RemoteImages.ON_CLICK, parsed(value))
+        }
+        assertEquals("each is reported", wrong.size, logger.messages.size)
+    }
+
+    @Test
+    fun eachSettingMapsToTheRichTextPolicy() {
+        assertEquals(RichTextRemoteImages.AUTOMATIC, RemoteImages.AUTOMATIC.richText)
+        assertEquals(RichTextRemoteImages.ON_CLICK, RemoteImages.ON_CLICK.richText)
+        assertEquals(RichTextRemoteImages.NEVER, RemoteImages.NEVER.richText)
+    }
+
+    @Test
+    fun theConstructorTakesIt() {
+        assertEquals(RemoteImages.ON_CLICK, ChatConfiguration(remoteImages = RemoteImages.ON_CLICK).remoteImages)
+    }
+}

@@ -100,6 +100,7 @@ import com.abracode.chatview.Reaction
 import com.abracode.chatview.ReplyRef
 import com.abracode.chatview.ToolCallModel
 import com.abracode.chatview.ToolDetailText
+import com.abracode.richtext.RichTextRemoteImages
 import com.abracode.richtext.rendering.RichText
 import java.time.Instant
 
@@ -137,6 +138,7 @@ internal fun DualTranscriptRow(ctx: DualRowContext, actions: DualRowActions, hig
             is ChatItem.Thought -> ThoughtRow(
                 thought = item.thought,
                 initiallyExpanded = actions.config.surfaces.thoughts != ChatConfiguration.SurfaceMode.COLLAPSED,
+                remoteImages = actions.config.remoteImages.richText,
                 find = find,
                 actions = actions,
             )
@@ -144,6 +146,7 @@ internal fun DualTranscriptRow(ctx: DualRowContext, actions: DualRowActions, hig
                 call = item.call,
                 compact = actions.config.surfaces.toolCalls == ChatConfiguration.SurfaceMode.COLLAPSED,
                 showsDiff = actions.config.surfaces.diffs != ChatConfiguration.SurfaceMode.HIDDEN,
+                remoteImages = actions.config.remoteImages.richText,
                 find = find,
                 actions = actions,
             )
@@ -323,6 +326,7 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
                 markdown = msg.text,
                 highlights = find.body,
                 onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
+                remoteImages = actions.config.remoteImages.richText,
             )
         }
         MessageContextMenu(menuOpen, onDismiss = { menuOpen = false }, msg, ctx.isSelf, actions)
@@ -565,6 +569,7 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
                         markdown = caption,
                         highlights = find.body,
                         onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
+                        remoteImages = actions.config.remoteImages.richText,
                     )
                 }
             }
@@ -621,6 +626,7 @@ private fun DualFileRow(ctx: DualRowContext, actions: DualRowActions, file: Chat
                     markdown = caption,
                     highlights = find.body,
                     onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
+                    remoteImages = actions.config.remoteImages.richText,
                 )
             }
             if (hasMenu) {
@@ -781,7 +787,7 @@ private fun DaySeparatorRow(timestamp: Instant) {
 
 /** The reasoning fold. Collapsed by default unless the document asks for inline thoughts. */
 @Composable
-private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
+private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, remoteImages: RichTextRemoteImages, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
     // rememberSaveable, not remember: a LazyColumn disposes rows outside its window, so a plain remember loses the
     // fold as soon as the reader scrolls past it - and loses every open fold on rotation. Keyed on the item id so a
     // recycled row never inherits another item's state.
@@ -829,6 +835,7 @@ private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, find: R
                         markdown = thought.text,
                         highlights = find.body,
                         onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
+                        remoteImages = remoteImages,
                     )
                 }
             }
@@ -845,7 +852,7 @@ private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, find: R
  * "collapsed") additionally shrinks the card to a caption row.
  */
 @Composable
-private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolean, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
+private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolean, remoteImages: RichTextRemoteImages, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
     // rememberSaveable for the same reason as the thought fold: scrolling past an expanded card and back must not
     // re-collapse the output the reader was in the middle of.
     var expanded by rememberSaveable(call.id) { mutableStateOf(false) }
@@ -901,7 +908,7 @@ private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolea
                 ToolStatusIndicator(call.status)
             }
             if (expanded && hasDetail) {
-                ToolCallDetail(call, showsDiff, find, actions)
+                ToolCallDetail(call, showsDiff, remoteImages, find, actions)
             }
         }
     }
@@ -923,7 +930,7 @@ private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolea
 }
 
 @Composable
-private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
+private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, remoteImages: RichTextRemoteImages, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
     Column(
         modifier = Modifier.fillMaxWidth().testTag("chat.toolCall.detail"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -933,6 +940,7 @@ private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, find: RowFin
                 markdown = ToolDetailText.capped(call.contentText),
                 highlights = find.body,
                 onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
+                remoteImages = remoteImages,
             )
         }
         val diff = call.diff
