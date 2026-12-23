@@ -1,8 +1,8 @@
 package com.abracode.chatview.ui
 
 // A6/A7 Compose chat view - the public entry point. Owns the ChatStore lifecycle, derives the per-item layout
-// (run grouping + day separators + row contexts), renders the keyed LazyColumn (paging sentinel, load-earlier
-// header, item rows, typing / awaiting indicators, bottom sentinel), and runs the direct-signal scroll-pin
+// (run grouping + day separators + row contexts, dual alignment only), renders the keyed LazyColumn (paging
+// sentinel, load-earlier header, item rows, typing / awaiting indicators, bottom sentinel), and runs the direct-signal scroll-pin
 // sampler (deliberately different from the Swift version): a bottom-sentinel + drag-interaction detector decides pinning, pinned follow
 // chases new content non-animated, prepends hold position, a generation bump resets, near-top requests paging,
 // and a jump-to-latest pill + reply-jump highlight round it out. The composer (A7) sits below, unless readOnly.
@@ -65,7 +65,7 @@ import com.abracode.chatview.ConsoleChatLogger
 import kotlinx.coroutines.launch
 
 // The reply-excerpt ellipsis (U+2026), kept as a code point so the source stays ASCII (matches ChatView.swift).
-private val ELLIPSIS = String(Character.toChars(0x2026))
+internal val ELLIPSIS = String(Character.toChars(0x2026))
 
 /**
  * The Chat component's view. Constructs and owns a ChatStore for the given configuration, renders its transcript,
@@ -129,23 +129,29 @@ fun ChatView(
     var replyTarget by remember { mutableStateOf<ReplyTarget?>(null) }
     var editTargetID by remember { mutableStateOf<String?>(null) }
 
-    // The LazyColumn item count (header + sentinels + indicators + rows). Read in composition so the effects below
-    // capture a fresh value; used to target the bottom sentinel and to translate an item id into a lazy index.
-    val typingVisible = store.typingParticipants.isNotEmpty()
-    val lazyItemCount = 1 +
-        (if (store.isLoadingEarlier) 1 else 0) +
-        store.items.size +
-        (if (typingVisible) 1 else 0) +
-        (if (awaitingLong) 1 else 0) +
-        1
-    val bottomIndex = maxOf(0, lazyItemCount - 1)
+    // Dual alignment has bubbles on two sides, paging and a typing indicator; single (the default) has none of them.
+    val isDual = configuration.alignment == ChatConfiguration.Alignment.DUAL
 
+    // The LazyColumn's layout in indices, for the code that scrolls to the bottom sentinel or to an item's row.
+    fun currentSlots(rowCount: Int) = TranscriptSlots(
+        isDual = isDual,
+        isLoadingEarlier = store.isLoadingEarlier,
+        rowCount = rowCount,
+        isTyping = store.typingParticipants.isNotEmpty(),
+        isAwaiting = awaitingLong,
+    )
+    // Read in composition so the effects below capture a fresh value.
+    val itemsSnapshot = store.items.toList()
+    val rowItems = remember(itemsSnapshot, isDual) { drawnItems(itemsSnapshot, isDual) }
+    val slots = currentSlots(rowItems.size)
+    val typingVisible = slots.showsTyping
+    val bottomIndex = slots.bottomIndex
+
+    // -1 for an item that has no row.
     fun lazyIndexOfItem(id: String): Int {
-        val itemIndex = store.items.indexOfFirst { it.id == id }
-        if (itemIndex < 0) return -1
-        var offset = 1 // top sentinel
-        if (store.isLoadingEarlier) offset += 1
-        return offset + itemIndex
+        val rows = drawnItems(store.items, isDual)
+        val rowIndex = rows.indexOfFirst { it.id == id }
+        return if (rowIndex < 0) -1 else currentSlots(rows.size).firstRowIndex + rowIndex
     }
 
     // --- Scroll-pin sampler (direct-signal). ---
@@ -200,13 +206,7 @@ fun ChatView(
             val firstId = list.firstOrNull()?.id
             val prepended = prevCount > 0 && size > prevCount && firstId != prevFirstId
             if (!prepended && isPinnedToBottom) {
-                val count = 1 +
-                    (if (store.isLoadingEarlier) 1 else 0) +
-                    size +
-                    (if (store.typingParticipants.isNotEmpty()) 1 else 0) +
-                    (if (awaitingLong) 1 else 0) +
-                    1
-                listState.scrollToItem(maxOf(0, count - 1))
+                listState.scrollToItem(currentSlots(drawnItems(list, isDual).size).bottomIndex)
             }
             prevCount = size
             prevFirstId = firstId
@@ -223,7 +223,7 @@ fun ChatView(
         listState.scrollToItem(bottomIndex)
     }
 
-    // Near-top paging: only when scrolled back (not pinned) and hovering the very top.
+    // Near-top paging, in dual alignment: only when scrolled back (not pinned) and hovering the very top.
     val nearTop by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex == 0 &&
@@ -231,7 +231,7 @@ fun ChatView(
                 !isPinnedToBottom
         }
     }
-    LaunchedEffect(nearTop) { if (nearTop) store.scrolledNearTop() }
+    LaunchedEffect(nearTop) { if (isDual && nearTop) store.scrolledNearTop() }
 
     // Reply-jump highlight fades after 1s.
     LaunchedEffect(highlightedItemID) {
@@ -286,17 +286,17 @@ fun ChatView(
         store.draft = message.text
     }
 
-    // --- Layout Info derivation + row contexts. ---
+    // --- Layout Info derivation + row contexts (dual alignment; a single-alignment row needs only its item). ---
 
-    val itemsSnapshot = store.items.toList()
     val participantsSnapshot = store.participants.toList()
     // Key the run/day layout on the text-independent grouping signature so a streaming text delta reuses the cached
     // layout instead of re-parsing timestamps + re-grouping the whole transcript each frame.
-    val signatures = itemsSnapshot.map { groupingSignature(it, participantsSnapshot) }
+    val signatures = if (isDual) itemsSnapshot.map { groupingSignature(it, participantsSnapshot) } else emptyList()
     val infos = remember(signatures) {
         ChatTranscriptLayout.layout(signatures.map { it.toLayoutInput() })
     }
-    val contexts = remember(itemsSnapshot, participantsSnapshot, infos) {
+    val contexts = remember(itemsSnapshot, participantsSnapshot, infos, isDual) {
+        if (!isDual) return@remember emptyList()
         itemsSnapshot.mapIndexed { index, item ->
             val info = infos.getOrElse(index) { ChatTranscriptLayout.Info(true, true, false) }
             buildRowContext(item, info, participantsSnapshot, configuration)
@@ -375,20 +375,32 @@ fun ChatView(
                 state = listState,
                 modifier = Modifier.fillMaxSize().onGloballyPositioned { listCoordinates = it }.testTag("chat.transcript"),
                 contentPadding = PaddingValues(12.dp),
+                // Dual rows carry their own top gap, which is tighter inside a run of one sender.
+                verticalArrangement = if (isDual) Arrangement.Top else Arrangement.spacedBy(10.dp),
             ) {
-                item(key = "chat.topSentinel") { Spacer(Modifier.height(1.dp)) }
-                if (store.isLoadingEarlier) {
-                    item(key = "chat.loadEarlier") { LoadEarlierHeader() }
-                }
-                items(count = contexts.size, key = { contexts[it].id }) { index ->
-                    val ctx = contexts[index]
-                    DualTranscriptRow(ctx, actions, highlighted = ctx.id == highlightedItemID, find = RowFind.of(store.find, ctx.id))
+                // What is added here must match TranscriptSlots, item for item.
+                if (isDual) {
+                    item(key = "chat.topSentinel") { Spacer(Modifier.height(1.dp)) }
+                    if (slots.showsLoadEarlier) {
+                        item(key = "chat.loadEarlier") { LoadEarlierHeader() }
+                    }
+                    items(count = contexts.size, key = { contexts[it].id }) { index ->
+                        val ctx = contexts[index]
+                        DualTranscriptRow(ctx, actions, highlighted = ctx.id == highlightedItemID, find = RowFind.of(store.find, ctx.id))
+                    }
+                } else {
+                    items(count = rowItems.size, key = { rowItems[it].id }) { index ->
+                        val item = rowItems[index]
+                        SingleTranscriptRow(item, actions, find = RowFind.of(store.find, item.id))
+                    }
                 }
                 if (typingVisible) {
                     item(key = "chat.typing") { TypingIndicatorRow(store.typingParticipants) }
                 }
                 if (awaitingLong) {
-                    item(key = "chat.awaiting") { AwaitingIndicatorRow() }
+                    item(key = "chat.awaiting") {
+                        if (isDual) AwaitingIndicatorRow() else SingleAwaitingIndicatorRow(configuration)
+                    }
                 }
                 item(key = "chat.bottomSentinel") { Spacer(Modifier.height(1.dp)) }
             }

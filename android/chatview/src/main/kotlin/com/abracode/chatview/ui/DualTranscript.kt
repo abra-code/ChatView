@@ -133,29 +133,41 @@ internal fun DualTranscriptRow(ctx: DualRowContext, actions: DualRowActions, hig
                 val icon = if (item.event.isVideo == true) Icons.Filled.Videocam else Icons.Filled.Call
                 CenteredCaption(callEventText(item.event), icon, tint, find.caption)
             }
-            is ChatItem.System -> CenteredCaption(item.text, null, MaterialTheme.colorScheme.onSurfaceVariant, find.caption)
-            is ChatItem.Error -> CenteredCaption(item.text, Icons.Filled.Warning, MaterialTheme.colorScheme.error, find.caption)
-            is ChatItem.Thought -> ThoughtRow(
-                thought = item.thought,
-                initiallyExpanded = actions.config.surfaces.thoughts != ChatConfiguration.SurfaceMode.COLLAPSED,
-                remoteImages = actions.config.remoteImages.richText,
-                find = find,
-                actions = actions,
-            )
-            is ChatItem.ToolCall -> ToolCallRow(
-                call = item.call,
-                compact = actions.config.surfaces.toolCalls == ChatConfiguration.SurfaceMode.COLLAPSED,
-                showsDiff = actions.config.surfaces.diffs != ChatConfiguration.SurfaceMode.HIDDEN,
-                remoteImages = actions.config.remoteImages.richText,
-                find = find,
-                actions = actions,
-            )
-            // DRAWS NOTHING YET, ON PURPOSE. Decoding a session marker is what stops one destroying a whole
-            // transcript, and that is this change; rendering it (Swift draws a centered caption, and an expandable
-            // digest in the agentic transcript) is its own piece of work. Until then the item survives a restore and
-            // round-trips untouched - it is invisible, not lost.
-            is ChatItem.SessionEventItem -> Unit
+            is ChatItem.System, is ChatItem.Error, is ChatItem.Thought, is ChatItem.ToolCall, is ChatItem.SessionEventItem ->
+                SharedItemRow(item, actions, find)
         }
+    }
+}
+
+/** The rows that have no sender side and look the same in both alignments: captions, thoughts and tool cards. */
+@Composable
+internal fun SharedItemRow(item: ChatItem, actions: DualRowActions, find: RowFind) {
+    when (item) {
+        is ChatItem.System -> CenteredCaption(item.text, null, MaterialTheme.colorScheme.onSurfaceVariant, find.caption)
+        is ChatItem.Error -> CenteredCaption(item.text, Icons.Filled.Warning, MaterialTheme.colorScheme.error, find.caption)
+        is ChatItem.Thought -> ThoughtRow(
+            thought = item.thought,
+            initiallyExpanded = actions.config.surfaces.thoughts != ChatConfiguration.SurfaceMode.COLLAPSED,
+            remoteImages = actions.config.remoteImages.richText,
+            find = find,
+            actions = actions,
+        )
+        is ChatItem.ToolCall -> ToolCallRow(
+            call = item.call,
+            compact = actions.config.surfaces.toolCalls == ChatConfiguration.SurfaceMode.COLLAPSED,
+            showsDiff = actions.config.surfaces.diffs != ChatConfiguration.SurfaceMode.HIDDEN,
+            remoteImages = actions.config.remoteImages.richText,
+            find = find,
+            actions = actions,
+        )
+        // DRAWS NOTHING YET, ON PURPOSE. Decoding a session marker is what stops one destroying a whole
+        // transcript, and that is this change; rendering it (Swift draws a centered caption, and an expandable
+        // digest in the agentic transcript) is its own piece of work. Until then the item survives a restore and
+        // round-trips untouched - it is invisible, not lost.
+        is ChatItem.SessionEventItem -> Unit
+        // These have a layout of their own in each alignment, or none in single.
+        is ChatItem.Message, is ChatItem.Image, is ChatItem.File,
+        is ChatItem.MemberEventItem, is ChatItem.CallEventItem -> Unit
     }
 }
 

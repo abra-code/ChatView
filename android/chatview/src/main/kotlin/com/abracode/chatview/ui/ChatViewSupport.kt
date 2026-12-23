@@ -293,6 +293,45 @@ internal fun buildRowContext(
     else -> DualRowContext(id = item.id, item = item, info = info, isSelf = false, senderName = null, avatarURL = null, timestamp = null)
 }
 
+// --- List slots. ----------------------------------------------------------------------------------------------
+
+/**
+ * Whether the single-alignment transcript draws the item. Files, member events and call events belong to
+ * person-to-person chats and are drawn in dual alignment only, as in Swift. A session marker has no row yet in
+ * either alignment. An item that is not drawn gets no list slot, so it leaves no gap between its neighbors.
+ */
+internal fun isDrawnInSingleAlignment(item: ChatItem): Boolean = when (item) {
+    is ChatItem.Message, is ChatItem.Image, is ChatItem.Thought, is ChatItem.ToolCall,
+    is ChatItem.System, is ChatItem.Error -> true
+    is ChatItem.File, is ChatItem.MemberEventItem, is ChatItem.CallEventItem, is ChatItem.SessionEventItem -> false
+}
+
+/** The items that get a row, in order. */
+internal fun drawnItems(items: List<ChatItem>, isDual: Boolean): List<ChatItem> =
+    if (isDual) items else items.filter(::isDrawnInSingleAlignment)
+
+/**
+ * Where things are in the transcript's lazy list, for the code that scrolls to an index. In order: the top
+ * sentinel and the "loading earlier" header (dual only), the rows, the typing indicator (dual only), the awaiting
+ * indicator, and the bottom sentinel.
+ */
+internal data class TranscriptSlots(
+    val isDual: Boolean,
+    val isLoadingEarlier: Boolean,
+    val rowCount: Int,
+    val isTyping: Boolean,
+    val isAwaiting: Boolean,
+) {
+    val showsLoadEarlier: Boolean get() = isDual && isLoadingEarlier
+    val showsTyping: Boolean get() = isDual && isTyping
+
+    /** The list index of the first row. */
+    val firstRowIndex: Int get() = (if (isDual) 1 else 0) + (if (showsLoadEarlier) 1 else 0)
+
+    /** The list index of the bottom sentinel, which is the last item. */
+    val bottomIndex: Int get() = firstRowIndex + rowCount + (if (showsTyping) 1 else 0) + (if (isAwaiting) 1 else 0)
+}
+
 // --- Row context + actions bundles. ---------------------------------------------------------------------------
 
 /** Everything a row composable needs about one item's placement and identity. */
