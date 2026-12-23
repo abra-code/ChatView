@@ -4,18 +4,22 @@ package com.abracode.chatview
 // grows, and a picture that gets its height later - and one that is scrolled back stays where it is.
 
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -161,6 +165,78 @@ class FollowLatestInstrumentedTest {
         assertNotEquals(range.maxValue(), range.value())
         feedMessage(61)
         assertAtTheEnd("the next message")
+    }
+
+    // --- Every way to scroll counts, not only a finger. ---
+
+    /** [scroll] moves by about that many pixels, up when it is negative. */
+    private fun releasesAndFollowsAgain(feedItem: (Int) -> Unit = ::feedMessage, scroll: (Float) -> Unit) {
+        scroll(-900f)
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+        feedItem(61)
+        rule.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
+        rule.onNodeWithText("Message 61").assertIsNotDisplayed()
+
+        repeat(4) { scroll(900f) }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Jump to latest").assertDoesNotExist()
+        feedItem(62)
+        assertAtTheEnd("the next message")
+    }
+
+    @Test
+    fun aScrollWithTalkBackIsAReadersScroll() {
+        mount("single")
+        (1..60).forEach(::feedMessage)
+        // What a screen reader calls to scroll.
+        releasesAndFollowsAgain { by -> rule.onNodeWithTag("chat.transcript").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, by) } }
+    }
+
+    @Test
+    fun aJumpToARowIsAReadersScroll() {
+        mount("single")
+        (1..60).forEach(::feedMessage)
+        // At once, with no animation. Screen readers and test tools can ask for it.
+        releasesAndFollowsAgain { by ->
+            rule.onNodeWithTag("chat.transcript").performSemanticsAction(SemanticsActions.ScrollToIndex) { it(if (by < 0) 5 else 60) }
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun aScrollWithAMouseWheelIsAReadersScroll() {
+        mount("single")
+        (1..60).forEach(::feedMessage)
+        releasesAndFollowsAgain { by ->
+            rule.onNodeWithTag("chat.transcript").performMouseInput {
+                moveTo(center)
+                repeat(8) { scroll(by / 900f) }
+            }
+            rule.waitForIdle()
+        }
+    }
+
+    @Test
+    fun aScrollWithTheKeyboardIsAReadersScroll() {
+        mount("single")
+        // The keys move the focus, and a tool call takes it.
+        fun feedCall(number: Int) = feed(
+            ChatEvent.ToolCall(
+                ToolCallModel(
+                    id = "t$number", title = "Message $number", kind = ToolCallModel.Kind.READ,
+                    status = ToolCallModel.Status.COMPLETED, contentText = "done",
+                ),
+            ),
+        )
+        (1..60).forEach(::feedCall)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        releasesAndFollowsAgain(::feedCall) { by ->
+            repeat(20) {
+                instrumentation.sendKeyDownUpSync(if (by < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
+                rule.waitForIdle()
+            }
+        }
     }
 
     @Test

@@ -9,7 +9,6 @@ package com.abracode.chatview.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.geometry.Offset
@@ -118,12 +117,17 @@ fun ChatView(
     val nearTopPx = with(density) { 200.dp.toPx() }
 
     var isPinnedToBottom by remember { mutableStateOf(true) }
-    // A user-initiated scroll (the drag AND the fling that follows finger-lift) may RELEASE the pin; a programmatic
-    // scroll never does. A DragInteraction.Start marks the gesture user-driven and it stays marked through the fling
-    // until the list fully settles (isScrollInProgress -> false). A programmatic animate/scroll issues no Start, so
-    // it never counts as user intent. (DragInteraction.Stop alone would clear at finger-lift, before the fling moves
-    // the content past the threshold - the common flick-to-read gesture would then never unpin.)
-    var userScrollActive by remember { mutableStateOf(false) }
+    // A scroll by the reader may RELEASE the pin; one by this view never does. The view marks its own, so that all others
+    // count as the reader's: a drag and its fling, a mouse wheel, the keyboard, a screen reader.
+    var ownScrolls by remember { mutableStateOf(0) }
+    suspend fun scrollByView(scroll: suspend () -> Unit) {
+        ownScrolls += 1
+        try {
+            scroll()
+        } finally {
+            ownScrolls -= 1
+        }
+    }
     var highlightedItemID by remember { mutableStateOf<String?>(null) }
     // Find: where the current match lies in its row, and the coordinates of the list and of its rows by item id.
     var findMatch by remember { mutableStateOf<FindMatch?>(null) }
@@ -163,18 +167,6 @@ fun ChatView(
 
     // --- Scroll-pin sampler (direct-signal). ---
 
-    // A drag marks the gesture user-driven; it stays marked through the ensuing fling until the list settles.
-    LaunchedEffect(listState) {
-        listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) userScrollActive = true
-        }
-    }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { inProgress ->
-            if (!inProgress) userScrollActive = false
-        }
-    }
-
     // null = an unmeasured / zero-height sample: IGNORE it - never re-pin a scrolled-up reader on a transient 0,
     // matching Swift's ChatScrollPin `.ignore` on a zero container (ChatScrollPin.swift:60).
     val atBottom by remember {
@@ -182,15 +174,21 @@ fun ChatView(
             val info = listState.layoutInfo
             if (info.viewportEndOffset == 0) return@derivedStateOf null
             val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
-            last.index == info.totalItemsCount - 1 && (last.offset + last.size) <= info.viewportEndOffset + thresholdPx
+            // The sentinel or the last row. The keyboard gets no further than the row: it moves the focus, and brings into
+            // view what has it, not the edge of the row or the sentinel.
+            last.index >= info.totalItemsCount - 2 && last.offset + last.size <= info.viewportEndOffset + thresholdPx
         }
     }
 
-    LaunchedEffect(atBottom, userScrollActive) {
-        when (atBottom) {
-            true -> isPinnedToBottom = true
-            false -> if (userScrollActive) isPinnedToBottom = false
-            null -> {}
+    LaunchedEffect(listState) {
+        var wasByReader = false   // a short scroll may be over when its layout is seen
+        snapshotFlow { (listState.isScrollInProgress && ownScrolls == 0) to atBottom }.collect { (isByReader, isAtBottom) ->
+            when (isAtBottom) {
+                true -> isPinnedToBottom = true
+                false -> if (isByReader || wasByReader) isPinnedToBottom = false
+                null -> {}
+            }
+            wasByReader = isByReader
         }
     }
     LaunchedEffect(isPinnedToBottom) { store.setPinnedToBottom(isPinnedToBottom) }
@@ -209,12 +207,15 @@ fun ChatView(
     // in the transcript: a picture that gets its height, an indicator row, less room (the plan panel, the keyboard).
     LaunchedEffect(listState) {
         var isAfterScroll = false
-        snapshotFlow { if (listState.isScrollInProgress) null else listState.distanceToEnd() }.collect { distance ->
-            if (distance == null) {
+        // With the number of rows, as the distance is the same for every end that is not laid out.
+        snapshotFlow {
+            if (listState.isScrollInProgress) null else listState.distanceToEnd() to listState.layoutInfo.totalItemsCount
+        }.collect { end ->
+            if (end == null) {
                 isAfterScroll = true
             } else {
                 // Where a scroll has stopped is where the reader wants to be, also a little above the end.
-                if (!isAfterScroll && distance > 0 && isPinnedToBottom) listState.scrollToEnd()
+                if (!isAfterScroll && end.first > 0 && isPinnedToBottom) scrollByView { listState.scrollToEnd() }
                 isAfterScroll = false
             }
         }
@@ -223,7 +224,7 @@ fun ChatView(
     // Generation reset: a wholesale transcript replacement re-pins to the bottom.
     LaunchedEffect(store.transcriptGeneration) {
         isPinnedToBottom = true
-        listState.scrollToItem(bottomIndex)
+        scrollByView { listState.scrollToItem(bottomIndex) }
     }
 
     // Near-top paging, in dual alignment: only when scrolled back (not pinned) and hovering the very top.
@@ -250,7 +251,7 @@ fun ChatView(
     // The effect on `atBottom` cannot do that: the value was true before and has not changed.
     suspend fun scrollOffLatest(scroll: suspend () -> Unit) {
         isPinnedToBottom = false
-        scroll()
+        scrollByView(scroll)
         if (atBottom == true) isPinnedToBottom = true
     }
 
@@ -455,8 +456,10 @@ fun ChatView(
                     .clickable {
                         uiScope.launch {
                             isPinnedToBottom = true
-                            listState.animateScrollToItem(bottomIndex)
-                            listState.scrollToEnd()   // what was added during the animation
+                            scrollByView {
+                                listState.animateScrollToItem(bottomIndex)
+                                listState.scrollToEnd()   // what was added during the animation
+                            }
                         }
                     },
             ) {
