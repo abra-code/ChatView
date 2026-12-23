@@ -52,14 +52,23 @@ public enum ChatSearchField: String, Sendable, Codable {
     case output     // a tool call's raw output (the card's monospaced Output block)
 }
 
-/// One hit: the item, the field, the UTF-16 range in that field's displayed text, and a snippet.
+#if os(Linux) || os(Windows)
+/// A range in displayed text, in the units RichText's search gives: Unicode scalars on Linux, as
+/// GtkTextBuffer counts, and UTF-16 on Windows. NSRange on Apple platforms.
+public typealias ChatTextRange = Range<Int>
+#else
+/// A UTF-16 range in displayed text: NSRange, as RichText's search gives. Range<Int> on Linux and Windows.
+public typealias ChatTextRange = NSRange
+#endif
+
+/// One hit: the item, the field, the range in that field's displayed text, and a snippet.
 public struct ChatSearchHit: Equatable, Hashable, Sendable {
     public let itemID: String
     public let field: ChatSearchField
-    public let range: NSRange
+    public let range: ChatTextRange
     public let snippet: String
 
-    public init(itemID: String, field: ChatSearchField, range: NSRange, snippet: String) {
+    public init(itemID: String, field: ChatSearchField, range: ChatTextRange, snippet: String) {
         self.itemID = itemID
         self.field = field
         self.range = range

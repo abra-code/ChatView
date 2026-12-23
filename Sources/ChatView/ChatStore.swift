@@ -2303,11 +2303,11 @@ struct ChatFindState: Equatable {
 
     /// The ranges to paint in one field of one item, and which of them is the current hit (an index
     /// into the returned ranges, not into `hits`). nil when the item has no hit in that field.
-    func ranges(for itemID: String, field: ChatSearchField) -> (ranges: [NSRange], current: Int?)? {
+    func ranges(for itemID: String, field: ChatSearchField) -> (ranges: [ChatTextRange], current: Int?)? {
         guard let indices = hitIndicesByItem[itemID] else {
             return nil
         }
-        var ranges: [NSRange] = []
+        var ranges: [ChatTextRange] = []
         var current: Int?
         for index in indices where hits[index].field == field {
             if index == currentIndex {
