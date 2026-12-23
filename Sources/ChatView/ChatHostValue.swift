@@ -51,7 +51,12 @@ enum ChatHostValue {
 
     #if canImport(Darwin)
     private static func json(_ object: [String: Any]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: object)
+        // For NaN, infinity, a Date or a key that is not a String, `data` raises an exception, which `try?` does not
+        // catch, and the app would end.
+        guard JSONSerialization.isValidJSONObject(object) else {
+            return nil
+        }
+        return try? JSONSerialization.data(withJSONObject: object)
     }
 
     private static func object(parsing data: Data, keys: [String]) -> [String: Any]? {
@@ -117,8 +122,13 @@ enum ChatHostValue {
 /// The same over plain Swift values. Built on every platform, so the tests can compare it with Foundation.
 ///
 /// It stands for one value of a JSON tree: Bool, any integer or floating-point type, a string, an array, a
-/// dictionary with String keys, or a null. Encoding anything else fails, and so does NaN or infinity.
+/// dictionary with String keys, or a null. Encoding anything else fails, and so does NaN or infinity. Both reading
+/// and writing fail past `maximumDepth`.
 struct ChatPlainHostValue: Codable {
+    /// How many arrays and dictionaries can be inside each other, the outermost included. Each takes up to 5 KB of
+    /// stack, and a Windows main thread has 1 MB in all.
+    static let maximumDepth = 64
+
     let value: Any
 
     init(_ value: Any) {
@@ -174,6 +184,8 @@ struct ChatPlainHostValue: Codable {
             value = number
         } else if let text = try? container.decode(String.self) {
             value = text
+        } else if decoder.codingPath.count >= Self.maximumDepth {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Nested too deep")
         } else if let items = try? container.decode([ChatPlainHostValue].self) {
             value = items.map(\.value)
         } else {
@@ -202,8 +214,10 @@ struct ChatPlainHostValue: Codable {
                 try container.encode(double)
             }
         } else if let object = value as? [String: Any] {
+            try checkDepth(encoder)
             try container.encode(object.mapValues(ChatPlainHostValue.init))
         } else if let items = value as? [Any] {
+            try checkDepth(encoder)
             try container.encode(items.map(ChatPlainHostValue.init))
         } else if let text = value as? any StringProtocol {
             try container.encode(String(text))
@@ -211,6 +225,12 @@ struct ChatPlainHostValue: Codable {
             try container.encodeNil()
         } else {
             throw EncodingError.invalidValue(value, .init(codingPath: encoder.codingPath, debugDescription: "Not a JSON value"))
+        }
+    }
+
+    private func checkDepth(_ encoder: any Encoder) throws {
+        guard encoder.codingPath.count < Self.maximumDepth else {
+            throw EncodingError.invalidValue(value, .init(codingPath: encoder.codingPath, debugDescription: "Nested too deep"))
         }
     }
 

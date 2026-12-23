@@ -6,6 +6,21 @@
 import XCTest
 @testable import ChatView
 
+private final class WarningLogger: ChatLogger, @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    var warnings: [String] {
+        lock.withLock { lines }
+    }
+
+    func log(_ message: String, _ level: ChatLogLevel) {
+        if level == .warning {
+            lock.withLock { lines.append(message) }
+        }
+    }
+}
+
 final class ChatHostValueTests: XCTestCase {
 
     private struct Sample: Decodable, Equatable {
@@ -40,7 +55,75 @@ final class ChatHostValueTests: XCTestCase {
         }
     }
 
+    // MARK: Values JSON cannot hold
+
+    /// On Apple platforms JSONSerialization raises an exception for these, which ends the app if nothing asks first.
+    private let unwritable: [Any] = [Double.nan, Double.infinity, Date(timeIntervalSince1970: 0), [1: 2]]
+
+    func testUnwritableValuesAreRefused() {
+        for value in unwritable {
+            XCTAssertNil(ChatHostValue.decode(Sample.self, from: ["count": 1, "other": value]), "\(value)")
+            XCTAssertNil(ChatHostValue.decode(Sample.self, from: ["count": 1, "other": [["inside": value]]]), "\(value)")
+        }
+    }
+
+    @MainActor
+    func testUnwritableChannelValuesAreIgnoredWithAWarning() {
+        for value in unwritable {
+            let logger = WarningLogger()
+            let store = ChatStore(config: ChatConfiguration(dictionary: [:], logger: logger), logger: logger)
+            store.reconcileAppendedItem(["type": "message", "message": ["id": "m1", "role": "agent", "text": "kept"]] as [String: Any])
+            XCTAssertEqual(logger.warnings, [])
+
+            let message: [String: Any] = ["type": "message", "message": ["id": "m2", "role": "agent", "text": "hi", "other": value] as [String: Any]]
+            store.reconcileRestoredContent(["version": 1, "items": [message]] as [String: Any])
+            XCTAssertEqual(logger.warnings.count, 1, "content: \(value)")
+            store.reconcileAppendedItem(message)
+            XCTAssertEqual(logger.warnings.count, 2, "append: \(value)")
+            store.reconcileLeadItems([message])
+            XCTAssertEqual(logger.warnings.count, 3, "lead: \(value)")
+            XCTAssertEqual(store.items.map(\.id), ["m1"], "\(value)")
+        }
+    }
+
     // MARK: Outside Apple platforms
+
+    /// `levels` arrays or dictionaries inside each other.
+    private func nested(_ levels: Int, inArrays: Bool) -> Any {
+        (0..<levels).reduce(1 as Any) { value, _ in inArrays ? [value] as Any : ["a": value] as Any }
+    }
+
+    func testPlainNestingHasALimit() throws {
+        let limit = ChatPlainHostValue.maximumDepth
+        for inArrays in [true, false] {
+            // The outer dictionary is a level too.
+            let deepest = ["k": nested(limit - 1, inArrays: inArrays)], tooDeep = ["k": nested(limit, inArrays: inArrays)]
+            XCTAssertNotNil(ChatPlainHostValue.json(deepest))
+            XCTAssertNil(ChatPlainHostValue.json(tooDeep))
+            XCTAssertNotNil(ChatPlainHostValue.object(parsing: try JSONEncoder().encode(Tree(deepest)), keys: ["k"]))
+            XCTAssertNil(ChatPlainHostValue.object(parsing: try JSONEncoder().encode(Tree(tooDeep)), keys: ["k"]))
+        }
+    }
+
+    /// Writes nested values without a limit.
+    private struct Tree: Encodable {
+        let value: Any
+
+        init(_ value: Any) {
+            self.value = value
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            if let object = value as? [String: Any] {
+                try container.encode(object.mapValues(Tree.init))
+            } else if let items = value as? [Any] {
+                try container.encode(items.map(Tree.init))
+            } else {
+                try container.encode(1)
+            }
+        }
+    }
 
     func testPlainDictionaryToJSON() throws {
         let data = try XCTUnwrap(ChatPlainHostValue.json(object))
