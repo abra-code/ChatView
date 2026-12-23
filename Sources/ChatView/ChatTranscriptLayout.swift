@@ -8,8 +8,13 @@
 
 import Foundation
 
-/// RFC 3339 timestamp parsing, shared by the store and the view. The wire form is a String
-/// (cross-platform stability); this parses it to a Date for display grouping / formatting.
+/// RFC 3339 timestamps, shared by the store, the view and the scripted transport. The wire form is a String
+/// (cross-platform stability); this parses it to a Date for display grouping / formatting, and writes it.
+///
+/// Written out rather than left to Foundation: ISO8601DateFormatter needs full Foundation, and
+/// Date.ISO8601FormatStyle disagrees with it (it takes a minute of 60, for one). For every timestamp
+/// `parseWellFormed` accepts, and for `format` within 140,000 years of 1970, the result is exactly
+/// ISO8601DateFormatter's. Beyond 2^52 milliseconds (about 142,700 years) a second can differ.
 enum ChatTimestamp {
     /// Parses an RFC 3339 / ISO 8601 timestamp (with or without fractional seconds). Returns nil for
     /// a nil / empty / unparseable value.
@@ -17,22 +22,76 @@ enum ChatTimestamp {
         guard let string, !string.isEmpty else {
             return nil
         }
-        if let date = isoFractional.date(from: string) {
+        if let date = parseWellFormed(string) {
             return date
         }
-        return isoPlain.date(from: string)
+        #if canImport(Darwin)
+        return parseLeniently(string)
+        #else
+        return nil
+        #endif
     }
 
     /// The wire form of a moment: RFC 3339 in UTC to the second ("2026-08-21T06:55:12Z") - the
     /// form `parse` reads back, and the form a host's own stamps take, so a line the store stamps
     /// and a line the host stamps are told apart by nothing.
     static func format(_ date: Date) -> String {
-        isoPlain.string(from: date)
+        let exact = date.timeIntervalSince1970 * 1000
+        // Not a number, or millions of years away: nothing to write, and Int64 below must not overflow.
+        guard abs(exact) < 1.8e17 else {
+            return ""
+        }
+        // To the nearest millisecond first (a half goes up), then down to the second.
+        let whole = exact.rounded(.down)
+        let milliseconds = Int64(whole) + (exact - whole >= 0.5 ? 1 : 0)
+        let seconds = floorDiv(milliseconds, 1000)
+        let secondOfDay = floorMod(seconds, 86_400)
+        let (year, month, day) = civilDate(daysSince1970: (seconds - secondOfDay) / 86_400)
+        // Years before 1 count back from 1 BC, shown without the era.
+        return padded(year > 0 ? year : 1 - year, 4) + "-" + padded(month, 2) + "-" + padded(day, 2)
+            + "T" + padded(secondOfDay / 3600, 2) + ":" + padded(secondOfDay / 60 % 60, 2)
+            + ":" + padded(secondOfDay % 60, 2) + "Z"
     }
 
-    // ISO8601DateFormatter is not Sendable, but once configured its date(from:) parsing and
-    // string(from:) formatting are thread-safe (read-only use), so a shared instance is safe to
-    // reuse across contexts.
+    /// Parses `YYYY-MM-DDThh:mm:ss`, then an optional fraction of 1 to 9 digits (cut to milliseconds), then
+    /// `Z`, `+hh:mm`, `+hhmm` or `+hh`. nil for anything else. As with ISO8601DateFormatter, a day up to 31
+    /// that the month does not have runs into the next month, and the hour can be 24.
+    static func parseWellFormed(_ string: String) -> Date? {
+        var reader = DigitReader(string.utf8)
+        guard let year = reader.number(digits: 4), reader.take("-"),
+              let month = reader.number(digits: 2), (1...12).contains(month), reader.take("-"),
+              let day = reader.number(digits: 2), (1...31).contains(day), reader.take("T"),
+              let hour = reader.number(digits: 2), hour <= 24, reader.take(":"),
+              let minute = reader.number(digits: 2), minute < 60, reader.take(":"),
+              let second = reader.number(digits: 2), second < 60 else {
+            return nil
+        }
+        var milliseconds: Int64 = 0
+        if reader.take(".") {
+            guard let fraction = reader.milliseconds(maximumDigits: 9) else {
+                return nil
+            }
+            milliseconds = fraction
+        }
+        guard let offset = reader.zoneOffset(), reader.isAtEnd else {
+            return nil
+        }
+        let seconds = daysSince1970(year: year, month: month, day: day) * 86_400
+            + hour * 3600 + minute * 60 + second - offset
+        // In this order, so a fraction rounds to the very same Double as the formatter's.
+        let sinceReferenceDate = Double(seconds * 1000 + milliseconds) / 1000 - Date.timeIntervalBetween1970AndReferenceDate
+        return Date(timeIntervalSinceReferenceDate: sinceReferenceDate)
+    }
+
+    #if canImport(Darwin)
+    // What `parseWellFormed` refuses still goes to ISO8601DateFormatter on Apple platforms, which also takes
+    // text such as "2026-7-1T9:05:00Z", so a transcript that showed a time keeps showing it.
+    private static func parseLeniently(_ string: String) -> Date? {
+        isoFractional.date(from: string) ?? isoPlain.date(from: string)
+    }
+
+    // ISO8601DateFormatter is not Sendable, but once configured its date(from:) parsing is
+    // thread-safe (read-only use), so a shared instance is safe to reuse across contexts.
     nonisolated(unsafe) private static let isoFractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -44,6 +103,151 @@ enum ChatTimestamp {
         formatter.formatOptions = [.withInternetDateTime]
         return formatter
     }()
+    #endif
+
+    // MARK: Calendar arithmetic
+
+    // The Gregorian calendar began on 1582-10-15; dates before it are Julian, as in ISO8601DateFormatter.
+    private static let gregorianStart: Int64 = -141_427   // in days since 1970-01-01
+
+    // Both directions count years from March, so a leap day is the last day of its year. The constants are
+    // the days from the start of that count (March 1 of year 0) to 1970-01-01, in each calendar.
+    private static let gregorianEpoch: Int64 = 719_468
+    private static let julianEpoch: Int64 = 719_470
+
+    private static func daysSince1970(year: Int64, month: Int64, day: Int64) -> Int64 {
+        let marchYear = month > 2 ? year : year - 1
+        let marchMonth = month > 2 ? month - 3 : month + 9
+        let julianDays = 365 * marchYear + floorDiv(marchYear, 4) + (153 * marchMonth + 2) / 5 + day - 1
+        let gregorian = julianDays - floorDiv(marchYear, 100) + floorDiv(marchYear, 400) - gregorianEpoch
+        return gregorian >= gregorianStart ? gregorian : julianDays - julianEpoch
+    }
+
+    private static func civilDate(daysSince1970 days: Int64) -> (year: Int64, month: Int64, day: Int64) {
+        var year: Int64
+        let dayOfYear: Int64   // from March 1
+        if days >= gregorianStart {
+            let count = days + gregorianEpoch
+            let era = floorDiv(count, 146_097)   // 400 years
+            let dayOfEra = floorMod(count, 146_097)
+            let yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
+            year = era * 400 + yearOfEra
+            dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+        } else {
+            let count = days + julianEpoch
+            let era = floorDiv(count, 1461)   // 4 years
+            let dayOfEra = floorMod(count, 1461)
+            let yearOfEra = (dayOfEra - dayOfEra / 1460) / 365
+            year = era * 4 + yearOfEra
+            dayOfYear = dayOfEra - 365 * yearOfEra
+        }
+        let marchMonth = (5 * dayOfYear + 2) / 153
+        let month = marchMonth < 10 ? marchMonth + 3 : marchMonth - 9
+        if month <= 2 {
+            year += 1
+        }
+        return (year, month, dayOfYear - (153 * marchMonth + 2) / 5 + 1)
+    }
+
+    private static func floorDiv(_ value: Int64, _ divisor: Int64) -> Int64 {
+        (value - floorMod(value, divisor)) / divisor
+    }
+
+    private static func floorMod(_ value: Int64, _ divisor: Int64) -> Int64 {
+        let remainder = value % divisor
+        return remainder < 0 ? remainder + divisor : remainder
+    }
+
+    private static func padded(_ value: Int64, _ width: Int) -> String {
+        let digits = String(value)
+        return String(repeating: "0", count: max(0, width - digits.count)) + digits
+    }
+
+    /// Reads a timestamp's fields from left to right. ASCII digits only.
+    private struct DigitReader {
+        private var rest: Substring.UTF8View
+
+        init(_ text: String.UTF8View) {
+            rest = text[...]
+        }
+
+        var isAtEnd: Bool {
+            rest.isEmpty
+        }
+
+        mutating func take(_ character: Unicode.Scalar) -> Bool {
+            guard let first = rest.first, first == UInt8(ascii: character) else {
+                return false
+            }
+            rest.removeFirst()
+            return true
+        }
+
+        private mutating func digit() -> Int64? {
+            guard let first = rest.first, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(first) else {
+                return nil
+            }
+            rest.removeFirst()
+            return Int64(first - UInt8(ascii: "0"))
+        }
+
+        mutating func number(digits: Int) -> Int64? {
+            var value: Int64 = 0
+            for _ in 0..<digits {
+                guard let next = digit() else {
+                    return nil
+                }
+                value = value * 10 + next
+            }
+            return value
+        }
+
+        /// A fraction of a second, cut to milliseconds. nil when it has no digit or more than the maximum.
+        mutating func milliseconds(maximumDigits: Int) -> Int64? {
+            var value: Int64 = 0
+            var count = 0
+            while let next = digit() {
+                count += 1
+                if count <= 3 {
+                    value = value * 10 + next
+                }
+            }
+            guard (1...maximumDigits).contains(count) else {
+                return nil
+            }
+            for _ in 0..<max(0, 3 - count) {
+                value *= 10
+            }
+            return value
+        }
+
+        /// Seconds east of UTC. nil when there is no zone, or it is not one of the accepted forms.
+        mutating func zoneOffset() -> Int64? {
+            if take("Z") || take("z") {
+                return 0
+            }
+            let sign: Int64
+            if take("+") {
+                sign = 1
+            } else if take("-") {
+                sign = -1
+            } else {
+                return nil
+            }
+            guard let hours = number(digits: 2), hours < 24 else {
+                return nil
+            }
+            var minutes: Int64 = 0
+            if !isAtEnd {
+                _ = take(":")
+                guard let value = number(digits: 2), value < 60 else {
+                    return nil
+                }
+                minutes = value
+            }
+            return sign * (hours * 3600 + minutes * 60)
+        }
+    }
 }
 
 enum ChatTranscriptLayout {

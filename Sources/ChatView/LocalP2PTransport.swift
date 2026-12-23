@@ -297,7 +297,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
     // A stable clock for the scripted timestamps: a fixed "now" so the seeded conversation is
     // deterministic (the demo shows dated day separators; tests get reproducible times).
-    private static let base: Date = ISO8601DateFormatter().date(from: "2026-07-10T15:00:00Z")!
+    private static let base: Date = ChatTimestamp.parse("2026-07-10T15:00:00Z")!
 
     private static func stamp(daysAgo: Int = 0, minute: Int = 0, minutesAgo: Int? = nil) -> String {
         let seconds: TimeInterval
@@ -307,12 +307,6 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
             seconds = -Double(daysAgo) * 86_400 + Double(minute) * 60
         }
         let date = base.addingTimeInterval(seconds)
-        return isoFormatter.string(from: date)
+        return ChatTimestamp.format(date)
     }
-
-    nonisolated(unsafe) private static let isoFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
 }
