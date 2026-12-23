@@ -194,6 +194,18 @@ final class ChatHTTPClientTests: XCTestCase {
         XCTAssertEqual(client.stoppedCount, 1)
     }
 
+    func testErrorBodyCutInsideACharacterKeepsItsText() {
+        // One byte, then characters of two, three and four bytes, cut at every byte.
+        let body = Data("a\u{E9}\u{20AC}\u{1F600}".utf8)
+        let expected = ["", "a", "a", "a\u{E9}", "a\u{E9}", "a\u{E9}", "a\u{E9}\u{20AC}", "a\u{E9}\u{20AC}", "a\u{E9}\u{20AC}",
+                        "a\u{E9}\u{20AC}", "a\u{E9}\u{20AC}\u{1F600}"]
+        for (count, text) in expected.enumerated() {
+            XCTAssertEqual(OpenAIChatTransport.errorText(from: body.prefix(count), status: 500),
+                           text.isEmpty ? "openai-sse HTTP 500" : "openai-sse HTTP 500: \(text)", "\(count) bytes")
+        }
+        XCTAssertEqual(OpenAIChatTransport.errorText(from: Data([0x61, 0xE9, 0x62]), status: 500), "openai-sse HTTP 500: a\u{FFFD}b")
+    }
+
     // MARK: - The key over http
 
     private func warnings(_ baseURL: String, apiKey: String = "s3cret") throws -> [String] {

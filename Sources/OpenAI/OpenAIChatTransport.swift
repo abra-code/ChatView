@@ -529,14 +529,19 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     }
 
     /// The text for a non-200 response: the OpenAI error message { error: { message } } when its body has
-    /// one, else the raw body.
+    /// one, else the raw body. Bytes that are not UTF-8 show as U+FFFD.
     static func errorText(from body: Data, status: Int) -> String {
         if let json = ChatHostValue.object(from: body, keys: ["error"]),
            let error = json["error"] as? [String: Any],
            let message = error["message"] as? String {
             return "openai-sse HTTP \(status): \(message)"
         }
-        let raw = (String(data: body, encoding: .utf8) ?? "").trimmingWhitespaceAndNewlines()
+        // The read stops at a byte count, which can be inside a character. The rest of it is dropped here.
+        var text = String(decoding: body, as: UTF8.self)
+        if text.unicodeScalars.last == "\u{FFFD}" {
+            text.unicodeScalars.removeLast()
+        }
+        let raw = text.trimmingWhitespaceAndNewlines()
         return raw.isEmpty ? "openai-sse HTTP \(status)" : "openai-sse HTTP \(status): \(raw)"
     }
 

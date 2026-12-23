@@ -18,7 +18,7 @@ enum BridgeNotice {
     /// A notification of the session log.
     static func replacing(_ envelope: [String: Any]) -> [String: Any] {
         let params = (envelope["params"] as? [String: Any]) ?? [:]
-        var short = kept(["seq", "turn", "echoKey"], of: params)
+        var short = kept(["seq", "turn", "echoKey", "stopReason", "reason", "requestKey", "outcome", "optionId"], of: params)
         short["sessionId"] = params["sessionId"]
         if let update = params["update"] as? [String: Any] {
             short["update"] = replacing(update: update)

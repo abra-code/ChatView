@@ -257,6 +257,28 @@ final class BridgeSessionStoreTests: XCTestCase {
         XCTAssertEqual(try replay(store).all, live.all, "the replay sends what a live client got")
     }
 
+    func testNoticeKeepsWhyATurnOrASessionEnded() throws {
+        let store = makeStore(maximumMessageSize: 500)
+        store.register(sessionID: "s1")
+        let long = String(repeating: "a", count: 500)
+        let entries: [(method: String, params: [String: String])] = [
+            ("bridge/turn_ended", ["stopReason": "error"]),
+            ("bridge/permission_resolved", ["requestKey": "perm-1", "outcome": "timeout", "optionId": "deny"]),
+            ("bridge/session_ended", ["reason": "agent_exit"]),
+        ]
+        for entry in entries {
+            store.append(sessionID: "s1", method: entry.method, params: entry.params.merging(["detail": long]) { $1 })
+        }
+        let sent = try replay(store).params
+        XCTAssertEqual(sent.count, entries.count)
+        for (params, entry) in zip(sent, entries) {
+            for (key, value) in entry.params {
+                XCTAssertEqual(params[key] as? String, value, "\(entry.method) \(key)")
+            }
+            XCTAssertNil(params["detail"])
+        }
+    }
+
     func testMessageAtTheLimitIsUnchanged() throws {
         let params: [String: Any] = ["update": ["sessionUpdate": "agent_message_chunk",
                                                 "content": ["type": "text", "text": "some text"]]]
