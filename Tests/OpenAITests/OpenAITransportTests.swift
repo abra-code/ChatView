@@ -48,7 +48,7 @@ final class OpenAITransportTests: XCTestCase {
             settings["params"] = params
         }
         return try OpenAIChatTransport(config: ChatTransportConfig(settings: settings),
-                                       logger: TestLogger(), session: session)
+                                       logger: TestLogger(), client: URLSessionHTTPClient(session: session))
     }
 
     private func setChatStub(_ sse: String, terminal: StubURLProtocol.Terminal = .finish) {

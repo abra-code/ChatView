@@ -25,12 +25,16 @@
 //   - non-200 responses and mid-stream disconnects emit `error`; cancel finalizes the
 //     open message with its partial text (Stop semantics, matching the local transport).
 //
-// Cross-platform: URLSession works on every platform (no subprocess), so unlike ACP this
-// transport is not macOS-gated. `@unchecked Sendable`: the mutable state (conversation,
+// The requests go through ChatHTTPClient, which has no subprocess on any platform, so unlike ACP
+// this transport is not macOS-gated. `@unchecked Sendable`: the mutable state (conversation,
 // the in-flight task, the counter, the resolved model) is guarded by `lock`; `events` /
 // the continuation / the immutable config are safe to touch from any context.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import ChatView
 
 final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
@@ -38,8 +42,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     let events: AsyncStream<ChatEvent>
     private let eventSink: AsyncStream<ChatEvent>.Continuation
     private let logger: any ChatLogger
-    private let session: URLSession
-    private let ownsSession: Bool     // true when we created the session (invalidate it on stop)
+    private let client: any ChatHTTPClient
 
     private let chatURL: URL
     private let modelsURL: URL
@@ -59,8 +62,8 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     /// `apiKey` (default ""; empty sends no Authorization header), `systemPrompt`
     /// (default ""; empty sends no system message), and `params` (merged into the request
     /// body verbatim, e.g. temperature / max_tokens; a max_tokens of 0 is treated as
-    /// "unlimited" and omitted). `session` is injectable for tests.
-    init(config: ChatTransportConfig, logger: any ChatLogger, session: URLSession? = nil) throws {
+    /// "unlimited" and omitted). The transport invalidates `client` when it stops.
+    init(config: ChatTransportConfig, logger: any ChatLogger, client: any ChatHTTPClient) throws {
         guard let base = config.string("baseURL"), !base.isEmpty else {
             throw OpenAITransportError("transport.baseURL (the OpenAI-compatible endpoint, e.g. \"http://127.0.0.1:8080/v1\") is required for protocol \"openai-sse\"")
         }
@@ -80,23 +83,10 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         self.systemPrompt = config.string("systemPrompt") ?? ""
         self.params = config.dictionary("params") ?? [:]
         self.logger = logger
-        if let session {
-            self.session = session
-            self.ownsSession = false
-        } else {
-            self.session = Self.defaultSession()
-            self.ownsSession = true
-        }
+        self.client = client
         var captured: AsyncStream<ChatEvent>.Continuation!
         self.events = AsyncStream(bufferingPolicy: .unbounded) { captured = $0 }
         self.eventSink = captured
-    }
-
-    static func defaultSession() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 120
-        configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration)
     }
 
     // MARK: - ChatTransport
@@ -205,11 +195,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     func stop() async {
         lock.withLock { promptTask }?.cancel()
         eventSink.finish()
-        // Release the session we created (cancelling any in-flight request); never touch a
-        // session the host injected (a test reuses it across transports).
-        if ownsSession {
-            session.invalidateAndCancel()
-        }
+        client.invalidate()
     }
 
     // MARK: - Outbound turn
@@ -261,20 +247,17 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         var finishReason: String?
 
         do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw OpenAITransportError("openai-sse: response was not HTTP")
-            }
-            if http.statusCode != 200 {
+            let response = try await client.send(request)
+            if response.status != 200 {
                 if isSuperseded(gen) { return }   // primed away: the error is for a conversation the user left
-                let message = await Self.errorBody(from: bytes, status: http.statusCode)
+                let message = Self.errorText(from: await response.read(atMost: 8192), status: response.status)
                 popLastUserMessage(generation: gen)
                 eventSink.yield(.error(message: message, recoverable: true))
                 eventSink.yield(.messageEnd(itemID: messageID, stopReason: "error"))
                 return
             }
 
-            for try await line in bytes.lines {
+            for try await line in response.lines() {
                 try Task.checkCancellation()
                 if isSuperseded(gen) { return }   // primed away mid-stream: stay silent
                 guard let payload = Self.ssePayload(line) else {
@@ -321,9 +304,6 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         } catch is CancellationError {
             finalizeCancelled(messageID: messageID, partial: fullContent, messageStarted: messageStarted, generation: gen)
             return
-        } catch let urlError as URLError where urlError.code == .cancelled {
-            finalizeCancelled(messageID: messageID, partial: fullContent, messageStarted: messageStarted, generation: gen)
-            return
         } catch {
             if isSuperseded(gen) { return }   // primed away: the error is for a conversation the user left
             // A connection failure or mid-stream disconnect: keep whatever streamed (and its
@@ -334,7 +314,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
             } else {
                 popLastUserMessage(generation: gen)
             }
-            eventSink.yield(.error(message: "openai-sse request failed: \(error.localizedDescription)", recoverable: true))
+            eventSink.yield(.error(message: "openai-sse request failed: \(error)", recoverable: true))
             eventSink.yield(.messageEnd(itemID: messageID, stopReason: "error"))
             return
         }
@@ -418,29 +398,27 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         guard let request = makeRequest(url: modelsURL, body: nil) else {
             return nil
         }
-        guard let (data, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let response = try? await client.send(request), response.status == 200 else {
             return nil
         }
-        return Self.parseModelsList(data).first
+        return Self.parseModelsList(await response.read(atMost: 16 * 1024 * 1024)).first
     }
 
-    private func makeRequest(url: URL, body: [String: Any]?) -> URLRequest? {
-        var request = URLRequest(url: url)
+    private func makeRequest(url: URL, body: [String: Any]?) -> ChatHTTPRequest? {
+        var request = ChatHTTPRequest(method: "GET", url: url, headers: [:], body: nil)
         if let body {
             guard let data = ChatHostValue.json(body) else {
                 return nil
             }
-            request.httpMethod = "POST"
-            request.httpBody = data
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            request.method = "POST"
+            request.body = data
+            request.headers["Content-Type"] = "application/json"
+            request.headers["Accept"] = "text/event-stream"
         } else {
-            request.httpMethod = "GET"
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.headers["Accept"] = "application/json"
         }
         if !apiKey.isEmpty {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            request.headers["Authorization"] = "Bearer \(apiKey)"
         }
         return request
     }
@@ -546,26 +524,15 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         return trimmed
     }
 
-    /// Reads a non-200 response body (capped) and extracts the OpenAI error message
-    /// { error: { message } } when present, else the raw body.
-    static func errorBody(from bytes: URLSession.AsyncBytes, status: Int) async -> String {
-        var collected = Data()
-        do {
-            for try await byte in bytes {
-                collected.append(byte)
-                if collected.count > 8192 {
-                    break
-                }
-            }
-        } catch {
-            // Use whatever was collected before the read failed.
-        }
-        if let json = ChatHostValue.object(from: collected, keys: ["error"]),
+    /// The text for a non-200 response: the OpenAI error message { error: { message } } when its body has
+    /// one, else the raw body.
+    static func errorText(from body: Data, status: Int) -> String {
+        if let json = ChatHostValue.object(from: body, keys: ["error"]),
            let error = json["error"] as? [String: Any],
            let message = error["message"] as? String {
             return "openai-sse HTTP \(status): \(message)"
         }
-        let raw = (String(data: collected, encoding: .utf8) ?? "").trimmingWhitespaceAndNewlines()
+        let raw = (String(data: body, encoding: .utf8) ?? "").trimmingWhitespaceAndNewlines()
         return raw.isEmpty ? "openai-sse HTTP \(status)" : "openai-sse HTTP \(status): \(raw)"
     }
 
