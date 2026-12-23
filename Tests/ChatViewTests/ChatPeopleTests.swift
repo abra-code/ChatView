@@ -40,8 +40,15 @@ private final class PeopleTransport: ChatTransport, @unchecked Sendable {
         self.continuation = captured
     }
 
+    private(set) var primed: [[String]] = []
+    private(set) var isStopped = false
+
     func start() async {}
-    func stop() async { continuation.finish() }
+    func stop() async {
+        lock.withLock { isStopped = true }
+        continuation.finish()
+    }
+    func primeHistory(_ messages: [ChatMessage]) { primed.append(messages.map(\.text)) }
     func send(_ command: ChatCommand) async {
         let text: String
         switch command {
@@ -64,15 +71,20 @@ final class ChatPeopleTests: XCTestCase {
     /// Each entry as "type id", with "updated" when the host has it already.
     private var entries: [String] = []
     private var onEntry: ((String) -> Void)?
+    /// For the transports after the first, when they are to be different from it.
+    private var capabilitiesOfTheNext: ChatTransportCapabilities?
 
     private func makeStore(capabilities: ChatTransportCapabilities? = nil) -> ChatStore {
         let all = ChatTransportCapabilities(paging: true, typing: true, reactions: true, editing: true, deletion: true,
                                             replies: true, readReceipts: true, fileTransfer: true,
                                             messageIdentity: true, reportsConnectionState: true)
+        capabilitiesOfTheNext = nil
         ChatTransportRegistry.shared.register(protocolName) { [weak self] _, _ in
-            let transport = PeopleTransport(capabilities: capabilities ?? all)
-            MainActor.assumeIsolated { self?.transports.append(transport) }
-            return transport
+            MainActor.assumeIsolated {
+                let transport = PeopleTransport(capabilities: self?.capabilitiesOfTheNext ?? capabilities ?? all)
+                self?.transports.append(transport)
+                return transport
+            }
         }
         let logger = SilentLogger()
         var configuration = ChatConfiguration(dictionary: ["features": ["replies": true]], logger: logger)
@@ -160,6 +172,148 @@ final class ChatPeopleTests: XCTestCase {
 
         XCTAssertEqual(store.items, before.0)
         XCTAssertEqual(entries, before.1)
+    }
+
+    // MARK: - Sending from inside a switch or close
+
+    /// Something the end of a session closes, and tells the host of while the old transport is still there.
+    private let openCall = ChatEvent.toolCall(ToolCallModel(id: "t", title: "Read", kind: .read, status: .inProgress, contentText: ""))
+
+    private func onNextEntry(_ action: @escaping () -> Void) {
+        onEntry = { [weak self] _ in
+            self?.onEntry = nil
+            action()
+        }
+    }
+
+    func testMessagesSentFromInsideASwitchGoToTheNewTransportInOrder() async {
+        let store = makeStore(capabilities: ChatTransportCapabilities())
+        store.send("before")
+        store.route(openCall)
+        onNextEntry {
+            store.send("one")
+            store.send("two")
+        }
+        switchTransport()
+        await settle()
+        XCTAssertEqual(transports.map(\.commands), [["prompt"], ["prompt", "prompt"]])
+        XCTAssertEqual(transports[1].primed, [["before"]], "each is a prompt, so it is not in the history too")
+        XCTAssertTrue(store.awaitingReply)
+    }
+
+    func testAMessageSentWhileTheWaitingOnesGoOutComesAfterThem() async {
+        let store = makeStore()
+        store.route(openCall)
+        capabilitiesOfTheNext = ChatTransportCapabilities(messageIdentity: true)
+        onNextEntry { [weak self] in
+            store.send("one")
+            store.send("two")
+            self?.onEntry = { line in
+                guard line == "message user-1 updated" else { return }
+                self?.onEntry = nil
+                store.send("three")   // the host answers the first one that goes out
+            }
+        }
+        switchTransport()
+        await settle()
+        XCTAssertEqual(transports[1].commands, ["message user-1", "message user-2", "message user-3"])
+    }
+
+    func testAMessageSentFromInsideASwitchFollowsAFurtherSwitch() async {
+        let store = makeStore(capabilities: ChatTransportCapabilities())
+        store.route(openCall)
+        onNextEntry { [source, protocolName] in
+            store.send("hi")
+            source.config = ["protocol": protocolName, "transport": ["model": "C"]]
+        }
+        switchTransport()
+        await settle()
+        XCTAssertEqual(transports.map(\.commands), [[], [], ["prompt"]])
+    }
+
+    func testAMessageSentFromInsideASwitchFailsWhenTheChatIsClosedThere() async {
+        let store = makeStore()
+        store.route(openCall)
+        onNextEntry {
+            store.send("hi")
+            store.teardown()
+        }
+        switchTransport()
+        await settle()
+        XCTAssertEqual(status(of: store, at: 1), .failed)
+        XCTAssertTrue(transports.allSatisfy { $0.commands.isEmpty })
+        XCTAssertEqual(transports.map(\.isStopped), [true, true], "the chat stays closed")
+    }
+
+    func testAMessageSentFromInsideACloseFails() async {
+        let store = makeStore()
+        store.route(openCall)
+        onNextEntry { store.send("hi") }
+        store.teardown()
+        await settle()
+        XCTAssertEqual(status(of: store, at: 1), .failed)
+        XCTAssertEqual(entries, ["toolCall t", "message user-1", "message user-1 updated"])
+        XCTAssertEqual(transports[0].commands, [])
+        XCTAssertFalse(store.awaitingReply)
+    }
+
+    func testARetryFromInsideASwitchGoesToTheNewTransportAndFromInsideACloseItFailsAgain() async {
+        for id in ["m1", "f1"] {
+            transports = []
+            let store = makeStore()
+            store.route(.messageReceived(ChatMessage(id: "m1", role: .local, text: "hi", isStreaming: false, status: .failed)))
+            store.route(.fileAdded(ChatFile(id: "f1", role: .local, name: "a.pdf", transferStatus: .failed)))
+            store.route(openCall)
+            onNextEntry { store.resendMessage(itemID: id) }
+            switchTransport()
+            await settle()
+            XCTAssertEqual(transports.map(\.commands), [[], ["resend \(id)"]])
+
+            store.route(.messageReceived(ChatMessage(id: "m1", role: .local, text: "hi", isStreaming: false, status: .failed)))
+            store.route(.fileAdded(ChatFile(id: "f1", role: .local, name: "a.pdf", transferStatus: .failed)))
+            store.route(.messageDelta(itemID: "open", text: "half"))
+            onNextEntry { store.resendMessage(itemID: id) }
+            store.teardown()
+            await settle()
+            XCTAssertEqual(transports[1].commands.count, 1, id)
+            XCTAssertEqual(status(of: store), .failed, id)
+            guard case .file(let file) = store.items[1] else { return XCTFail("not a file") }
+            XCTAssertEqual(file.transferStatus, .failed, id)
+        }
+    }
+
+    func testAMessageLosesItsStatusWhenItGoesToATransportThatReportsNone() async {
+        for reports in [false, true] {
+            entries = []
+            transports = []
+            let store = makeStore()
+            store.route(openCall)
+            capabilitiesOfTheNext = ChatTransportCapabilities(readReceipts: reports, messageIdentity: true)
+            onNextEntry { store.send("hi") }
+            switchTransport()
+            await settle()
+            XCTAssertEqual(transports[1].commands, ["message user-1"])
+            XCTAssertEqual(status(of: store, at: 1), reports ? .sending : nil)
+            XCTAssertEqual(entries.last, reports ? "message user-1" : "message user-1 updated")
+            store.teardown()
+        }
+    }
+
+    func testAClosedChatFailsOnlyTheMessageItWasSending() throws {
+        let other = ChatMessage(id: "user-1", role: .local, text: "another conversation", isStreaming: false, status: .sending)
+        let transcript = String(decoding: try JSONEncoder().encode(ChatTranscript(items: [.message(other)])), as: UTF8.self)
+        for isRetry in [false, true] {
+            let store = makeStore()
+            if isRetry {
+                store.route(.messageReceived(ChatMessage(id: "user-1", role: .local, text: "hi", isStreaming: false, status: .failed)))
+            }
+            onNextEntry {
+                store.reconcileRestoredContent(transcript)
+                store.teardown()
+            }
+            if isRetry { store.resendMessage(itemID: "user-1") } else { store.send("hi") }
+            XCTAssertEqual(store.items, [.message(other)], "retry: \(isRetry)")
+        }
     }
 
     // MARK: - Typing

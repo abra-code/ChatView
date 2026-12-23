@@ -219,6 +219,12 @@ internal class ChatStore(
     // each as its prompt.
     private val messagesBeingSent = mutableListOf<ChatMessage>()
 
+    /** True in teardown until the transport is gone. */
+    private var isTearingDown = false
+
+    /** What waits in whenSettled. */
+    private val waitingToSend = ArrayDeque<() -> Unit>()
+
     /** One (speaker, text) pair of the agent-visible conversation - the equality unit for context matching. */
     private data class WireEntry(val local: Boolean, val text: String)
 
@@ -361,6 +367,7 @@ internal class ChatStore(
             }
         } finally {
             isReconfiguring = false
+            sendWaiting()
         }
     }
 
@@ -392,7 +399,13 @@ internal class ChatStore(
             // First close the turn this interrupts. The host cannot see that one is in flight, and its agent is about
             // to be stopped, so no MessageEnd is coming. Without this, text the user has already read would leave the
             // screen, fire no entry, and be missing from what the new transport is primed with.
+            val generation = transportGeneration
             closeInterruptedTurn("The conversation was handed to another agent before this finished.")
+            if (generation != transportGeneration) {
+                // The host has closed the chat from inside an entry. start() applies the configuration of then.
+                scope.launch { built.stop() }
+                return
+            }
             discardStreamedText()
             _pendingPermissions.clear()
             scheduler.cancel(readMarkKey)   // it is about an item of the old transport
@@ -507,6 +520,37 @@ internal class ChatStore(
 
     // MARK: - User intent
 
+    /**
+     * Runs [action], which sends something the user wrote. When the host asks for it from inside a switch or close, the
+     * transport there still is would not carry it out, so it waits for the next one, or for there being none. It also
+     * waits behind what is waiting already: the host may send while those go out.
+     */
+    private fun whenSettled(action: () -> Unit) {
+        if (mustWait) {
+            waitingToSend.addLast(action)
+        } else {
+            action()
+        }
+    }
+
+    private val isBetweenTransports: Boolean get() = isReconfiguring || isTearingDown
+
+    private val mustWait: Boolean get() = isBetweenTransports || waitingToSend.isNotEmpty()
+
+    private fun sendWaiting() {
+        // One at a time: an action can tell the host, which may switch or close again.
+        while (!isBetweenTransports && waitingToSend.isNotEmpty()) {
+            val action = waitingToSend.removeFirst()
+            try {
+                action()
+            } catch (error: Throwable) {
+                // The host has thrown. The rest still go out: left here, they would hold up every later message.
+                sendWaiting()
+                throw error
+            }
+        }
+    }
+
     /** Submits the current composer draft, if non-empty. `replyTo` quotes a message. */
     fun submitDraft(replyTo: String? = null) {
         val text = draft.trim()
@@ -526,7 +570,9 @@ internal class ChatStore(
     fun send(text: String, replyTo: String? = null) {
         // Before the deferred sync, so a placed item the agent must know about is part of what that sync primes.
         val placed = placeLeadItems()
-        syncDeferredContext()
+        if (!mustWait) {
+            syncDeferredContext()
+        }
         localCounter += 1
         val itemID = "user-$localCounter"
         val repliesAllowed = replyTo != null && config.features.replies && capabilities.replies
@@ -540,28 +586,43 @@ internal class ChatStore(
         val transportBefore = transportGeneration
         val transcriptBefore = transcriptGeneration
         messagesBeingSent.add(message)
+        var isTold = false
         try {
             emit(ChatHostEvent.Send)
             emit(ChatHostEvent.MessageFinalized)
             fireEntry("message", itemID, lead = placed) { itemElement(ChatItem.Message(message)) }
+            isTold = true
+        } finally {
+            // When the host throws: a message left here would be missing from every later prime.
+            if (!isTold) {
+                messagesBeingSent.remove(message)
+            }
+        }
+        whenSettled {
             if (transportBefore != transportGeneration || transcriptBefore != transcriptGeneration) {
                 syncDeferredContext()   // a "defer" directive waits for the next send, and this is it
             }
-        } finally {
-            // Also when the host throws: a message left here would be missing from every later prime.
-            messagesBeingSent.removeAt(messagesBeingSent.lastIndex)
+            messagesBeingSent.remove(message)
+            transmit(message, if (repliesAllowed) replyTo else null, transcriptBefore)
         }
-        if (this.transport == null && transportBefore != transportGeneration) {
-            // Torn down meanwhile: nobody will send it, so let the user retry. Only if it is still there.
-            if ((item(itemID) as? ChatItem.Message)?.message?.status == MessageStatus.SENDING) {
-                mutateMessage(itemID, "send") { it.copy(status = MessageStatus.FAILED) }
-            }
+    }
+
+    /**
+     * Hands a message to the transport there is now. [transcript] is the generation it was added to: a restore since then
+     * may have brought another message with its id.
+     */
+    private fun transmit(message: ChatMessage, replyTo: String?, transcript: Int) {
+        val itemID = message.id
+        val text = message.text
+        if (this.transport == null && didConfigure) {
+            // The chat is closed: nobody will send it, so let the user retry.
+            changeSending(itemID, MessageStatus.FAILED, transcript)
             return
         }
         val transport = this.transport
         // A messageIdentity transport always sends through SendMessage (carrying the optimistic itemID as localID); a
         // v1 / agent transport still uses Prompt, byte-for-byte as before.
-        val sendsReply = repliesAllowed && capabilities.replies   // the transport may be another one by now
+        val sendsReply = replyTo != null && capabilities.replies   // the transport may be another one by now
         val useMessageSend = capabilities.messageIdentity || sendsReply
         if (useMessageSend) {
             val ref = if (sendsReply) replyTo else null
@@ -571,6 +632,19 @@ internal class ChatStore(
             // between people no messageEnd comes that would clear it.
             awaitingReply = true
             scope.launch { transport?.send(ChatCommand.Prompt(text = text)) }
+        }
+        if (!capabilities.readReceipts) {
+            // It was added for a transport that reports how far a message has come. This one, after a switch, does not, and
+            // "sending" would stay for good.
+            changeSending(itemID, null, transcript)
+        }
+    }
+
+    /** Changes the status of a message that is SENDING in this transcript. */
+    private fun changeSending(itemID: String, status: MessageStatus?, transcript: Int) {
+        val current = (item(itemID) as? ChatItem.Message)?.message
+        if (transcript == transcriptGeneration && current?.status == MessageStatus.SENDING) {
+            mutateMessage(itemID, "send") { it.copy(status = status) }
         }
     }
 
@@ -671,6 +745,7 @@ internal class ChatStore(
         if (transport == null) {
             return   // the chat is closed: nobody would send it
         }
+        val transcript = transcriptGeneration
         when (val existing = item(itemID)) {
             is ChatItem.Message -> {
                 if (existing.message.status != MessageStatus.FAILED) {
@@ -688,13 +763,19 @@ internal class ChatStore(
             }
             else -> return
         }
-        val transport = this.transport
-        if (transport == null) {
-            // The host tore the store down from inside the entry. Nobody will send it, so let the user retry.
-            mutateMessage(itemID, "resend") { it.copy(status = MessageStatus.FAILED) }
-            return
+        whenSettled {
+            val transport = this.transport
+            if (transport != null) {
+                scope.launch { transport.send(ChatCommand.ResendMessage(itemID = itemID)) }
+            } else {
+                // The host has closed the chat. Nobody will send it, so let the user retry.
+                changeSending(itemID, MessageStatus.FAILED, transcript)
+                val file = (item(itemID) as? ChatItem.File)?.file
+                if (transcript == transcriptGeneration && file?.transferStatus == FileTransferStatus.TRANSFERRING) {
+                    mutateFile(itemID, fireEntry = false) { it.copy(transferStatus = FileTransferStatus.FAILED) }   // as the host knows it
+                }
+            }
         }
-        scope.launch { transport.send(ChatCommand.ResendMessage(itemID = itemID)) }
     }
 
     /** Cancels an in-flight file / voice transfer. */
@@ -760,6 +841,16 @@ internal class ChatStore(
 
     /** Finishes the transport and tears down. Called from the view's onDisappear; idempotent. */
     fun teardown() {
+        isTearingDown = true
+        try {
+            endSession()
+        } finally {
+            isTearingDown = false
+            sendWaiting()
+        }
+    }
+
+    private fun endSession() {
         transportGeneration += 1
         eventJob?.cancel()
         eventJob = null
@@ -773,6 +864,7 @@ internal class ChatStore(
         searchCancellable = null
         configCancellable?.cancel()
         configCancellable = null
+        heldConfigInjection = null   // from inside a switch, which would open the chat again
         // As in a re-configuration: nothing will end the turn in flight, and the store outlives the view, so the user
         // comes back to these items and start() primes the rebuilt transport from them.
         closeInterruptedTurn("The conversation was closed before this finished.")

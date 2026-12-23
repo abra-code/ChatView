@@ -5,6 +5,7 @@ package com.abracode.chatview
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.serialization.json.JsonPrimitive
@@ -25,16 +26,49 @@ class ChatPeopleTest {
     private val protocolName = "people-" + UUID.randomUUID()
     private val source = FakeContentSource(initialConfig = mapOf("protocol" to protocolName))
     private val clock = TestCoroutineScheduler()
-    private val sinks = mutableListOf<CommandSink>()
+    private val transports = mutableListOf<PeopleTransport>()
     private val stores = mutableListOf<ChatStore>()
 
     /** Each entry as "type id", with "updated" when the host has it already. */
     private val entries = mutableListOf<String>()
     private var onEntry: (() -> Unit)? = null
 
+    /** For the transports after the first, when they are to be different from it. */
+    private var capabilitiesOfTheNext: ChatTransportCapabilities? = null
+
+    private class PeopleTransport(override val capabilities: ChatTransportCapabilities) : ChatTransport {
+        override val events = Channel<ChatEvent>(Channel.UNLIMITED)
+        val commands = mutableListOf<String>()
+        val primed = mutableListOf<List<String>>()
+        var isStopped = false
+
+        override suspend fun start() {}
+        override suspend fun stop() {
+            isStopped = true
+            events.close()
+        }
+        override suspend fun send(command: ChatCommand) {
+            commands.add(
+                when (command) {
+                    is ChatCommand.SetTyping -> "typing ${command.isTyping}"
+                    is ChatCommand.SendMessage -> "message ${command.localID}"
+                    is ChatCommand.ResendMessage -> "resend ${command.itemID}"
+                    is ChatCommand.LoadEarlier -> "load ${command.beforeItemID}"
+                    is ChatCommand.Prompt -> "prompt"
+                    else -> command.toString()
+                },
+            )
+        }
+        override fun primeHistory(messages: List<ChatMessage>) {
+            primed.add(messages.map { it.text })
+        }
+    }
+
     private fun makeStore(capabilities: ChatTransportCapabilities = allCaps()): ChatStore {
+        capabilitiesOfTheNext = null
+        source.config = mapOf("protocol" to protocolName)
         ChatTransportRegistry.shared.register(protocolName) { _, _ ->
-            MockP2PTransport(capabilities, CommandSink().also { sinks.add(it) })
+            PeopleTransport(capabilitiesOfTheNext ?: capabilities).also { transports.add(it) }
         }
         val configuration = ChatConfiguration.fromJson(
             buildJsonObject { putJsonObject("features") { put("replies", true) } }, noopLogger(),
@@ -67,14 +101,7 @@ class ChatPeopleTest {
         source.config = mapOf("protocol" to protocolName, "transport" to mapOf("model" to "B"))
     }
 
-    private fun commands(transport: Int) = sinks[transport].all().map {
-        when (it) {
-            is ChatCommand.SetTyping -> "typing ${it.isTyping}"
-            is ChatCommand.SendMessage -> "message ${it.localID}"
-            is ChatCommand.LoadEarlier -> "load ${it.beforeItemID}"
-            else -> it.toString()
-        }
-    }
+    private fun commands(transport: Int): List<String> = transports[transport].commands
 
     private fun message(id: String, text: String = "hi", role: ChatRole = ChatRole.REMOTE, status: MessageStatus? = null) =
         ChatMessage(id = id, role = role, text = text, isStreaming = false, status = status)
@@ -129,6 +156,174 @@ class ChatPeopleTest {
 
         assertEquals(items, store.items.toList())
         assertEquals(told, entries)
+    }
+
+    // --- Sending from inside a switch or close. ---
+
+    /** Something the end of a session closes, and tells the host of while the old transport is still there. */
+    private val openCall = ChatEvent.ToolCall(
+        ToolCallModel(id = "t", title = "Read", kind = ToolCallModel.Kind.READ, status = ToolCallModel.Status.IN_PROGRESS, contentText = ""),
+    )
+    private val failedMessage = ChatEvent.MessageReceived(message("m1", role = ChatRole.LOCAL, status = MessageStatus.FAILED))
+    private val failedFile =
+        ChatEvent.FileAdded(ChatFile(id = "f1", role = ChatRole.LOCAL, name = "a.pdf", transferStatus = FileTransferStatus.FAILED))
+
+    private fun onNextEntry(action: () -> Unit) {
+        onEntry = {
+            onEntry = null
+            action()
+        }
+    }
+
+    private fun ChatStore.status(index: Int) = (items[index] as ChatItem.Message).message.status
+
+    @Test
+    fun messagesSentFromInsideASwitchGoToTheNewTransportInOrder() {
+        val store = makeStore(ChatTransportCapabilities())
+        store.send("before")
+        store.route(openCall)
+        onNextEntry {
+            store.send("one")
+            store.send("two")
+        }
+        switchTransport()
+        assertEquals(listOf(listOf("prompt"), listOf("prompt", "prompt")), transports.map { it.commands })
+        assertEquals("each is a prompt, so it is not in the history too", listOf(listOf("before")), transports[1].primed)
+        assertTrue(store.awaitingReply)
+    }
+
+    @Test
+    fun aMessageSentWhileTheWaitingOnesGoOutComesAfterThem() {
+        val store = makeStore()
+        store.route(openCall)
+        capabilitiesOfTheNext = ChatTransportCapabilities(messageIdentity = true)
+        onNextEntry {
+            store.send("one")
+            store.send("two")
+            onEntry = {
+                if (entries.last() == "message user-1 updated") {
+                    onEntry = null
+                    store.send("three")   // the host answers the first one that goes out
+                }
+            }
+        }
+        switchTransport()
+        assertEquals(listOf("message user-1", "message user-2", "message user-3"), commands(1))
+    }
+
+    @Test
+    fun theWaitingMessagesGoOutAlsoWhenTheHostThrowsAtOne() {
+        val store = makeStore()
+        store.route(openCall)
+        capabilitiesOfTheNext = ChatTransportCapabilities(messageIdentity = true)
+        onNextEntry {
+            store.send("one")
+            store.send("two")
+            onEntry = {
+                onEntry = null
+                throw IllegalStateException("host")   // at the first one that goes out
+            }
+        }
+        val thrown = runCatching { switchTransport() }.exceptionOrNull()
+        assertEquals("host", thrown?.message)
+        assertEquals(listOf("message user-1", "message user-2"), commands(1))
+        store.send("three")
+        assertEquals("nothing holds up a later one", listOf("message user-1", "message user-2", "message user-3"), commands(1))
+    }
+
+    @Test
+    fun aMessageSentFromInsideASwitchFollowsAFurtherSwitch() {
+        val store = makeStore(ChatTransportCapabilities())
+        store.route(openCall)
+        onNextEntry {
+            store.send("hi")
+            source.config = mapOf("protocol" to protocolName, "transport" to mapOf("model" to "C"))
+        }
+        switchTransport()
+        assertEquals(listOf(emptyList(), emptyList(), listOf("prompt")), transports.map { it.commands })
+    }
+
+    @Test
+    fun aMessageSentFromInsideASwitchFailsWhenTheChatIsClosedThere() {
+        val store = makeStore()
+        store.route(openCall)
+        onNextEntry {
+            store.send("hi")
+            store.teardown()
+        }
+        switchTransport()
+        assertEquals(MessageStatus.FAILED, store.status(1))
+        assertTrue(transports.all { it.commands.isEmpty() })
+        assertEquals("the chat stays closed", listOf(true, true), transports.map { it.isStopped })
+    }
+
+    @Test
+    fun aMessageSentFromInsideACloseFails() {
+        val store = makeStore()
+        store.route(openCall)
+        onNextEntry { store.send("hi") }
+        store.teardown()
+        assertEquals(MessageStatus.FAILED, store.status(1))
+        assertEquals(listOf("toolCall t", "message user-1", "message user-1 updated"), entries)
+        assertEquals(emptyList<String>(), commands(0))
+        assertFalse(store.awaitingReply)
+    }
+
+    @Test
+    fun aRetryFromInsideASwitchGoesToTheNewTransportAndFromInsideACloseItFailsAgain() {
+        for (id in listOf("m1", "f1")) {
+            val store = makeStore()
+            transports.subList(0, transports.size - 1).clear()
+            store.route(failedMessage)
+            store.route(failedFile)
+            store.route(openCall)
+            onNextEntry { store.resendMessage(id) }
+            switchTransport()
+            assertEquals(listOf(emptyList(), listOf("resend $id")), transports.map { it.commands })
+
+            store.route(failedMessage)
+            store.route(failedFile)
+            store.route(ChatEvent.MessageDelta("open", "half"))
+            onNextEntry { store.resendMessage(id) }
+            store.teardown()
+            assertEquals(id, 1, commands(1).size)
+            assertEquals(id, MessageStatus.FAILED, store.status(0))
+            assertEquals(id, FileTransferStatus.FAILED, (store.items[1] as ChatItem.File).file.transferStatus)
+        }
+    }
+
+    @Test
+    fun aMessageLosesItsStatusWhenItGoesToATransportThatReportsNone() {
+        for (reports in listOf(false, true)) {
+            transports.clear()
+            val store = makeStore()
+            store.route(openCall)
+            capabilitiesOfTheNext = ChatTransportCapabilities(readReceipts = reports, messageIdentity = true)
+            onNextEntry { store.send("hi") }
+            switchTransport()
+            assertEquals(listOf("message user-1"), commands(1))
+            assertEquals(if (reports) MessageStatus.SENDING else null, store.status(1))
+            assertEquals(if (reports) "message user-1" else "message user-1 updated", entries.last())
+            store.teardown()
+        }
+    }
+
+    @Test
+    fun aClosedChatFailsOnlyTheMessageItWasSending() {
+        val other = ChatItem.Message(message("user-1", "another conversation", ChatRole.LOCAL, MessageStatus.SENDING))
+        val transcript = chatJson.encodeToJsonElement(ChatTranscript.serializer(), ChatTranscript(items = listOf(other)))
+        for (isRetry in listOf(false, true)) {
+            val store = makeStore()
+            if (isRetry) {
+                store.route(ChatEvent.MessageReceived(message("user-1", role = ChatRole.LOCAL, status = MessageStatus.FAILED)))
+            }
+            onNextEntry {
+                store.reconcileRestoredContent(transcript)
+                store.teardown()
+            }
+            if (isRetry) store.resendMessage("user-1") else store.send("hi")
+            assertEquals("retry: $isRetry", listOf(other), store.items.toList())
+        }
     }
 
     // --- Typing. ---
@@ -387,7 +582,7 @@ class ChatPeopleTest {
     @Test
     fun aLostConnectionForgetsTheRequestedPage() {
         for (state in listOf(ChatConnectionState.RECONNECTING, ChatConnectionState.OFFLINE)) {
-            sinks.clear()
+            transports.clear()
             val store = makeStore()
             store.route(ChatEvent.MessageReceived(message("top")))
             store.scrolledNearTop()

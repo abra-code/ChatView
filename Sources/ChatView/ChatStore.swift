@@ -284,6 +284,10 @@ final class ChatStore: ObservableObject {
     /// one when the host sends from inside an entry. A prime from inside that window leaves them out,
     /// because the agent is about to get each as its prompt.
     private var messagesBeingSent: [ChatMessage] = []
+    /// True in `teardown` until the transport is gone.
+    private var isTearingDown = false
+    /// What waits in `whenSettled`.
+    private var waitingToSend: [() -> Void] = []
 
     /// One (speaker, text) pair of the agent-visible conversation - the equality unit for
     /// "does the agent's context match the display".
@@ -471,7 +475,10 @@ final class ChatStore: ObservableObject {
             return
         }
         isReconfiguring = true
-        defer { isReconfiguring = false }
+        defer {
+            isReconfiguring = false
+            sendWaiting()
+        }
         applyTransportConfig(raw)
         // The held injections, drained ITERATIVELY and under a cap. Applying one fires entries into
         // host code that can hold the next, so a recursive drain is a stack that grows with a
@@ -531,7 +538,13 @@ final class ChatStore: ObservableObject {
             // the screen and fire no entry for it, leaving a persisting host's journal disagreeing
             // with the transcript it just showed - and the new transport, primed from `items`
             // immediately afterwards, would start from that same shortened conversation.
+            let generation = transportGeneration
             closeInterruptedTurn(reason: "The conversation was handed to another agent before this finished.")
+            guard generation == transportGeneration else {
+                // The host has closed the chat from inside an entry. `start` applies the configuration of then.
+                Task { await built.stop() }
+                return
+            }
             discardStreamedText()
             pendingPermissions.removeAll()
             scheduler.cancel(Self.readMarkKey)   // it is about an item of the old transport
@@ -679,6 +692,28 @@ final class ChatStore: ObservableObject {
 
     // MARK: - User intent
 
+    /// Runs `action`, which sends something the user wrote. When the host asks for it from inside a switch
+    /// or close, the transport there still is would not carry it out, so it waits for the next one, or for
+    /// there being none. It also waits behind what is waiting already: the host may send while those go out.
+    private func whenSettled(_ action: @escaping () -> Void) {
+        if mustWait {
+            waitingToSend.append(action)
+        } else {
+            action()
+        }
+    }
+
+    private var isBetweenTransports: Bool { isReconfiguring || isTearingDown }
+
+    private var mustWait: Bool { isBetweenTransports || !waitingToSend.isEmpty }
+
+    private func sendWaiting() {
+        // One at a time: an action can tell the host, which may switch or close again.
+        while !isBetweenTransports, !waitingToSend.isEmpty {
+            waitingToSend.removeFirst()()
+        }
+    }
+
     /// Submits the current composer draft, if non-empty. `replyTo` (set by the reply flow) quotes a message.
     func submitDraft(replyTo: String? = nil) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -699,7 +734,7 @@ final class ChatStore: ObservableObject {
         // which "in front of the next message" is a place that exists. See observeChatLead. What
         // was placed rides on this message's entry, so the host records the line as it was placed.
         let led = promoteLeadItems()
-        syncDeferredContext()
+        if !mustWait { syncDeferredContext() }
         localCounter += 1
         let itemID = "user-\(localCounter)"
         let repliesAllowed = replyTo != nil && config.features.replies && capabilities.replies
@@ -715,15 +750,23 @@ final class ChatStore: ObservableObject {
         emit(.messageFinalized)
         fireEntry(type: "message", id: itemID, data: ChatItem.message(message),
                   lead: led.isEmpty ? nil : led)
-        if before != (transportGeneration, transcriptGeneration) {
-            syncDeferredContext()   // a "defer" directive waits for the next send, and this is it
-        }
-        messagesBeingSent.removeLast()
-        if transport == nil, before.0 != transportGeneration {
-            // Torn down meanwhile: nobody will send it, so let the user retry. Only if it is still there.
-            if case .message(let current) = self.item(itemID), current.status == .sending {
-                mutateMessage(itemID, kind: "send") { $0.status = .failed }
+        whenSettled { [self] in
+            if before != (transportGeneration, transcriptGeneration) {
+                syncDeferredContext()   // a "defer" directive waits for the next send, and this is it
             }
+            if let index = messagesBeingSent.firstIndex(of: message) { messagesBeingSent.remove(at: index) }
+            transmit(message, replyTo: repliesAllowed ? replyTo : nil, transcript: before.1)
+        }
+    }
+
+    /// Hands a message to the transport there is now. `transcript` is the generation it was added to: a
+    /// restore since then may have brought another message with its id.
+    private func transmit(_ message: ChatMessage, replyTo: String?, transcript: Int) {
+        let itemID = message.id
+        let text = message.text
+        if transport == nil, didConfigure {
+            // The chat is closed: nobody will send it, so let the user retry.
+            changeSending(itemID, to: .failed, transcript: transcript)
             return
         }
         let transport = self.transport
@@ -731,7 +774,7 @@ final class ChatStore: ObservableObject {
         // optimistic `itemID` as `localID` so the transport can address the in-flight message before it
         // has a server id (to fail it) and reconcile it (via `.messageIDConfirmed`) once it does. A v1 /
         // agent transport (messageIdentity false, replies false) still uses `.prompt`, byte-for-byte as before.
-        let sendsReply = repliesAllowed && capabilities.replies   // the transport may be another one by now
+        let sendsReply = replyTo != nil && capabilities.replies   // the transport may be another one by now
         let useMessageSend = capabilities.messageIdentity || sendsReply
         if useMessageSend {
             let ref = sendsReply ? replyTo : nil
@@ -744,6 +787,18 @@ final class ChatStore: ObservableObject {
             awaitingReply = true
             Task { await transport?.send(.prompt(text: text)) }
         }
+        if !capabilities.readReceipts {
+            // It was added for a transport that reports how far a message has come. This one, after a switch,
+            // does not, and "sending" would stay for good.
+            changeSending(itemID, to: nil, transcript: transcript)
+        }
+    }
+
+    /// Changes the status of a message that is `.sending` in this transcript.
+    private func changeSending(_ itemID: String, to status: MessageStatus?, transcript: Int) {
+        guard transcript == transcriptGeneration,
+              case .message(let current) = item(itemID), current.status == .sending else { return }
+        mutateMessage(itemID, kind: "send") { $0.status = status }
     }
 
     /// The lazy half of a deferred restore: when the displayed conversation has not reached
@@ -856,6 +911,7 @@ final class ChatStore: ObservableObject {
     /// the failed state. Both reuse the one `.resendMessage(itemID:)` command (no separate file case).
     func resendMessage(itemID: String) {
         guard transport != nil else { return }   // the chat is closed: nobody would send it
+        let transcript = transcriptGeneration
         switch item(itemID) {
         case .message(let message) where message.status == .failed:
             mutateMessage(itemID, kind: "resend") { $0.status = .sending }
@@ -867,12 +923,17 @@ final class ChatStore: ObservableObject {
         default:
             return
         }
-        guard let transport else {
-            // The host tore the store down from inside the entry. Nobody will send it, so let the user retry.
-            mutateMessage(itemID, kind: "resend") { $0.status = .failed }
-            return
+        whenSettled { [self] in
+            if let transport {
+                Task { await transport.send(.resendMessage(itemID: itemID)) }
+                return
+            }
+            // The host has closed the chat. Nobody will send it, so let the user retry.
+            changeSending(itemID, to: .failed, transcript: transcript)
+            if transcript == transcriptGeneration, case .file(let file) = item(itemID), file.transferStatus == .transferring {
+                mutateFile(itemID, fireEntry: false) { $0.transferStatus = .failed }   // as the host knows it
+            }
         }
-        Task { await transport.send(.resendMessage(itemID: itemID)) }
     }
 
     /// Cancels an in-flight file / voice transfer.
@@ -939,6 +1000,7 @@ final class ChatStore: ObservableObject {
     /// Finishes the transport (ending its event stream so the drain task completes)
     /// and tears down. Called from the view's `.onDisappear`; idempotent.
     func teardown() {
+        isTearingDown = true
         transportGeneration += 1
         eventTask?.cancel()
         eventTask = nil
@@ -952,6 +1014,7 @@ final class ChatStore: ObservableObject {
         searchCancellable = nil
         configCancellable?.cancel()
         configCancellable = nil
+        deferredConfigInjection = nil   // from inside a switch, which would open the chat again
         // The same close a re-configuration performs, for the same reason: the transport is being
         // stopped below, so nothing will ever end the turn it was in the middle of. The store is a
         // @StateObject and outlives the disappear, so what is dropped here is dropped from a
@@ -973,6 +1036,8 @@ final class ChatStore: ObservableObject {
         let transport = self.transport
         self.transport = nil
         Task { await transport?.stop() }
+        isTearingDown = false
+        sendWaiting()
     }
 
     // MARK: - Router (pre-filter): ChatEvent -> store mutation
