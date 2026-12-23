@@ -176,6 +176,17 @@ struct ChatHighlightedText: View {
 /// body pass; the same colors also let SwiftUI see an unchanged row as unchanged.
 @MainActor let chatFindStyle = RichTextHighlightStyle.default
 
+extension ChatFindState {
+    /// `ranges(for:field:)` as what `RichText.findHighlights` takes.
+    func highlights(for itemID: String, field: ChatSearchField = .body,
+                    style: RichTextHighlightStyle) -> RichTextHighlights? {
+        guard let found = ranges(for: itemID, field: field) else {
+            return nil
+        }
+        return RichTextHighlights(ranges: found.ranges, current: found.current, style: style)
+    }
+}
+
 /// The two frames the transcript needs to bring the current hit into view, as anchors: the row that
 /// holds it (published by the row) and the match inside it (RichText's own anchor, republished by that
 /// row under this key). Resolved in the transcript's overlay in the same layout pass, never stored.

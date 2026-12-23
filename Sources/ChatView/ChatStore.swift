@@ -16,8 +16,9 @@
 // `ChatCommand` to the transport.
 
 import Foundation
-import SwiftUI
+#if canImport(Combine)
 import Combine
+#endif
 import RichText
 
 /// The component's content channel. In an ActionUI host this is `states["content"]`, the same
@@ -31,10 +32,10 @@ import RichText
 public protocol ChatContentSource: AnyObject {
     /// Observes the session-content channel; the handler is called with the current value on
     /// subscription and on every subsequent change (matching @Published semantics). Cancel to stop.
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation
     /// Observes the operational-config channel - the host-injected config (protocol + transport) -
     /// with the same current-value-on-subscription-and-on-change semantics. Cancel to stop.
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation
     /// Observes the single-item append channel: one `ChatItem` JSON at a time, added to the END of
     /// the live transcript without replacing it.
     ///
@@ -49,7 +50,7 @@ public protocol ChatContentSource: AnyObject {
     /// item it just wrote to its own store would otherwise get it back and write it twice.
     ///
     /// Defaulted to a channel that never delivers, so existing hosts compile unchanged.
-    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> ChatObservation
 
     /// Observes the lead channel: items HELD until the user sends, then placed in front of that
     /// message. One `ChatItem` JSON per line, and the value is the whole waiting list - a host
@@ -78,7 +79,7 @@ public protocol ChatContentSource: AnyObject {
     /// owns it.
     ///
     /// Defaulted to a channel that never delivers, so existing hosts compile unchanged.
-    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> ChatObservation
 
     /// Observes the search channel: a query String for the transcript find. A non-empty value runs
     /// the search, highlights the hits and (when the configuration enables the find bar) presents
@@ -95,18 +96,18 @@ public protocol ChatContentSource: AnyObject {
     /// then the term again.
     ///
     /// Defaulted to a channel that never delivers, so existing hosts compile unchanged.
-    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> ChatObservation
 }
 
 public extension ChatContentSource {
-    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
-    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
-    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
 }
 
@@ -198,7 +199,7 @@ final class ChatStore: ObservableObject {
     private var isReconfiguring = false
     private var deferredConfigInjection: Any?
     private var resolvedTransportConfig: ChatTransportConfig?
-    private var configCancellable: AnyCancellable?
+    private var configCancellable: ChatObservation?
 
     // Coalescing: streaming deltas accumulate per item here and are flushed to the published
     // transcript at most ~20 Hz, so the Markdown re-parse runs on a fixed cadence instead of once
@@ -213,13 +214,13 @@ final class ChatStore: ObservableObject {
     // event sink's `.entry` event - the store never writes the content channel back.
     private weak var contentSource: (any ChatContentSource)?
     private var lastLoadedContent: ChatTranscript?
-    private var contentCancellable: AnyCancellable?
-    private var appendCancellable: AnyCancellable?
+    private var contentCancellable: ChatObservation?
+    private var appendCancellable: ChatObservation?
     // The ids appended through the append channel, so the subscription's immediate delivery of a
     // value already applied (a reappearance re-subscribes) does not double it.
     private var appendedItemIDs: Set<String> = []
-    private var leadCancellable: AnyCancellable?
-    private var searchCancellable: AnyCancellable?
+    private var leadCancellable: ChatObservation?
+    private var searchCancellable: ChatObservation?
     // What the lead channel is holding for the next message: the host's current list, minus
     // anything already promoted out of it. Mirrors the channel rather than accumulating from it,
     // so a re-delivery of an unchanged value (the bridge republishes every channel on any state
@@ -2315,15 +2316,6 @@ struct ChatFindState: Equatable {
             ranges.append(hits[index].range)
         }
         return ranges.isEmpty ? nil : (ranges, current)
-    }
-
-    /// The same, as what `RichText.findHighlights` takes.
-    func highlights(for itemID: String, field: ChatSearchField = .body,
-                    style: RichTextHighlightStyle) -> RichTextHighlights? {
-        guard let found = ranges(for: itemID, field: field) else {
-            return nil
-        }
-        return RichTextHighlights(ranges: found.ranges, current: found.current, style: style)
     }
 
     /// Replace the hits, keeping the reader on the hit they were on when it survived (the same item,
