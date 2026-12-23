@@ -12,9 +12,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,9 +64,12 @@ import com.abracode.chatview.ChatHostEventSink
 import com.abracode.chatview.ChatItem
 import com.abracode.chatview.ChatItemExcerpt
 import com.abracode.chatview.ChatLogger
+import com.abracode.chatview.ChatSearchHit
 import com.abracode.chatview.ChatStore
 import com.abracode.chatview.ChatTranscriptLayout
 import com.abracode.chatview.ConsoleChatLogger
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 // The reply-excerpt ellipsis (U+2026), kept as a code point so the source stays ASCII (matches ChatView.swift).
@@ -119,11 +125,10 @@ fun ChatView(
     // the content past the threshold - the common flick-to-read gesture would then never unpin.)
     var userScrollActive by remember { mutableStateOf(false) }
     var highlightedItemID by remember { mutableStateOf<String?>(null) }
-    // Find: the current hit's bounds (window coordinates, from the row's RichText), the list's own coordinates to
-    // convert them with, and the hit index the last in-row alignment served, so each hit is aligned at most once.
-    var findMatchBounds by remember { mutableStateOf<Pair<Int, Rect>?>(null) }   // (hit index, bounds)
+    // Find: where the current match lies in its row, and the coordinates of the list and of its rows by item id.
+    var findMatch by remember { mutableStateOf<FindMatch?>(null) }
     var listCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var findAlignedIndex by remember { mutableStateOf<Int?>(null) }
+    val rowCoordinates = remember { mutableMapOf<String, LayoutCoordinates>() }
     var awaitingLong by remember { mutableStateOf(false) }
     // Composer reply / edit state (view-local, dual alignment). Reply / edit put a banner above the composer; the row
     // context menu sets them, the composer's cancel / submit clear them. Mirrors ChatView.swift's replyTarget /
@@ -347,41 +352,32 @@ fun ChatView(
                     cancelTransfer = { id -> store.cancelFileTransfer(id) },
                     resend = { id -> store.resendMessage(id) },
                     onCurrentMatchBounds = { bounds ->
-                        // Stamped with the hit it belongs to, so the aligning effect never measures the previous
-                        // hit's frame against the new one (a row that lost the hit reports nothing).
-                        val index = store.find.currentIndex
-                        findMatchBounds = if (bounds != null && index != null) index to bounds else null
+                        // Reported once, in window coordinates, and maybe in the middle of a scroll. So it is kept
+                        // relative to the row, and with its hit, as the next hit may have been chosen by now.
+                        val hit = store.find.current
+                        val row = rowCoordinates[hit?.itemID]?.takeIf { it.isAttached }
+                        if (bounds != null && hit != null && row != null) {
+                            findMatch = FindMatch(hit, Rect(row.windowToLocal(bounds.topLeft), bounds.size))
+                        }
                     },
                 )
             }
 
-            // A new current hit: bring its row into view (which also materializes a lazy row far away). The in-row
-            // alignment below follows once the row's RichText has reported the match's bounds.
+            // A new current hit: bring its row into view, which also builds a row far away. Then, if the match is still
+            // out of view because the message is long, scroll on until it is a third of the way down.
             LaunchedEffect(store.find.current) {
                 val hit = store.find.current ?: return@LaunchedEffect
-                findAlignedIndex = null
-                findMatchBounds = null
                 scrollOffLatest {
                     val idx = lazyIndexOfItem(hit.itemID)
                     if (idx >= 0) listState.animateScrollToItem(idx)
                 }
-            }
-            // Once per hit: if the match inside the (already shown) row is still outside the viewport - a long
-            // message - scroll by the amount that puts it a third of the way down.
-            LaunchedEffect(findMatchBounds, store.find.currentIndex) {
-                val index = store.find.currentIndex ?: return@LaunchedEffect
-                if (findAlignedIndex == index) return@LaunchedEffect
-                val (boundsIndex, bounds) = findMatchBounds ?: return@LaunchedEffect
-                if (boundsIndex != index) return@LaunchedEffect
-                val list = listCoordinates ?: return@LaunchedEffect
-                if (!list.isAttached) return@LaunchedEffect
-                findAlignedIndex = index
-                val top = list.windowToLocal(bounds.topLeft).y
-                val height = list.size.height.toFloat()
-                if (top < 0f || top + bounds.height > height) {
-                    // Outside this effect: a later report of the row's bounds restarts the effect, and the scroll was
-                    // seen canceled a frame after it began.
-                    uiScope.launch { scrollOffLatest { listState.animateScrollBy(top - height / 3f) } }
+                val match = snapshotFlow { findMatch }.filterNotNull().first { it.hit == hit }
+                withFrameNanos { }   // the scroll above is placed
+                val list = listCoordinates?.takeIf { it.isAttached } ?: return@LaunchedEffect
+                val row = rowCoordinates[hit.itemID]?.takeIf { it.isAttached } ?: return@LaunchedEffect
+                val bounds = match.boundsInRow.translate(list.localPositionOf(row, Offset.Zero))
+                if (bounds.top < 0f || bounds.bottom > list.size.height) {
+                    scrollOffLatest { listState.animateScrollBy(bounds.top - list.size.height / 3f) }
                 }
             }
 
@@ -400,12 +396,16 @@ fun ChatView(
                     }
                     items(count = contexts.size, key = { contexts[it].id }) { index ->
                         val ctx = contexts[index]
-                        DualTranscriptRow(ctx, actions, highlighted = ctx.id == highlightedItemID, find = RowFind.of(store.find, ctx.id))
+                        PlacedRow(ctx.id, rowCoordinates) {
+                            DualTranscriptRow(ctx, actions, highlighted = ctx.id == highlightedItemID, find = RowFind.of(store.find, ctx.id))
+                        }
                     }
                 } else {
                     items(count = rowItems.size, key = { rowItems[it].id }) { index ->
                         val item = rowItems[index]
-                        SingleTranscriptRow(item, actions, find = RowFind.of(store.find, item.id))
+                        PlacedRow(item.id, rowCoordinates) {
+                            SingleTranscriptRow(item, actions, find = RowFind.of(store.find, item.id))
+                        }
                     }
                 }
                 if (typingVisible) {
@@ -494,6 +494,16 @@ fun ChatView(
           )
       }
     }
+}
+
+/** The bounds of a find hit, relative to its row, so they hold while the list scrolls. */
+private class FindMatch(val hit: ChatSearchHit, val boundsInRow: Rect)
+
+/** A row that keeps its coordinates in [coordinates] while it is in the list. */
+@Composable
+private fun PlacedRow(id: String, coordinates: MutableMap<String, LayoutCoordinates>, content: @Composable () -> Unit) {
+    DisposableEffect(id) { onDispose { coordinates.remove(id) } }
+    Box(Modifier.onPlaced { coordinates[id] = it }) { content() }
 }
 
 /** How many pixels of the content lie below the viewport; Int.MAX_VALUE when the last row is not laid out. */
