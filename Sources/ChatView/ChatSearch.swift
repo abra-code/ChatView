@@ -123,11 +123,10 @@ public enum ChatSearch {
         return hits
     }
 
-    /// The Markdown body as the message's text view renders it. The view draws with RichText's default
-    /// theme and engine, and the two engines render identical text (they differ only in table drawing),
-    /// so this is the string the view's highlight ranges refer to.
+    /// The Markdown body as the message's text view renders it, so this is the string the view's highlight
+    /// ranges refer to. The view draws with RichText's default theme and engine.
     static func renderedText(markdown: String) -> String {
-        RichTextAttributedString.make(RichTextDocument(markdown: markdown), theme: .default, engine: .textKit1).string
+        RichTextDocument(markdown: markdown).renderedText
     }
 
     /// The (field, displayed text) pairs `scope` covers for `item`, in display order. Empty text is

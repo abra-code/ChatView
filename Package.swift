@@ -26,8 +26,8 @@ let package = Package(
         .library(name: "ChatView", targets: ["ChatView"]),
     ],
     dependencies: [
-        // The Markdown parser and the search engine.
-        .package(url: "https://github.com/abra-code/RichText", from: "0.6.2"),
+        // The Markdown parser and the search engine. 0.6.3 adds RichTextDocument.renderedText.
+        .package(url: "https://github.com/abra-code/RichText", from: "0.6.3"),
     ],
     targets: [
         .target(
@@ -77,8 +77,8 @@ let package = Package(
         // RichText 0.2 adds the find engine, the draw-only highlights and the current-match anchor the
         // transcript find is built on; a host that stays below it has no ChatSearch and no find bar.
         // 0.2.4 adds remoteImages, which ChatConfiguration.remoteImages hands to every RichText it renders.
-        // 0.6.2 is the version ActionUI depends on, so a host of both resolves one RichText.
-        .package(url: "https://github.com/abra-code/RichText", from: "0.6.2"),          // renders message Markdown
+        // 0.6.3 adds RichTextDocument.renderedText, the text ChatSearch searches.
+        .package(url: "https://github.com/abra-code/RichText", from: "0.6.3"),          // renders message Markdown
         // DO NOT COMMIT: local path dependency so an unreleased RichText can be built
         // .package(path: "../RichText"),
         .package(url: "https://github.com/abra-code/DiffView", from: "0.1.0"),          // renders tool-card diffs
