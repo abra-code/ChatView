@@ -276,6 +276,11 @@ final class ChatStore: ObservableObject {
     // (a new transport is a new event stream, so a stale flag must not swallow a real end).
     private var supersededTurnPending = false
 
+    // Raised by attach and teardown. An event handler that calls the host before it is done compares
+    // it afterwards: when it changed, the host has replaced the transport, whose open turn is already
+    // closed, and the rest of the event has no session to act on.
+    private var transportGeneration = 0
+
     /// One (speaker, text) pair of the agent-visible conversation - the equality unit for
     /// "does the agent's context match the display".
     private struct WireEntry: Equatable {
@@ -567,6 +572,7 @@ final class ChatStore: ObservableObject {
     /// Installs a built transport and starts draining its event stream.
     private func attach(_ transport: any ChatTransport) {
         self.transport = transport
+        transportGeneration += 1
         connectionState = .connecting   // ignored unless the transport reports connection state; a rebuilt transport re-gates until it reconnects
         // A freshly attached transport fronts a NEW agent session, so its context is
         // known-empty until a prime reaches it (immediately below, or lazily at send time
@@ -892,6 +898,7 @@ final class ChatStore: ObservableObject {
     /// Finishes the transport (ending its event stream so the drain task completes)
     /// and tears down. Called from the view's `.onDisappear`; idempotent.
     func teardown() {
+        transportGeneration += 1
         eventTask?.cancel()
         eventTask = nil
         contentCancellable?.cancel()
@@ -932,6 +939,7 @@ final class ChatStore: ObservableObject {
 
     // Internal (not private) so tests can drive the reduction directly.
     func route(_ event: ChatEvent) {
+        let generation = transportGeneration
         switch event {
         case .sessionReady(let sessionID, let options):
             configOptions = options
@@ -956,6 +964,7 @@ final class ChatStore: ObservableObject {
 
         case .messageStart(let itemID, let role):
             finalizeOpenThoughts()
+            guard generation == transportGeneration else { return }
             items.append(.message(ChatMessage(id: itemID, role: role, text: "", isStreaming: true)))
             streamBuffers[itemID] = ""
             if role != .local {
@@ -992,6 +1001,7 @@ final class ChatStore: ObservableObject {
 
         case .toolCall(let call):
             finalizeOpenThoughts()
+            guard generation == transportGeneration else { return }
             if config.surfaces.toolCalls == .hidden {
                 return
             }
@@ -1034,6 +1044,7 @@ final class ChatStore: ObservableObject {
 
         case .permissionRequest(let request):
             finalizeOpenThoughts()
+            guard generation == transportGeneration else { return }
             pendingPermissions.append(request)
             isStreaming = true
             emit(.toolApprovalRequested)
@@ -1088,7 +1099,7 @@ final class ChatStore: ObservableObject {
             let existed = upsertImage(item)
             emit(.messageFinalized)
             fireEntry(type: "image", id: item.id, data: ChatItem.image(item), updated: existed)
-            maybeScheduleReadMark()
+            if generation == transportGeneration { maybeScheduleReadMark() }
 
         case .system(let text):
             localCounter += 1
@@ -1125,7 +1136,7 @@ final class ChatStore: ObservableObject {
             let existed = upsertMessage(message)
             emit(.messageFinalized)
             fireEntry(type: "message", id: message.id, data: ChatItem.message(message.finalized), updated: existed)
-            maybeScheduleReadMark()
+            if generation == transportGeneration { maybeScheduleReadMark() }
 
         case .messageIDConfirmed(let localID, let serverID):
             reconcileMessageID(localID: localID, serverID: serverID)
@@ -1159,12 +1170,12 @@ final class ChatStore: ObservableObject {
         case .memberEvent(let event):
             items.append(.memberEvent(event))
             fireEntry(type: "memberEvent", id: event.id, data: ChatItem.memberEvent(event))
-            maybeScheduleReadMark()
+            if generation == transportGeneration { maybeScheduleReadMark() }
 
         case .callEvent(let event):
             items.append(.callEvent(event))
             fireEntry(type: "callEvent", id: event.id, data: ChatItem.callEvent(event))
-            maybeScheduleReadMark()
+            if generation == transportGeneration { maybeScheduleReadMark() }
 
         case .fileAdded(let file):
             let existed = upsertFile(file)
@@ -1175,7 +1186,7 @@ final class ChatStore: ObservableObject {
             if !existed || terminal {
                 fireEntry(type: "file", id: file.id, data: ChatItem.file(file), updated: existed)
             }
-            maybeScheduleReadMark()
+            if generation == transportGeneration { maybeScheduleReadMark() }
 
         case .fileProgress(let itemID, let progress, let transferStatus):
             let terminal = transferStatus == .completed || transferStatus == .failed || transferStatus == .cancelled
@@ -1796,14 +1807,16 @@ final class ChatStore: ObservableObject {
     /// request the turn abandoned is moot, and the context bookkeeping runs once.
     private func finalizeMessage(_ itemID: String, stopReason: String?) {
         // Final flush is immediate (do not wait for the coalescing tick), then finalize.
+        let generation = transportGeneration
         finalizeOpenThoughts()
+        guard generation == transportGeneration else { return }   // the switch has closed this message too
         if let index = messageIndex(itemID) {
             closeStreamingItem(at: index, id: itemID)
         } else {
             streamBuffers[itemID] = nil
         }
         emit(.messageFinalized)
-        if let stopReason {
+        if let stopReason, generation == transportGeneration {
             isStreaming = false
             awaitingReply = false
             pendingPermissions.removeAll()
@@ -2025,12 +2038,20 @@ final class ChatStore: ObservableObject {
         guard let newRank = status.watermarkRank else {
             return   // a watermark to `failed` is not a ladder move
         }
-        for index in 0...targetIndex {
-            guard case .message(var message) = items[index], isSelfMessage(message) else {
-                continue
+        func isBelowWatermark(_ item: ChatItem) -> Bool {
+            // A nil rank is no status, or failed.
+            guard case .message(let message) = item, let currentRank = message.status?.watermarkRank else {
+                return false
             }
-            guard let currentRank = message.status?.watermarkRank, currentRank < newRank else {
-                continue   // no status, failed, or already at/above the watermark
+            return currentRank < newRank && isSelfMessage(message)
+        }
+        // By id, and found again each time: an entry reaches the host, which can replace the items.
+        let generation = transportGeneration
+        for id in items[...targetIndex].filter(isBelowWatermark).map(\.id) {
+            guard generation == transportGeneration else { return }
+            guard let index = items.firstIndex(where: { $0.id == id && isBelowWatermark($0) }),
+                  case .message(var message) = items[index] else {
+                continue
             }
             message.status = status
             items[index] = .message(message)

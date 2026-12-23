@@ -11,17 +11,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.util.UUID
+import kotlin.time.Duration
 
 /**
  * A turn that a new configuration or a teardown interrupts, and configurations the host injects while one is being
  * applied. The first part ports the same section of Tests/ChatViewTests/ChatConfigInjectionTests.swift; the rest
- * covers further orders of events, among them the ones only an inline (Main.immediate) dispatcher produces.
+ * covers further orders of events, among them the ones only an inline (Main.immediate) dispatcher produces, and event
+ * handlers whose own entry makes the host switch, restore or tear down.
  */
 class ChatInterruptedTurnTest {
 
     /** Its events are queued by the test. stop() leaves the channel open, so only the store can stop routing them. */
-    private class QueuedTransport(val model: String, queued: List<ChatEvent>) : ChatTransport {
+    private class QueuedTransport(
+        val model: String,
+        queued: List<ChatEvent>,
+        override val capabilities: ChatTransportCapabilities,
+    ) : ChatTransport {
         private val channel = Channel<ChatEvent>(Channel.UNLIMITED).also { c -> queued.forEach { c.trySend(it) } }
         override val events: ReceiveChannel<ChatEvent> = channel
         val primed = mutableListOf<List<ChatMessage>>()
@@ -38,6 +45,21 @@ class ChatInterruptedTurnTest {
         }
     }
 
+    /** Remembers what was scheduled and never runs it. */
+    private class RecordingScheduler : ChatScheduler {
+        val keys = mutableListOf<String>()
+        override val now: Instant = Instant.EPOCH
+
+        override fun schedule(key: String, after: Duration, body: () -> Unit) {
+            keys.add(key)
+        }
+
+        override fun cancel(key: String) {}
+    }
+
+    private var capabilities = ChatTransportCapabilities()
+    private val scheduler = RecordingScheduler()
+    private var finalizedCount = 0
     private val protocolName = "interrupted-turn-" + UUID.randomUUID()
     private val built = mutableListOf<QueuedTransport>()
     private val queuedByModel = mutableMapOf<String, List<ChatEvent>>()
@@ -52,7 +74,7 @@ class ChatInterruptedTurnTest {
     private fun startedStore(scope: CoroutineScope = inertScope()): ChatStore {
         ChatTransportRegistry.shared.register(protocolName) { config, _ ->
             val model = (config.settings["model"] as? JsonPrimitive)?.content ?: throw IllegalStateException("no model")
-            QueuedTransport(model, queuedByModel[model].orEmpty()).also { built.add(it) }
+            QueuedTransport(model, queuedByModel[model].orEmpty(), capabilities).also { built.add(it) }
         }
         val configuration = ChatConfiguration.fromJson(buildJsonObject {}, noopLogger())
         configuration.emitsEntryEvents = true
@@ -61,12 +83,13 @@ class ChatInterruptedTurnTest {
             logger = noopLogger(),
             contentSource = source,
             hostEvents = { event ->
+                if (event is ChatHostEvent.MessageFinalized) finalizedCount += 1
                 if (event is ChatHostEvent.Entry) {
                     entries.add(event.json)
                     onEntry?.invoke(event.json)
                 }
             },
-            scheduler = ManualChatScheduler(),
+            scheduler = scheduler,
             scope = scope,
         )
         this.store = store
@@ -248,7 +271,7 @@ class ChatInterruptedTurnTest {
         assertEquals(listOf("A", "B", "D", "E"), models())
     }
 
-    @Test
+    @Test(timeout = 10_000)
     fun aHostThatNeverSettlesIsCutOff() {
         val store = startedStore()
         store.startAnswer("a1", "partial")
@@ -331,6 +354,145 @@ class ChatInterruptedTurnTest {
         store.route(ChatEvent.MessageStart("a1", ChatRole.AGENT))
 
         assertEquals(listOf("a1"), store.items.map { it.id })
+    }
+
+    // --- A host that acts from inside an entry which an event handler fires before it is done. ---
+
+    @Test
+    fun aSwitchFromTheThoughtThatAMessageEndClosesEndsTheTurnOnce() {
+        val store = startedStore()
+        store.startAnswer("a1", "answer")
+        store.route(ChatEvent.ThoughtDelta("t1", "hm"))
+        onNextEntry { source.config = config("B") }
+
+        store.route(ChatEvent.MessageEnd("a1", "cancelled"))
+
+        assertEquals(listOf("A", "B"), models())
+        assertEquals(listOf("thought", "message"), entryTypes())
+        assertEquals(1, finalizedCount)
+        // The old turn was canceled, which says nothing about the new session: it was primed with this transcript.
+        assertEquals(ChatContextState.SYNCED, store.contextState)
+    }
+
+    @Test
+    fun aSwitchFromTheMessageThatEndsItsTurnLeavesTheNewSessionAlone() {
+        val store = startedStore()
+        store.startAnswer("a1", "answer")
+        onNextEntry { source.config = config("B") }
+
+        store.route(ChatEvent.MessageEnd("a1", "cancelled"))
+
+        assertEquals(listOf("message"), entryTypes())
+        assertEquals(1, finalizedCount)
+        assertEquals(ChatContextState.SYNCED, store.contextState)
+    }
+
+    /** The events that close an open thought before they add something of their own. */
+    private val eventsThatCloseAThought = listOf(
+        ChatEvent.MessageStart("a2", ChatRole.AGENT),
+        ChatEvent.ToolCall(toolCall(ToolCallModel.Status.IN_PROGRESS)),
+        ChatEvent.PermissionRequestEvent(PermissionRequest(id = "p1", toolCallID = null, title = "Allow?", options = emptyList())),
+    )
+
+    @Test
+    fun aSwitchFromTheThoughtThatAnEventClosesDropsTheEvent() {
+        val store = startedStore()
+        eventsThatCloseAThought.forEachIndexed { round, event ->
+            store.route(ChatEvent.ThoughtDelta("t$round", "hm"))
+            onNextEntry { source.config = config("B$round") }
+
+            store.route(event)
+
+            assertEquals("$event", List(round + 1) { "t$it" }, store.items.map { it.id })
+            assertTrue("$event", store.pendingPermissions.isEmpty())
+            assertFalse("$event", store.isStreaming)
+        }
+    }
+
+    @Test
+    fun aTeardownFromTheThoughtThatAnEventClosesDropsTheEvent() {
+        val store = startedStore()
+        eventsThatCloseAThought.forEachIndexed { round, event ->
+            store.route(ChatEvent.ThoughtDelta("t$round", "hm"))
+            onNextEntry { store.teardown() }
+
+            store.route(event)
+
+            assertEquals("$event", List(round + 1) { "t$it" }, store.items.map { it.id })
+            assertTrue("$event", store.pendingPermissions.isEmpty())
+            assertFalse("$event", store.isStreaming)
+            store.start()
+        }
+    }
+
+    @Test
+    fun aSwitchFromAReceivedItemSchedulesNoReadMarkOnTheNewTransport() {
+        capabilities = allCaps()
+        val store = startedStore()
+        val received = listOf(
+            ChatEvent.MessageReceived(ChatMessage(id = "m1", role = ChatRole.REMOTE, text = "hi")),
+            ChatEvent.ImageAdded(ChatImageItem(id = "i1", role = ChatRole.REMOTE, image = ChatImage(url = "https://example.com/a.png"))),
+            ChatEvent.FileAdded(ChatFile(id = "f1", role = ChatRole.REMOTE, name = "a.pdf")),
+            ChatEvent.MemberEventReceived(MemberEvent(id = "e1", kind = MemberEvent.Kind.JOINED)),
+            ChatEvent.CallEventReceived(CallEvent(id = "c1", kind = CallEvent.Kind.COMPLETED)),
+        )
+        received.forEachIndexed { round, event ->
+            onNextEntry { source.config = config("B$round") }
+            store.route(event)
+            assertEquals("$event", emptyList<String>(), scheduler.keys)
+        }
+        store.route(ChatEvent.MessageReceived(ChatMessage(id = "m2", role = ChatRole.REMOTE, text = "hi")))
+        assertEquals("without a switch a received message schedules one", 1, scheduler.keys.size)
+    }
+
+    private fun ownMessage(id: String, status: MessageStatus) =
+        ChatItem.Message(ChatMessage(id = id, role = ChatRole.LOCAL, text = id, status = status))
+
+    private fun ChatStore.statuses() = items.map { (it as ChatItem.Message).message.status }
+
+    private fun ChatStore.sendThree() = listOf("o1", "o2", "o3").forEach {
+        route(ChatEvent.MessageReceived(ownMessage(it, MessageStatus.SENT).message))
+    }
+
+    @Test
+    fun aSwitchDuringAStatusWatermarkStopsIt() {
+        val store = startedStore()
+        store.sendThree()
+        onNextEntry { source.config = config("B") }
+
+        store.route(ChatEvent.MessageStatusWatermark(MessageStatus.READ, "o3"))
+
+        assertEquals(listOf(MessageStatus.READ, MessageStatus.SENT, MessageStatus.SENT), store.statuses())
+    }
+
+    @Test
+    fun aRestoreDuringAStatusWatermarkAppliesItToTheSameMessagesOnly() {
+        val store = startedStore()
+        store.sendThree()
+        // Shorter than before, and with another message where o2 was.
+        onNextEntry {
+            source.content = ChatTranscript(items = listOf(ownMessage("o3", MessageStatus.SENT), ownMessage("o9", MessageStatus.SENT)))
+        }
+
+        store.route(ChatEvent.MessageStatusWatermark(MessageStatus.READ, "o3"))
+
+        assertEquals(listOf(MessageStatus.READ, MessageStatus.SENT), store.statuses())
+    }
+
+    @Test
+    fun aRestoreFromTheThoughtThatAMessageStartClosesKeepsTheEvent() {
+        // Not a switch: the transport is the same one, and it still ends the message it has started.
+        val store = startedStore()
+        store.route(ChatEvent.ThoughtDelta("t1", "hm"))
+        onNextEntry { source.content = ChatTranscript(items = listOf(message("r1", "restored"))) }
+
+        store.route(ChatEvent.MessageStart("a2", ChatRole.AGENT))
+        store.route(ChatEvent.MessageDelta("a2", "late"))
+        store.route(ChatEvent.MessageEnd("a2", "cancelled"))
+
+        assertEquals(listOf(message("r1", "restored"), message("a2", "late")), store.items)
+        assertFalse(store.isStreaming)
+        assertEquals("the end of a superseded turn does not count", ChatContextState.SYNCED, store.contextState)
     }
 
     // --- Events of an abandoned transport. Dispatchers.Unconfined runs the drain inline, as Main.immediate does. ---

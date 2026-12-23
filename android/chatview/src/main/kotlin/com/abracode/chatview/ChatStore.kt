@@ -168,6 +168,11 @@ internal class ChatStore(
     // messageEnd once so it does not re-run the turn-end bookkeeping. Reset on attach (a new event stream).
     private var supersededTurnPending = false
 
+    // Raised by attach and teardown. An event handler that calls the host before it is done compares it afterwards:
+    // when it changed, the host has replaced the transport, whose open turn is already closed, and the rest of the
+    // event has no session to act on.
+    private var transportGeneration = 0
+
     /** One (speaker, text) pair of the agent-visible conversation - the equality unit for context matching. */
     private data class WireEntry(val local: Boolean, val text: String)
 
@@ -363,6 +368,7 @@ internal class ChatStore(
     /** Installs a built transport and starts draining its event stream. */
     private fun attach(transport: ChatTransport) {
         this.transport = transport
+        transportGeneration += 1
         connectionState = ChatConnectionState.CONNECTING   // ignored unless the transport reports it; re-gates a rebuild
         // A freshly attached transport fronts a NEW agent session (context known-empty until a prime reaches it), and
         // is a new event stream (a stale supersession flag must not swallow a real turn end).
@@ -645,6 +651,7 @@ internal class ChatStore(
 
     /** Finishes the transport and tears down. Called from the view's onDisappear; idempotent. */
     fun teardown() {
+        transportGeneration += 1
         eventJob?.cancel()
         eventJob = null
         contentCancellable?.cancel()
@@ -800,6 +807,7 @@ internal class ChatStore(
     }
 
     private fun routeEvent(event: ChatEvent) {
+        val generation = transportGeneration
         when (event) {
             is ChatEvent.SessionReady -> {
                 configOptions = event.configOptions
@@ -815,6 +823,7 @@ internal class ChatStore(
 
             is ChatEvent.MessageStart -> {
                 finalizeOpenThoughts()
+                if (generation != transportGeneration) return
                 _items.add(ChatItem.Message(ChatMessage(id = event.itemID, role = event.role, text = "", isStreaming = true)))
                 streamBuffers[event.itemID] = ""
                 if (event.role != ChatRole.LOCAL) {
@@ -855,6 +864,7 @@ internal class ChatStore(
 
             is ChatEvent.ToolCall -> {
                 finalizeOpenThoughts()
+                if (generation != transportGeneration) return
                 if (config.surfaces.toolCalls == ChatConfiguration.SurfaceMode.HIDDEN) {
                     return
                 }
@@ -887,6 +897,7 @@ internal class ChatStore(
 
             is ChatEvent.PermissionRequestEvent -> {
                 finalizeOpenThoughts()
+                if (generation != transportGeneration) return
                 _pendingPermissions.add(event.request)
                 isStreaming = true
                 emit(ChatHostEvent.ToolApprovalRequested)
@@ -951,7 +962,7 @@ internal class ChatStore(
                 val existed = upsertImage(event.item)
                 emit(ChatHostEvent.MessageFinalized)
                 fireEntry("image", event.item.id, updated = existed) { itemElement(ChatItem.Image(event.item)) }
-                maybeScheduleReadMark()
+                if (generation == transportGeneration) maybeScheduleReadMark()
             }
 
             is ChatEvent.System -> {
@@ -976,7 +987,7 @@ internal class ChatStore(
                 val existed = upsertMessage(event.message)
                 emit(ChatHostEvent.MessageFinalized)
                 fireEntry("message", event.message.id, updated = existed) { itemElement(ChatItem.Message(event.message.finalized())) }
-                maybeScheduleReadMark()
+                if (generation == transportGeneration) maybeScheduleReadMark()
             }
 
             is ChatEvent.MessageIDConfirmed -> {
@@ -1014,13 +1025,13 @@ internal class ChatStore(
             is ChatEvent.MemberEventReceived -> {
                 _items.add(ChatItem.MemberEventItem(event.event))
                 fireEntry("memberEvent", event.event.id) { itemElement(ChatItem.MemberEventItem(event.event)) }
-                maybeScheduleReadMark()
+                if (generation == transportGeneration) maybeScheduleReadMark()
             }
 
             is ChatEvent.CallEventReceived -> {
                 _items.add(ChatItem.CallEventItem(event.event))
                 fireEntry("callEvent", event.event.id) { itemElement(ChatItem.CallEventItem(event.event)) }
-                maybeScheduleReadMark()
+                if (generation == transportGeneration) maybeScheduleReadMark()
             }
 
             is ChatEvent.FileAdded -> {
@@ -1033,7 +1044,7 @@ internal class ChatStore(
                 if (!existed || terminal) {
                     fireEntry("file", event.file.id, updated = existed) { itemElement(ChatItem.File(event.file)) }
                 }
-                maybeScheduleReadMark()
+                if (generation == transportGeneration) maybeScheduleReadMark()
             }
 
             is ChatEvent.FileProgress -> {
@@ -1323,7 +1334,9 @@ internal class ChatStore(
      */
     private fun finalizeMessage(itemID: String, stopReason: String?) {
         // Final flush is immediate (do not wait for the coalescing tick), then finalize.
+        val generation = transportGeneration
         finalizeOpenThoughts()
+        if (generation != transportGeneration) return   // the switch has closed this message too
         val index = messageIndex(itemID)
         if (index != null) {
             closeStreamingMessage(index)
@@ -1331,7 +1344,7 @@ internal class ChatStore(
             streamBuffers.remove(itemID)
         }
         emit(ChatHostEvent.MessageFinalized)
-        if (stopReason != null) {
+        if (stopReason != null && generation == transportGeneration) {
             isStreaming = false
             awaitingReply = false
             _pendingPermissions.clear()
@@ -1533,15 +1546,18 @@ internal class ChatStore(
             return
         }
         val newRank = status.watermarkRank ?: return   // a watermark to failed is not a ladder move
-        for (index in 0..targetIndex) {
-            val message = (items[index] as? ChatItem.Message)?.message ?: continue
-            if (!isSelfMessage(message)) {
-                continue
-            }
-            val currentRank = message.status?.watermarkRank
-            if (currentRank == null || currentRank >= newRank) {
-                continue   // no status, failed, or already at/above the watermark
-            }
+        fun isBelowWatermark(item: ChatItem): Boolean {
+            val message = (item as? ChatItem.Message)?.message ?: return false
+            // A null rank is no status, or failed.
+            val currentRank = message.status?.watermarkRank ?: return false
+            return isSelfMessage(message) && currentRank < newRank
+        }
+        // By id, and found again each time: an entry reaches the host, which can replace the items.
+        val generation = transportGeneration
+        for (id in items.take(targetIndex + 1).filter(::isBelowWatermark).map { it.id }) {
+            if (generation != transportGeneration) return
+            val index = items.indexOfFirst { it.id == id && isBelowWatermark(it) }
+            val message = (items.getOrNull(index) as? ChatItem.Message)?.message ?: continue
             val advanced = message.copy(status = status)
             _items[index] = ChatItem.Message(advanced)
             fireEntry("message", message.id, updated = true) { itemElement(ChatItem.Message(advanced.finalized())) }

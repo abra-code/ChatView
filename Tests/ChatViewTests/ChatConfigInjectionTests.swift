@@ -74,7 +74,9 @@ private final class FakeInjectTransport: ChatTransport, @unchecked Sendable {
     var primedHistories: [[ChatMessage]] { lock.withLock { _primed } }
     /// Every reserveIDs call's id list, in order (the store reserves alongside each prime).
     var reservedIDs: [[String]] { lock.withLock { _reserved } }
-    init() {
+    let capabilities: ChatTransportCapabilities
+    init(capabilities: ChatTransportCapabilities = ChatTransportCapabilities()) {
+        self.capabilities = capabilities
         var captured: AsyncStream<ChatEvent>.Continuation!
         self.events = AsyncStream { captured = $0 }
         self.continuation = captured
@@ -100,6 +102,8 @@ private final class InjectionEntrySink: @unchecked Sendable {
     /// channel is synchronous, so whatever this does happens in the middle of the branch that
     /// fired it.
     var onEntry: ((String) -> Void)?
+    /// How many `.messageFinalized` events came with the entries.
+    var finalizedCount = 0
     func add(_ json: String) {
         lock.withLock { jsons.append(json) }
         onEntry?(json)
@@ -117,11 +121,23 @@ private final class InjectionEntrySink: @unchecked Sendable {
     }
 }
 
+/// Remembers what was scheduled and never runs it.
+@MainActor
+private final class RecordingScheduler: ChatScheduler {
+    private(set) var keys: [String] = []
+    let now = Date(timeIntervalSince1970: 0)
+    func schedule(_ key: String, after delay: TimeInterval, _ body: @escaping @MainActor () -> Void) {
+        keys.append(key)
+    }
+    func cancel(_ key: String) {}
+}
+
 @MainActor
 final class ChatConfigInjectionTests: XCTestCase {
 
     private func makeStore(properties: [String: Any] = [:], source: FakeConfigSource,
-                          entrySink: InjectionEntrySink? = nil) -> ChatStore {
+                          entrySink: InjectionEntrySink? = nil,
+                          scheduler: RecordingScheduler? = nil) -> ChatStore {
         let logger = InjectionTestLogger()
         var configuration = ChatConfiguration(dictionary: properties, logger: logger)
         configuration.emitsEntryEvents = entrySink != nil
@@ -130,11 +146,13 @@ final class ChatConfigInjectionTests: XCTestCase {
             hostEvents = { event in
                 if case .entry(let json) = event {
                     entrySink.add(json)
+                } else if case .messageFinalized = event {
+                    entrySink.finalizedCount += 1
                 }
             }
         }
         return ChatStore(config: configuration, logger: logger, contentSource: source,
-                         hostEvents: hostEvents)
+                         scheduler: scheduler, hostEvents: hostEvents)
     }
 
     // NOTE: ChatStore holds `contentSource` WEAKLY (the engine's ViewModel owns the store's lifetime,
@@ -767,6 +785,165 @@ final class ChatConfigInjectionTests: XCTestCase {
         XCTAssertLessThanOrEqual(counter.count, 10,
                                  "the chase is capped: \(counter.count) transports built for \(counter.models)")
         XCTAssertGreaterThan(counter.count, 2, "and it does chase - the held injections are applied, not dropped")
+        store.teardown()
+    }
+    // MARK: - A host that acts from inside an entry which an event handler fires before it is done
+
+    /// Returns a started store on model "A" and the closure that switches it to another model.
+    private func makeSwitchableStore(sink: InjectionEntrySink, scheduler: RecordingScheduler? = nil,
+                                     capabilities: ChatTransportCapabilities = ChatTransportCapabilities())
+        -> (store: ChatStore, source: FakeConfigSource, switchTo: (String) -> Void) {
+        let name = "inject-test-handler-\(UUID().uuidString)"
+        ChatTransportRegistry.shared.register(name) { _, _ in FakeInjectTransport(capabilities: capabilities) }
+        let source = FakeConfigSource(config: ["protocol": name, "transport": ["model": "A"]])
+        let store = makeStore(source: source, entrySink: sink, scheduler: scheduler)
+        store.start()
+        return (store, source, { source.config = ["protocol": name, "transport": ["model": $0]] })
+    }
+
+    /// Runs `answer` inside the next entry only.
+    private func onNextEntry(of sink: InjectionEntrySink, _ answer: @escaping @MainActor () -> Void) {
+        sink.onEntry = { _ in
+            MainActor.assumeIsolated {
+                sink.onEntry = nil
+                answer()
+            }
+        }
+    }
+
+    /// The events that close an open thought before they add something of their own.
+    private let eventsThatCloseAThought: [ChatEvent] = [
+        .messageStart(itemID: "a2", role: .agent),
+        .toolCall(ToolCallModel(id: "tool1", title: "Read", kind: .read, status: .inProgress, contentText: "")),
+        .permissionRequest(PermissionRequest(id: "p1", toolCallID: nil, title: "Allow?", options: [])),
+    ]
+
+    func testASwitchFromTheThoughtThatAMessageEndClosesEndsTheTurnOnce() {
+        let sink = InjectionEntrySink()
+        let (store, source, switchTo) = makeSwitchableStore(sink: sink)
+        store.route(.messageStart(itemID: "a1", role: .agent))
+        store.route(.messageDelta(itemID: "a1", text: "answer"))
+        store.route(.thoughtDelta(itemID: "t1", text: "hm"))
+        onNextEntry(of: sink) { switchTo("B") }
+
+        store.route(.messageEnd(itemID: "a1", stopReason: "cancelled"))
+
+        XCTAssertEqual(sink.types(), ["thought", "message"])
+        XCTAssertEqual(sink.finalizedCount, 1)
+        // The old turn was canceled, which says nothing about the new session: it was primed with
+        // this transcript.
+        XCTAssertEqual(store.contextState, .synced)
+        withExtendedLifetime(source) { store.teardown() }
+    }
+
+    func testASwitchFromTheMessageThatEndsItsTurnLeavesTheNewSessionAlone() {
+        let sink = InjectionEntrySink()
+        let (store, source, switchTo) = makeSwitchableStore(sink: sink)
+        store.route(.messageStart(itemID: "a1", role: .agent))
+        store.route(.messageDelta(itemID: "a1", text: "answer"))
+        onNextEntry(of: sink) { switchTo("B") }
+
+        store.route(.messageEnd(itemID: "a1", stopReason: "cancelled"))
+
+        XCTAssertEqual(sink.types(), ["message"])
+        XCTAssertEqual(sink.finalizedCount, 1)
+        XCTAssertEqual(store.contextState, .synced)
+        withExtendedLifetime(source) { store.teardown() }
+    }
+
+    func testASwitchOrTeardownFromTheThoughtThatAnEventClosesDropsTheEvent() {
+        for tearsDown in [false, true] {
+            let sink = InjectionEntrySink()
+            let (store, source, switchTo) = makeSwitchableStore(sink: sink)
+            for (round, event) in eventsThatCloseAThought.enumerated() {
+                store.route(.thoughtDelta(itemID: "t\(round)", text: "hm"))
+                onNextEntry(of: sink) { tearsDown ? store.teardown() : switchTo("B\(round)") }
+
+                store.route(event)
+
+                XCTAssertEqual(store.items.map(\.id), (0...round).map { "t\($0)" }, "\(event)")
+                XCTAssertTrue(store.pendingPermissions.isEmpty, "\(event)")
+                XCTAssertFalse(store.isStreaming, "\(event)")
+                store.start()
+            }
+            withExtendedLifetime(source) { store.teardown() }
+        }
+    }
+
+    func testASwitchFromAReceivedItemSchedulesNoReadMarkOnTheNewTransport() {
+        let sink = InjectionEntrySink()
+        let scheduler = RecordingScheduler()
+        let (store, source, switchTo) = makeSwitchableStore(
+            sink: sink, scheduler: scheduler, capabilities: ChatTransportCapabilities(readReceipts: true))
+        let received: [ChatEvent] = [
+            .messageReceived(ChatMessage(id: "m1", role: .remote, text: "hi", isStreaming: false)),
+            .imageAdded(ChatImageItem(id: "i1", role: .remote, image: ChatImage(url: URL(string: "https://example.com/a.png")!))),
+            .fileAdded(ChatFile(id: "f1", role: .remote, name: "a.pdf")),
+            .memberEvent(MemberEvent(id: "e1", kind: .joined)),
+            .callEvent(CallEvent(id: "c1", kind: .completed)),
+        ]
+        for (round, event) in received.enumerated() {
+            onNextEntry(of: sink) { switchTo("B\(round)") }
+            store.route(event)
+            XCTAssertEqual(scheduler.keys, [], "\(event)")
+        }
+        store.route(.messageReceived(ChatMessage(id: "m2", role: .remote, text: "hi", isStreaming: false)))
+        XCTAssertEqual(scheduler.keys.count, 1, "without a switch a received message schedules one")
+        withExtendedLifetime(source) { store.teardown() }
+    }
+
+    private func ownMessage(_ id: String) -> ChatMessage {
+        ChatMessage(id: id, role: .local, text: id, isStreaming: false, status: .sent)
+    }
+
+    private func statuses(_ store: ChatStore) -> [MessageStatus?] {
+        store.items.map { item in
+            guard case .message(let message) = item else { return nil }
+            return message.status
+        }
+    }
+
+    func testASwitchDuringAStatusWatermarkStopsIt() {
+        let sink = InjectionEntrySink()
+        let (store, source, switchTo) = makeSwitchableStore(sink: sink)
+        ["o1", "o2", "o3"].forEach { store.route(.messageReceived(ownMessage($0))) }
+        onNextEntry(of: sink) { switchTo("B") }
+
+        store.route(.messageStatusWatermark(status: .read, upToItemID: "o3"))
+
+        XCTAssertEqual(statuses(store), [.read, .sent, .sent])
+        withExtendedLifetime(source) { store.teardown() }
+    }
+
+    func testARestoreDuringAStatusWatermarkAppliesItToTheSameMessagesOnly() {
+        let sink = InjectionEntrySink()
+        let (store, source, _) = makeSwitchableStore(sink: sink)
+        ["o1", "o2", "o3"].forEach { store.route(.messageReceived(ownMessage($0))) }
+        // Shorter than before, and with another message where o2 was.
+        let restored = [ownMessage("o3"), ownMessage("o9")].map(ChatItem.message)
+        onNextEntry(of: sink) { source.content = ChatTranscript(items: restored) }
+
+        store.route(.messageStatusWatermark(status: .read, upToItemID: "o3"))
+
+        XCTAssertEqual(statuses(store), [.read, .sent])
+        store.teardown()
+    }
+
+    func testARestoreFromTheThoughtThatAMessageStartClosesKeepsTheEvent() {
+        // Not a switch: the transport is the same one, and it still ends the message it has started.
+        let sink = InjectionEntrySink()
+        let (store, source, _) = makeSwitchableStore(sink: sink)
+        store.route(.thoughtDelta(itemID: "t1", text: "hm"))
+        let restored = ChatItem.message(ChatMessage(id: "r1", role: .agent, text: "restored", isStreaming: false))
+        onNextEntry(of: sink) { source.content = ChatTranscript(items: [restored]) }
+
+        store.route(.messageStart(itemID: "a2", role: .agent))
+        store.route(.messageDelta(itemID: "a2", text: "late"))
+        store.route(.messageEnd(itemID: "a2", stopReason: "cancelled"))
+
+        XCTAssertEqual(store.items, [restored, .message(ChatMessage(id: "a2", role: .agent, text: "late", isStreaming: false))])
+        XCTAssertFalse(store.isStreaming)
+        XCTAssertEqual(store.contextState, .synced, "the end of a superseded turn does not count")
         store.teardown()
     }
 }
