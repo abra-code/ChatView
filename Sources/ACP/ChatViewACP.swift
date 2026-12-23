@@ -2,7 +2,6 @@
 //
 // Registration entry point for the ACP transport module.
 
-import Foundation
 import ChatView
 
 public enum ChatViewACP {

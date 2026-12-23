@@ -12,7 +12,11 @@
 // Moved here verbatim from ACPChatTransport in one behavior-preserving step; the existing
 // ACPParsingTests pin them and were retargeted from `ACPChatTransport.` to `ACPWire.`.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import ChatView
 
 /// Namespace for the stateless ACP payload parsing. Static, pure, unit-tested directly.

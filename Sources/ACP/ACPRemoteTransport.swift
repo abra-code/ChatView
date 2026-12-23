@@ -19,7 +19,11 @@
 // The reconnect loop lives here rather than in ACPRemoteConnection: a connection object is
 // single-use, and this owns the policy for making new ones.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import ChatView
 
 final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
@@ -103,9 +107,9 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
 
     init(config: ChatTransportConfig,
          logger: any ChatLogger,
-         socketFactory: (any ACPRemoteSocketFactory)? = nil) throws {
+         socketFactory: any ACPRemoteSocketFactory) throws {
         self.logger = logger
-        self.socketFactory = socketFactory ?? URLSessionSocketFactory()
+        self.socketFactory = socketFactory
 
         let settings = config.settings
         guard let rawURL = settings["url"] as? String, !rawURL.isEmpty else {
@@ -434,7 +438,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         let options = (result["configOptions"] as? [[String: Any]]).map { raw in
             ACPWire.parseConfigOptions(["configOptions": raw])
         } ?? []
-        let turn = result["activeTurn"] as? Int
+        let turn = ChatHostValue.wholeNumber(result["activeTurn"])
         lock.withLock {
             sessionID = target
             if !options.isEmpty {
@@ -469,7 +473,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // hand the host a cursor describing the state before the catch-up it is about to
         // render. Arm a target instead, and fire when lastSeq reaches the tail the bridge just
         // told us about.
-        let latest = (result["latestSeq"] as? Int) ?? 0
+        let latest = ChatHostValue.wholeNumber(result["latestSeq"]) ?? 0
         if turn == nil {
             let reached: Bool = lock.withLock {
                 if lastSeq >= latest {
@@ -515,7 +519,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         let task = Task { [weak self] in
             var attempt = 0
             while let self, !self.lock.withLock({ self.stopped }) {
-                let base = min(pow(2.0, Double(attempt)) * 0.5, 30.0)
+                let base = min(Double(1 << min(attempt, 6)) * 0.5, 30.0)
                 let jitter = Double.random(in: 0.8...1.2)
                 try? await Task.sleep(nanoseconds: UInt64(base * jitter * 1_000_000_000))
                 if Task.isCancelled || self.lock.withLock({ self.stopped }) {
@@ -582,7 +586,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 "echoKey": echoKey,
             ])
             lock.withLock {
-                guard let turn = result["turn"] as? Int, turn > lastEndedTurn else {
+                guard let turn = ChatHostValue.wholeNumber(result["turn"]), turn > lastEndedTurn else {
                     return
                 }
                 activeTurn = turn
@@ -719,10 +723,10 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         return AgentSessionInfo(sessionId: sessionID,
                                 agentName: info?["name"] as? String,
                                 agentVersion: info?["version"] as? String,
-                                protocolVersion: identity["protocolVersion"] as? Int,
+                                protocolVersion: ChatHostValue.wholeNumber(identity["protocolVersion"]),
                                 agentPid: nil,
-                                canLoadSession: (capabilities?["loadSession"] as? Bool) ?? false,
-                                canPrime: (capabilities?["sessionPrime"] as? Bool) ?? false,
+                                canLoadSession: ChatHostValue.flag(capabilities?["loadSession"]) ?? false,
+                                canPrime: ChatHostValue.flag(capabilities?["sessionPrime"]) ?? false,
                                 resumed: resumed)
     }
 
@@ -753,7 +757,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     }
 
     private func handleNotification(method: String, params: [String: Any]) {
-        guard let seq = params["seq"] as? Int else {
+        guard let seq = ChatHostValue.wholeNumber(params["seq"]) else {
             logger.log("acp-remote: dropping '\(method)' with no seq", .warning)
             return
         }
@@ -856,7 +860,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private func routeTurnEnded(_ params: [String: Any], seq: Int) {
         let stopReason = (params["stopReason"] as? String) ?? "end_turn"
         lock.withLock {
-            if let turn = params["turn"] as? Int {
+            if let turn = ChatHostValue.wholeNumber(params["turn"]) {
                 lastEndedTurn = max(lastEndedTurn, turn)
             }
             activeTurn = nil

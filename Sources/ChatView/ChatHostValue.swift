@@ -90,6 +90,11 @@ package enum ChatHostValue {
         (value as? NSNumber)?.intValue
     }
 
+    /// A whole number of a parsed JSON message, 1.0 included, or a Bool as 0 or 1; nil for a fraction.
+    package static func wholeNumber(_ value: Any?) -> Int? {
+        value as? Int
+    }
+
     /// Any number or Bool.
     package static func double(_ value: Any?) -> Double? {
         (value as? NSNumber)?.doubleValue
@@ -125,6 +130,11 @@ package enum ChatHostValue {
     /// Any number or Bool, cut to a whole number.
     package static func int(_ value: Any?) -> Int? {
         value.flatMap(ChatPlainHostValue.int)
+    }
+
+    /// A whole number of a parsed JSON message, 1.0 included, or a Bool as 0 or 1; nil for a fraction.
+    package static func wholeNumber(_ value: Any?) -> Int? {
+        value.flatMap(ChatPlainHostValue.wholeNumber)
     }
 
     /// Any number or Bool.
@@ -296,6 +306,17 @@ struct ChatPlainHostValue: Codable {
             return 0
         }
         return Int(exactly: number.rounded(.towardZero)) ?? (number < 0 ? .min : .max)
+    }
+
+    /// As casting an NSNumber to Int: nil for a number that is not exactly an Int.
+    static func wholeNumber(_ value: Any) -> Int? {
+        if let flag = value as? Bool {
+            return flag ? 1 : 0
+        }
+        if let number = value as? any BinaryInteger {
+            return Int(exactly: number)
+        }
+        return double(value).flatMap { Int(exactly: $0) }
     }
 
     static func double(_ value: Any) -> Double? {

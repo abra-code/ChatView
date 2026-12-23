@@ -235,7 +235,7 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
             let agentCaps = initResult["agentCapabilities"] as? [String: Any]
             let agentInfo = initResult["agentInfo"] as? [String: Any]
             let negotiatedVersion = ChatHostValue.int(initResult["protocolVersion"])
-            lock.withLock { supportsPrime = (agentCaps?["sessionPrime"] as? Bool) ?? false }
+            lock.withLock { supportsPrime = ChatHostValue.flag(agentCaps?["sessionPrime"]) ?? false }
             let authMethods = (initResult["authMethods"] as? [[String: Any]]) ?? []
 
             let session: [String: Any]
@@ -306,8 +306,8 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
                 agentVersion: agentInfo?["version"] as? String,
                 protocolVersion: negotiatedVersion,
                 agentPid: connection.processID.map(Int.init),
-                canLoadSession: (agentCaps?["loadSession"] as? Bool) ?? false,
-                canPrime: (agentCaps?["sessionPrime"] as? Bool) ?? false,
+                canLoadSession: ChatHostValue.flag(agentCaps?["loadSession"]) ?? false,
+                canPrime: ChatHostValue.flag(agentCaps?["sessionPrime"]) ?? false,
                 resumed: false)))
         } catch {
             // Name the timeout rather than the closed connection it produced, and carry the

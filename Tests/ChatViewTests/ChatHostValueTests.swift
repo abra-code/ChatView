@@ -101,6 +101,20 @@ final class ChatHostValueTests: XCTestCase {
         }
     }
 
+    /// The message ids, sequence numbers and flags of the transports are read this way, and give the same everywhere.
+    func testWholeNumbersAndFlagsOfAMessage() throws {
+        let text = #"{"values": [0, 1, -7, 1.0, 1.5, 9007199254740993, 9223372036854775807, 1e30, true, false, "1", null, []]}"#
+        let numbers: [Int?] = [0, 1, -7, 1, nil, 9007199254740993, .max, nil, 1, 0, nil, nil, nil]
+        let flags: [Bool?] = [false, true, nil, true, nil, nil, nil, nil, true, false, nil, nil, nil]
+        let values = try XCTUnwrap((ChatHostValue.parse(Data(text.utf8)) as? [String: Any])?["values"] as? [Any])
+        XCTAssertEqual(values.map { ChatHostValue.wholeNumber($0) }, numbers)
+        XCTAssertEqual(values.map { ChatHostValue.flag($0) }, flags)
+        let plain = try XCTUnwrap((ChatPlainHostValue.parse(Data(text.utf8)) as? [String: Any])?["values"] as? [Any])
+        XCTAssertEqual(plain.map { ChatPlainHostValue.wholeNumber($0) }, numbers)
+        XCTAssertEqual(plain.map { ChatPlainHostValue.flag($0) }, flags)
+        XCTAssertNil(ChatHostValue.wholeNumber(nil))
+    }
+
     // MARK: Values JSON cannot hold
 
     /// On Apple platforms JSONSerialization raises an exception for these, which ends the app if nothing asks first.
