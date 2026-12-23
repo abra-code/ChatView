@@ -1,0 +1,309 @@
+// Tests/ChatViewTests/ChatPeopleTests.swift
+//
+// What the store does with items that arrive more than once, and with what people were doing when a
+// session ends: typing, sending, or loading earlier history.
+
+import XCTest
+import Combine
+@testable import ChatView
+
+@MainActor
+private final class PeopleSource: ChatContentSource {
+    var config: Any? {
+        didSet { configObserver?(config) }
+    }
+    private var configObserver: ((Any?) -> Void)?
+
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+        AnyCancellable {}
+    }
+
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+        configObserver = handler
+        handler(config)
+        return AnyCancellable { MainActor.assumeIsolated { self.configObserver = nil } }
+    }
+}
+
+private final class PeopleTransport: ChatTransport, @unchecked Sendable {
+    let events: AsyncStream<ChatEvent>
+    private let continuation: AsyncStream<ChatEvent>.Continuation
+    let capabilities: ChatTransportCapabilities
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    var commands: [String] { lock.withLock { recorded } }
+
+    init(capabilities: ChatTransportCapabilities) {
+        self.capabilities = capabilities
+        var captured: AsyncStream<ChatEvent>.Continuation!
+        self.events = AsyncStream { captured = $0 }
+        self.continuation = captured
+    }
+
+    func start() async {}
+    func stop() async { continuation.finish() }
+    func send(_ command: ChatCommand) async {
+        let text: String
+        switch command {
+        case .setTyping(let isTyping):           text = "typing \(isTyping)"
+        case .resendMessage(let id):             text = "resend \(id)"
+        case .sendMessage(_, _, let localID):    text = "message \(localID)"
+        case .prompt:                            text = "prompt"
+        case .loadEarlier(let id, _):            text = "load \(id)"
+        default:                                 text = "\(command)"
+        }
+        lock.withLock { recorded.append(text) }
+    }
+}
+
+@MainActor
+final class ChatPeopleTests: XCTestCase {
+    private let source = PeopleSource()
+    private let protocolName = "people-\(UUID().uuidString)"
+    private var transports: [PeopleTransport] = []
+    /// Each entry as "type id", with "updated" when the host has it already.
+    private var entries: [String] = []
+    private var onEntry: ((String) -> Void)?
+
+    private func makeStore(capabilities: ChatTransportCapabilities? = nil) -> ChatStore {
+        let all = ChatTransportCapabilities(paging: true, typing: true, reactions: true, editing: true, deletion: true,
+                                            replies: true, readReceipts: true, fileTransfer: true,
+                                            messageIdentity: true, reportsConnectionState: true)
+        ChatTransportRegistry.shared.register(protocolName) { [weak self] _, _ in
+            let transport = PeopleTransport(capabilities: capabilities ?? all)
+            MainActor.assumeIsolated { self?.transports.append(transport) }
+            return transport
+        }
+        let logger = SilentLogger()
+        var configuration = ChatConfiguration(dictionary: ["features": ["replies": true]], logger: logger)
+        configuration.emitsEntryEvents = true
+        source.config = ["protocol": protocolName]
+        let store = ChatStore(config: configuration, logger: logger, contentSource: source, hostEvents: { [weak self] event in
+            guard case .entry(let json) = event, let self,
+                  let entry = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
+            let updated = entry["updated"] as? Bool == true ? " updated" : ""
+            let line = "\(entry["type"] ?? "") \(entry["id"] ?? "-")\(updated)"
+            self.entries.append(line)
+            self.onEntry?(line)
+        })
+        store.start()
+        addTeardownBlock { @MainActor in store.teardown() }
+        return store
+    }
+
+    private struct SilentLogger: ChatLogger {
+        func log(_ message: String, _ level: ChatLogLevel) {}
+    }
+
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    private func switchTransport() {
+        source.config = ["protocol": protocolName, "transport": ["model": "B"]]
+    }
+
+    private func message(_ id: String, _ text: String = "hi", role: ChatRole = .remote) -> ChatMessage {
+        ChatMessage(id: id, role: role, text: text, isStreaming: false)
+    }
+
+    private func status(of store: ChatStore, at index: Int = 0) -> MessageStatus? {
+        guard case .message(let message) = store.items[index] else { return nil }
+        return message.status
+    }
+
+    // MARK: - Sending
+
+    func testAMessageWithALocalIDWaitsForNoReply() async {
+        let store = makeStore()
+        store.send("hi")
+        await settle()
+        XCTAssertEqual(transports[0].commands, ["message user-1"])
+        XCTAssertFalse(store.awaitingReply)
+    }
+
+    func testAMessageWhoseChatIsClosedFromItsEntryFails() async {
+        let store = makeStore()
+        onEntry = { [weak self] _ in
+            self?.onEntry = nil
+            store.teardown()
+        }
+        store.send("hi")
+        await settle()
+        XCTAssertEqual(status(of: store), .failed)
+        XCTAssertEqual(entries, ["message user-1", "message user-1 updated"])
+        XCTAssertEqual(transports[0].commands, [])
+    }
+
+    func testAMessageWithoutAStatusGetsNoneWhenItsChatIsClosedFromItsEntry() {
+        let store = makeStore(capabilities: ChatTransportCapabilities())
+        onEntry = { _ in store.teardown() }
+        store.send("hi")
+        XCTAssertNil(status(of: store))
+        XCTAssertEqual(entries, ["message user-1"])
+    }
+
+    func testARetryWhileTheChatIsClosedChangesNothing() {
+        let store = makeStore()
+        store.route(.fileAdded(ChatFile(id: "f1", role: .local, name: "a.pdf", transferStatus: .failed)))
+        store.route(.messageReceived(ChatMessage(id: "m1", role: .local, text: "hi", isStreaming: false, status: .failed)))
+        store.teardown()
+        let before = (store.items, entries)
+
+        store.resendMessage(itemID: "f1")
+        store.resendMessage(itemID: "m1")
+
+        XCTAssertEqual(store.items, before.0)
+        XCTAssertEqual(entries, before.1)
+    }
+
+    // MARK: - Typing
+
+    func testWhoWasTypingIsForgottenWhenTheSessionEnds() {
+        let store = makeStore()
+        let typing = ChatEvent.typingChanged(isTyping: true, senderID: "p2", senderName: "Alex")
+        store.route(typing)
+        store.teardown()
+        XCTAssertTrue(store.typingParticipants.isEmpty)
+        store.start()
+        XCTAssertTrue(store.typingParticipants.isEmpty)
+
+        store.route(typing)
+        switchTransport()
+        XCTAssertTrue(store.typingParticipants.isEmpty)
+    }
+
+    func testANewTransportIsNotToldOfTheEndOfTypingItNeverHeardOf() async {
+        let store = makeStore()
+        store.notifyComposerActivity()
+        await settle()
+        switchTransport()
+        store.stopTypingSignal()
+        await settle()
+        XCTAssertEqual(transports[0].commands, ["typing true"])
+        XCTAssertEqual(transports[1].commands, [])
+
+        store.notifyComposerActivity()   // at once, although the last signal was a moment ago
+        await settle()
+        XCTAssertEqual(transports[1].commands, ["typing true"])
+    }
+
+    // MARK: - Items that arrive again
+
+    private let photo = ChatImageItem(id: "x", role: .remote, image: ChatImage(url: URL(string: "https://example.test/p.jpg")!))
+    private let file = ChatFile(id: "x", role: .remote, name: "a.pdf", transferStatus: .completed)
+    private let member = MemberEvent(id: "x", kind: .joined, subjectName: "Sam")
+    private let call = CallEvent(id: "x", kind: .missedIncoming)
+
+    private var oneOfEachKind: [(entry: String, event: ChatEvent)] {
+        [("message x", .messageReceived(message("x"))), ("image x", .imageAdded(photo)), ("file x", .fileAdded(file)),
+         ("memberEvent x", .memberEvent(member)), ("callEvent x", .callEvent(call))]
+    }
+
+    func testAnItemReceivedAgainUnchangedIsNotToldToTheHostAgain() {
+        for (entry, event) in oneOfEachKind {
+            entries = []
+            let store = makeStore()
+            store.route(event)
+            store.route(event)
+            XCTAssertEqual(store.items.count, 1, entry)
+            XCTAssertEqual(entries, [entry])
+        }
+    }
+
+    func testAnItemWithTheIDOfAnotherKindIsDropped() {
+        for (entry, event) in oneOfEachKind {
+            entries = []
+            let store = makeStore()
+            store.route(.system(text: "first"))
+            let taken = message("x", role: .agent)
+            store.route(entry == "message x" ? .imageAdded(photo) : .messageReceived(taken))
+            let before = (store.items, entries)
+            store.route(event)
+            XCTAssertEqual(store.items, before.0, entry)
+            XCTAssertEqual(entries, before.1, entry)
+        }
+    }
+
+    func testAMemberLineOrCallReceivedAgainWithAChangeTakesItsPlace() {
+        let store = makeStore()
+        store.route(.callEvent(call))
+        store.route(.callEvent(CallEvent(id: "x", kind: .completed)))
+        XCTAssertEqual(store.items, [.callEvent(CallEvent(id: "x", kind: .completed))])
+        XCTAssertEqual(entries, ["callEvent x", "callEvent x updated"])
+    }
+
+    func testAHistoryPageAddsOnlyWhatIsNotThere() {
+        let store = makeStore()
+        store.route(.messageReceived(message("m3")))
+        store.route(.historyPage(items: ["m1", "m2", "m2", "m3"].map { .message(message($0)) }, hasMore: true))
+        store.route(.historyPage(items: ["m0", "m1"].map { .message(message($0)) }, hasMore: false))
+        XCTAssertEqual(store.items.map(\.id), ["m0", "m1", "m2", "m3"])
+        XCTAssertFalse(store.hasEarlier)
+    }
+
+    func testAWholeMessageTakesThePlaceOfTheOneThatIsStreaming() async {
+        let store = makeStore()
+        store.route(.messageStart(itemID: "m1", role: .agent))
+        store.route(.messageDelta(itemID: "m1", text: "par"))
+        store.route(.messageReceived(message("m1", "whole", role: .agent)))
+        try? await Task.sleep(nanoseconds: 120_000_000)   // the flush is due after 50 ms
+        XCTAssertEqual(store.items, [.message(message("m1", "whole", role: .agent))])
+
+        store.teardown()
+        XCTAssertEqual(store.items, [.message(message("m1", "whole", role: .agent))])
+        XCTAssertEqual(entries, ["message m1 updated"])
+    }
+
+    func testAWholeMessageKeepsItsTextWhenItsIDBelongedToAStreamingOne() async {
+        let store = makeStore()
+        store.route(.messageStart(itemID: "x", role: .agent))
+        store.route(.messageDelta(itemID: "x", text: "half"))
+        store.route(.messageIDConfirmed(localID: "x", serverID: "y"))
+        store.route(.messageReceived(message("x", "whole")))
+        try? await Task.sleep(nanoseconds: 120_000_000)   // the flush is due after 50 ms
+        XCTAssertEqual(store.items.last, .message(message("x", "whole")))
+
+        store.teardown()
+        XCTAssertEqual(store.items.last, .message(message("x", "whole")))
+        XCTAssertEqual(entries.filter { $0.hasPrefix("message x") }, ["message x"])
+    }
+
+    // MARK: - Ids
+
+    func testTheStoreDoesNotGiveOutAnIDThatWasReceivedOrConfirmed() {
+        let store = makeStore()
+        store.route(.messageReceived(message("user-7")))
+        store.send("a")
+        XCTAssertEqual(store.items.last?.id, "user-8")
+
+        store.route(.messageIDConfirmed(localID: "user-8", serverID: "user-20"))
+        store.send("b")
+        XCTAssertEqual(store.items.last?.id, "user-21")
+    }
+
+    func testAnIDWithAHugeNumberDoesNotMoveTheStoresNumbers() {
+        let store = makeStore()
+        store.route(.messageReceived(message("user-\(Int.max)")))
+        store.send("a")
+        XCTAssertEqual(store.items.last?.id, "user-1")
+    }
+
+    // MARK: - The connection
+
+    func testALostConnectionForgetsTheRequestedPage() async {
+        for state in [ChatConnectionState.reconnecting, .offline] {
+            transports = []
+            let store = makeStore()
+            store.route(.messageReceived(message("top")))
+            store.scrolledNearTop()
+            store.route(.connectionStateChanged(.connected))
+            XCTAssertTrue(store.isLoadingEarlier)
+            store.route(.connectionStateChanged(state))
+            XCTAssertFalse(store.isLoadingEarlier, "\(state)")
+            store.scrolledNearTop()
+            await settle()
+            XCTAssertEqual(transports[0].commands, ["load top", "load top"])
+        }
+    }
+}

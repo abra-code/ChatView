@@ -535,6 +535,7 @@ final class ChatStore: ObservableObject {
             discardStreamedText()
             pendingPermissions.removeAll()
             scheduler.cancel(Self.readMarkKey)   // it is about an item of the old transport
+            forgetTyping()
             isLoadingEarlier = false             // nobody will answer the old transport's request
             hasEarlier = true                    // the new one has not said yet
             isStreaming = false
@@ -719,12 +720,12 @@ final class ChatStore: ObservableObject {
         }
         messagesBeingSent.removeLast()
         if transport == nil, before.0 != transportGeneration {
-            return   // torn down meanwhile: nobody will answer
+            // Torn down meanwhile: nobody will send it, so let the user retry. Only if it is still there.
+            if case .message(let current) = self.item(itemID), current.status == .sending {
+                mutateMessage(itemID, kind: "send") { $0.status = .failed }
+            }
+            return
         }
-        // Enter the awaiting-reply state: the turn is submitted but nothing has streamed back yet.
-        // Cleared by the terminal messageEnd / error (or a restore); until then the view shows a
-        // "thinking" spinner, because isStreaming only flips true on the first streamed event.
-        awaitingReply = true
         let transport = self.transport
         // A `messageIdentity` transport always sends through `.sendMessage` (reply or not), carrying the
         // optimistic `itemID` as `localID` so the transport can address the in-flight message before it
@@ -736,6 +737,11 @@ final class ChatStore: ObservableObject {
             let ref = sendsReply ? replyTo : nil
             Task { await transport?.send(.sendMessage(text: text, replyTo: ref, localID: itemID)) }
         } else {
+            // Enter the awaiting-reply state: the turn is submitted but nothing has streamed back yet.
+            // Cleared by the terminal messageEnd / error (or a restore); until then the view shows a
+            // "thinking" spinner, because isStreaming only flips true on the first streamed event.
+            // Not for a `.sendMessage`: between people no messageEnd comes that would clear it.
+            awaitingReply = true
             Task { await transport?.send(.prompt(text: text)) }
         }
     }
@@ -849,6 +855,7 @@ final class ChatStore: ObservableObject {
     /// Not feature-gated - resend is intrinsic to sending; it only reaches a P2P transport that produced
     /// the failed state. Both reuse the one `.resendMessage(itemID:)` command (no separate file case).
     func resendMessage(itemID: String) {
+        guard transport != nil else { return }   // the chat is closed: nobody would send it
         switch item(itemID) {
         case .message(let message) where message.status == .failed:
             mutateMessage(itemID, kind: "resend") { $0.status = .sending }
@@ -954,9 +961,7 @@ final class ChatStore: ObservableObject {
         discardStreamedText()
         pendingPermissions.removeAll()
         scheduler.cancel(Self.readMarkKey)
-        for participant in typingParticipants {
-            scheduler.cancel(Self.typingExpiryKey(participant.id))
-        }
+        forgetTyping()
         // Clear the in-flight turn state too: the @StateObject store outlives a disappear/reappear
         // cycle, so a turn abandoned by teardown must not leave isStreaming / awaitingReply stuck
         // true - which would show a permanent spinner and a dead Stop button on reappearance.
@@ -1131,10 +1136,7 @@ final class ChatStore: ObservableObject {
             fireEntry(type: "image", id: itemID, data: ChatItem.image(item))
 
         case .imageAdded(let item):
-            let existed = upsertImage(item)
-            emit(.messageFinalized)
-            fireEntry(type: "image", id: item.id, data: ChatItem.image(item), updated: existed)
-            if generation == transportGeneration { maybeScheduleReadMark() }
+            receive(.image(item), type: "image")
 
         case .system(let text):
             localCounter += 1
@@ -1168,10 +1170,7 @@ final class ChatStore: ObservableObject {
         //     awaitingReply / isStreaming (that is agentic-turn state, kept separate).
 
         case .messageReceived(let message):
-            let existed = upsertMessage(message)
-            emit(.messageFinalized)
-            fireEntry(type: "message", id: message.id, data: ChatItem.message(message.finalized), updated: existed)
-            if generation == transportGeneration { maybeScheduleReadMark() }
+            receive(.message(message.finalized), type: "message")
 
         case .messageIDConfirmed(let localID, let serverID):
             reconcileMessageID(localID: localID, serverID: serverID)
@@ -1203,25 +1202,16 @@ final class ChatStore: ObservableObject {
             }
 
         case .memberEvent(let event):
-            items.append(.memberEvent(event))
-            fireEntry(type: "memberEvent", id: event.id, data: ChatItem.memberEvent(event))
-            if generation == transportGeneration { maybeScheduleReadMark() }
+            receive(.memberEvent(event), type: "memberEvent", isLogLine: true)
 
         case .callEvent(let event):
-            items.append(.callEvent(event))
-            fireEntry(type: "callEvent", id: event.id, data: ChatItem.callEvent(event))
-            if generation == transportGeneration { maybeScheduleReadMark() }
+            receive(.callEvent(event), type: "callEvent", isLogLine: true)
 
         case .fileAdded(let file):
-            let existed = upsertFile(file)
-            emit(.messageFinalized)
             // Fire the file entry on add, and again (updated) once its transfer is terminal - like a
             // tool call - so per-tick progress does not spam the entry channel.
             let terminal = file.transferStatus == .completed || file.transferStatus == .failed || file.transferStatus == .cancelled
-            if !existed || terminal {
-                fireEntry(type: "file", id: file.id, data: ChatItem.file(file), updated: existed)
-            }
-            if generation == transportGeneration { maybeScheduleReadMark() }
+            receive(.file(file), type: "file", hasEntry: { isNew in isNew || terminal })
 
         case .fileProgress(let itemID, let progress, let transferStatus):
             let terminal = transferStatus == .completed || transferStatus == .failed || transferStatus == .cancelled
@@ -1242,6 +1232,9 @@ final class ChatStore: ObservableObject {
 
         case .connectionStateChanged(let state):
             connectionState = state
+            if state == .reconnecting || state == .offline {
+                isLoadingEarlier = false   // the answer went with the connection; the reader can ask again
+            }
         }
     }
 
@@ -1961,52 +1954,37 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Person-to-person (v2) routing helpers
 
-    /// Inserts a complete message, or replaces one with the same id in place (server echo /
-    /// out-of-order correction), preserving position. Returns whether the id already existed.
-    @discardableResult
-    private func upsertMessage(_ message: ChatMessage) -> Bool {
-        if let index = anyItemIndex(message.id) {
-            // Replace in place ONLY when the existing item is a message; a collision with a
-            // different-typed item sharing an id is logged and left alone (never clobbered),
-            // matching the tolerant posture of the in-place mutators.
-            if case .message = items[index] {
-                items[index] = .message(message.finalized)
-            } else {
-                logger.log("Chat messageReceived id '\(message.id)' collides with a non-message item; ignoring", .verbose)
+    /// Adds a complete item, or puts it in the place of the one with its id (a correction by the server).
+    /// The same item again, as after a lost connection, changes nothing and is not told to the host a
+    /// second time. An item with the id of another kind of item is dropped, entry included: the host
+    /// must not store what the transcript does not show.
+    private func receive(_ item: ChatItem, type: String, isLogLine: Bool = false,
+                         hasEntry: (_ isNew: Bool) -> Bool = { _ in true }) {
+        let index = anyItemIndex(item.id)
+        if let index {
+            guard items[index].isSameKind(as: item) else {
+                logger.log("Chat: a received \(type) has the id '\(item.id)' of another kind of item; ignoring", .verbose)
+                return
             }
-            return true
+            guard items[index] != item else { return }
+            items[index] = item
+        } else {
+            items.append(item)
+            advanceLocalCounter(past: [item])
         }
-        items.append(.message(message.finalized))
-        return false
-    }
-
-    /// Inserts an image item, or replaces one with the same id in place. Returns whether it existed.
-    private func upsertImage(_ item: ChatImageItem) -> Bool {
-        if let index = anyItemIndex(item.id) {
-            if case .image = items[index] {
-                items[index] = .image(item)
-            } else {
-                logger.log("Chat imageAdded id '\(item.id)' collides with a non-image item; ignoring", .verbose)
-            }
-            return true
+        if case .message = item {
+            // What had arrived in pieces under this id must not replace the whole message. Also for a new
+            // one: the message that was streaming may have got another id from the server since.
+            streamBuffers[item.id] = nil
         }
-        items.append(.image(item))
-        return false
-    }
-
-    /// Inserts a file item, or replaces one with the same id in place. Returns whether it existed.
-    @discardableResult
-    private func upsertFile(_ file: ChatFile) -> Bool {
-        if let index = anyItemIndex(file.id) {
-            if case .file = items[index] {
-                items[index] = .file(file)
-            } else {
-                logger.log("Chat fileAdded id '\(file.id)' collides with a non-file item; ignoring", .verbose)
-            }
-            return true
+        let generation = transportGeneration
+        if !isLogLine {
+            emit(.messageFinalized)
         }
-        items.append(.file(file))
-        return false
+        if hasEntry(index == nil) {
+            fireEntry(type: type, id: item.id, data: item, updated: index != nil)
+        }
+        if generation == transportGeneration { maybeScheduleReadMark() }
     }
 
     /// Re-keys the optimistic message `localID` to the server-assigned `serverID` in place, so every
@@ -2033,6 +2011,7 @@ final class ChatStore: ObservableObject {
             return
         }
         items[index] = .message(message.reidentified(serverID))
+        advanceLocalCounter(past: [items[index]])   // a server may count "user-2" too
         fireEntry(type: "messageIdConfirmed", id: serverID, data: MessageIDConfirmation(localID: localID, serverID: serverID))
     }
 
@@ -2125,6 +2104,17 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Ends the typing state of a session, both ways: who was typing, and that this user was, which the
+    /// next transport has not been told.
+    private func forgetTyping() {
+        for participant in typingParticipants {
+            scheduler.cancel(Self.typingExpiryKey(participant.id))
+        }
+        typingParticipants.removeAll()
+        isTypingActive = false
+        lastTypingSentAt = nil
+    }
+
     private func removeTypingParticipant(_ key: String) {
         typingParticipants.removeAll { $0.id == key }
     }
@@ -2132,6 +2122,9 @@ final class ChatStore: ObservableObject {
     /// Prepends an older history page (chronological order) to the top, updates the paging flags,
     /// and advances the id counter past any generated ids in the page (collision safety).
     private func prependHistory(_ older: [ChatItem], hasMore: Bool) {
+        // Pages can overlap what is there, for example after a lost connection, and one can name an item twice.
+        var known = Set(items.map(\.id))
+        let older = older.filter { known.insert($0.id).inserted }
         if !older.isEmpty {
             items.insert(contentsOf: older, at: 0)
             advanceLocalCounter(past: older)
@@ -2191,7 +2184,9 @@ final class ChatStore: ObservableObject {
         let maxSuffix = items.compactMap { item -> Int? in
             let id = item.id
             for prefix in generatedPrefixes where id.hasPrefix(prefix) {
-                return Int(id.dropFirst(prefix.count))
+                // A longer number is no count of a store, and the largest one could not be counted past.
+                let digits = id.dropFirst(prefix.count)
+                return digits.count <= 15 ? Int(digits) : nil
             }
             return nil
         }.max()
@@ -2291,6 +2286,17 @@ final class ChatStore: ObservableObject {
 
     deinit {
         eventTask?.cancel()
+    }
+}
+
+private extension ChatItem {
+    /// Whether both are, say, messages. Only for the kinds `receive` adds.
+    func isSameKind(as other: ChatItem) -> Bool {
+        switch (self, other) {
+        case (.message, .message), (.image, .image), (.file, .file),
+             (.memberEvent, .memberEvent), (.callEvent, .callEvent): return true
+        default:                                                     return false
+        }
     }
 }
 

@@ -156,7 +156,7 @@ internal class ChatStore(
 
     private var transport: ChatTransport? = null
     private var eventJob: Job? = null
-    private var localCounter = 0
+    private var localCounter = 0L
     private var didLoadInitial = false
 
     // Config-injection seam (states["config"]).
@@ -396,6 +396,7 @@ internal class ChatStore(
             discardStreamedText()
             _pendingPermissions.clear()
             scheduler.cancel(readMarkKey)   // it is about an item of the old transport
+            forgetTyping()
             isLoadingEarlier = false        // nobody will answer the old transport's request
             hasEarlier = true               // the new one has not said yet
             isStreaming = false
@@ -551,10 +552,12 @@ internal class ChatStore(
             messagesBeingSent.removeAt(messagesBeingSent.lastIndex)
         }
         if (this.transport == null && transportBefore != transportGeneration) {
-            return   // torn down meanwhile: nobody will answer
+            // Torn down meanwhile: nobody will send it, so let the user retry. Only if it is still there.
+            if ((item(itemID) as? ChatItem.Message)?.message?.status == MessageStatus.SENDING) {
+                mutateMessage(itemID, "send") { it.copy(status = MessageStatus.FAILED) }
+            }
+            return
         }
-        // Enter the awaiting-reply state until the terminal messageEnd / error (or a restore).
-        awaitingReply = true
         val transport = this.transport
         // A messageIdentity transport always sends through SendMessage (carrying the optimistic itemID as localID); a
         // v1 / agent transport still uses Prompt, byte-for-byte as before.
@@ -564,6 +567,9 @@ internal class ChatStore(
             val ref = if (sendsReply) replyTo else null
             scope.launch { transport?.send(ChatCommand.SendMessage(text = text, replyTo = ref, localID = itemID)) }
         } else {
+            // Enter the awaiting-reply state until the terminal messageEnd / error (or a restore). Not for a SendMessage:
+            // between people no messageEnd comes that would clear it.
+            awaitingReply = true
             scope.launch { transport?.send(ChatCommand.Prompt(text = text)) }
         }
     }
@@ -662,6 +668,9 @@ internal class ChatStore(
      * it only reaches a P2P transport that produced the failed state. Both reuse the one ResendMessage command.
      */
     fun resendMessage(itemID: String) {
+        if (transport == null) {
+            return   // the chat is closed: nobody would send it
+        }
         when (val existing = item(itemID)) {
             is ChatItem.Message -> {
                 if (existing.message.status != MessageStatus.FAILED) {
@@ -770,9 +779,7 @@ internal class ChatStore(
         discardStreamedText()
         _pendingPermissions.clear()
         scheduler.cancel(readMarkKey)
-        for (participant in typingParticipants) {
-            scheduler.cancel(typingExpiryKey(participant.id))
-        }
+        forgetTyping()
         // Clear the in-flight turn state too: the store outlives a disappear/reappear cycle, so a turn abandoned by
         // teardown must not leave isStreaming / awaitingReply stuck true.
         isStreaming = false
@@ -1070,10 +1077,7 @@ internal class ChatStore(
             }
 
             is ChatEvent.ImageAdded -> {
-                val existed = upsertImage(event.item)
-                emit(ChatHostEvent.MessageFinalized)
-                fireEntry("image", event.item.id, updated = existed) { itemElement(ChatItem.Image(event.item)) }
-                if (generation == transportGeneration) maybeScheduleReadMark()
+                receive(ChatItem.Image(event.item), "image")
             }
 
             is ChatEvent.System -> {
@@ -1105,10 +1109,7 @@ internal class ChatStore(
             // --- P2P (v2) events. These do NOT drive awaitingReply / isStreaming.
 
             is ChatEvent.MessageReceived -> {
-                val existed = upsertMessage(event.message)
-                emit(ChatHostEvent.MessageFinalized)
-                fireEntry("message", event.message.id, updated = existed) { itemElement(ChatItem.Message(event.message.finalized())) }
-                if (generation == transportGeneration) maybeScheduleReadMark()
+                receive(ChatItem.Message(event.message.finalized()), "message")
             }
 
             is ChatEvent.MessageIDConfirmed -> {
@@ -1144,28 +1145,19 @@ internal class ChatStore(
             }
 
             is ChatEvent.MemberEventReceived -> {
-                _items.add(ChatItem.MemberEventItem(event.event))
-                fireEntry("memberEvent", event.event.id) { itemElement(ChatItem.MemberEventItem(event.event)) }
-                if (generation == transportGeneration) maybeScheduleReadMark()
+                receive(ChatItem.MemberEventItem(event.event), "memberEvent", isLogLine = true)
             }
 
             is ChatEvent.CallEventReceived -> {
-                _items.add(ChatItem.CallEventItem(event.event))
-                fireEntry("callEvent", event.event.id) { itemElement(ChatItem.CallEventItem(event.event)) }
-                if (generation == transportGeneration) maybeScheduleReadMark()
+                receive(ChatItem.CallEventItem(event.event), "callEvent", isLogLine = true)
             }
 
             is ChatEvent.FileAdded -> {
-                val existed = upsertFile(event.file)
-                emit(ChatHostEvent.MessageFinalized)
                 // Fire on add, and again (updated) once terminal - so per-tick progress does not spam the channel.
                 val terminal = event.file.transferStatus == FileTransferStatus.COMPLETED ||
                     event.file.transferStatus == FileTransferStatus.FAILED ||
                     event.file.transferStatus == FileTransferStatus.CANCELLED
-                if (!existed || terminal) {
-                    fireEntry("file", event.file.id, updated = existed) { itemElement(ChatItem.File(event.file)) }
-                }
-                if (generation == transportGeneration) maybeScheduleReadMark()
+                receive(ChatItem.File(event.file), "file", hasEntry = { isNew -> isNew || terminal })
             }
 
             is ChatEvent.FileProgress -> {
@@ -1192,6 +1184,9 @@ internal class ChatStore(
 
             is ChatEvent.ConnectionStateChanged -> {
                 connectionState = event.state
+                if (event.state == ChatConnectionState.RECONNECTING || event.state == ChatConnectionState.OFFLINE) {
+                    isLoadingEarlier = false   // the answer went with the connection; the reader can ask again
+                }
             }
         }
     }
@@ -1690,49 +1685,40 @@ internal class ChatStore(
 
     // MARK: - Person-to-person (v2) routing helpers
 
-    /** Inserts a complete message, or replaces one with the same id in place. Returns whether the id existed. */
-    private fun upsertMessage(message: ChatMessage): Boolean {
-        val index = anyItemIndex(message.id)
-        if (index != null) {
-            if (items[index] is ChatItem.Message) {
-                _items[index] = ChatItem.Message(message.finalized())
-            } else {
-                logger.log("Chat messageReceived id '${message.id}' collides with a non-message item; ignoring", ChatLogLevel.VERBOSE)
-            }
-            return true
-        }
-        _items.add(ChatItem.Message(message.finalized()))
-        return false
-    }
-
-    /** Inserts an image item, or replaces one with the same id in place. Returns whether it existed. */
-    private fun upsertImage(item: ChatImageItem): Boolean {
+    /**
+     * Adds a complete item, or puts it in the place of the one with its id (a correction by the server). The same item
+     * again, as after a lost connection, changes nothing and is not told to the host a second time. An item with the id
+     * of another kind of item is dropped, entry included: the host must not store what the transcript does not show.
+     */
+    private fun receive(item: ChatItem, type: String, isLogLine: Boolean = false, hasEntry: (isNew: Boolean) -> Boolean = { true }) {
         val index = anyItemIndex(item.id)
         if (index != null) {
-            if (items[index] is ChatItem.Image) {
-                _items[index] = ChatItem.Image(item)
-            } else {
-                logger.log("Chat imageAdded id '${item.id}' collides with a non-image item; ignoring", ChatLogLevel.VERBOSE)
+            val before = items[index]
+            if (before::class != item::class) {
+                logger.log("Chat: a received $type has the id '${item.id}' of another kind of item; ignoring", ChatLogLevel.VERBOSE)
+                return
             }
-            return true
-        }
-        _items.add(ChatItem.Image(item))
-        return false
-    }
-
-    /** Inserts a file item, or replaces one with the same id in place. Returns whether it existed. */
-    private fun upsertFile(file: ChatFile): Boolean {
-        val index = anyItemIndex(file.id)
-        if (index != null) {
-            if (items[index] is ChatItem.File) {
-                _items[index] = ChatItem.File(file)
-            } else {
-                logger.log("Chat fileAdded id '${file.id}' collides with a non-file item; ignoring", ChatLogLevel.VERBOSE)
+            if (before == item) {
+                return
             }
-            return true
+            _items[index] = item
+        } else {
+            _items.add(item)
+            advanceLocalCounter(listOf(item))
         }
-        _items.add(ChatItem.File(file))
-        return false
+        if (item is ChatItem.Message) {
+            // What had arrived in pieces under this id must not replace the whole message. Also for a new one: the
+            // message that was streaming may have got another id from the server since.
+            streamBuffers.remove(item.id)
+        }
+        val generation = transportGeneration
+        if (!isLogLine) {
+            emit(ChatHostEvent.MessageFinalized)
+        }
+        if (hasEntry(index == null)) {
+            fireEntry(type, item.id, updated = index != null) { itemElement(item) }
+        }
+        if (generation == transportGeneration) maybeScheduleReadMark()
     }
 
     /**
@@ -1760,6 +1746,7 @@ internal class ChatStore(
             return
         }
         _items[index] = ChatItem.Message(message.copy(id = serverID))
+        advanceLocalCounter(listOf(items[index]))   // a server may count "user-2" too
         fireEntry("messageIdConfirmed", serverID) {
             chatJson.encodeToJsonElement(MessageIDConfirmation.serializer(), MessageIDConfirmation(localID, serverID))
         }
@@ -1852,12 +1839,28 @@ internal class ChatStore(
         }
     }
 
+    /**
+     * Ends the typing state of a session, both ways: who was typing, and that this user was, which the next transport
+     * has not been told.
+     */
+    private fun forgetTyping() {
+        for (participant in typingParticipants) {
+            scheduler.cancel(typingExpiryKey(participant.id))
+        }
+        _typingParticipants.clear()
+        isTypingActive = false
+        lastTypingSentAt = null
+    }
+
     private fun removeTypingParticipant(key: String) {
         _typingParticipants.removeAll { it.id == key }
     }
 
     /** Prepends an older history page to the top, updates the paging flags, advances the id counter past the page. */
-    private fun prependHistory(older: List<ChatItem>, hasMore: Boolean) {
+    private fun prependHistory(page: List<ChatItem>, hasMore: Boolean) {
+        // Pages can overlap what is there, for example after a lost connection, and one can name an item twice.
+        val known = items.mapTo(mutableSetOf()) { it.id }
+        val older = page.filter { known.add(it.id) }
         if (older.isNotEmpty()) {
             _items.addAll(0, older)
             advanceLocalCounter(older)
@@ -1911,7 +1914,8 @@ internal class ChatStore(
             val id = item.id
             for (prefix in generatedPrefixes) {
                 if (id.startsWith(prefix)) {
-                    return@mapNotNull id.removePrefix(prefix).toIntOrNull()
+                    // A longer number is no count of a store, and the largest one could not be counted past.
+                    return@mapNotNull id.removePrefix(prefix).takeIf { it.length <= 15 }?.toLongOrNull()
                 }
             }
             null
