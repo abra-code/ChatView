@@ -16,7 +16,11 @@
 // query as a pattern (ICU here, java.util.regex on Android; the common ECMAScript subset behaves the
 // same on both) and is applied field by field, so `^` and `$` bound lines within one field's text.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import RichText
 
 /// Which parts of a transcript a search looks at. Message bodies and the transcript's captions are the

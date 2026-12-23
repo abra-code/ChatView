@@ -9,7 +9,6 @@
 // suite), which is left untouched and must stay green.
 
 import XCTest
-import CoreGraphics
 @testable import ChatView
 
 // MARK: - v1 byte-identity (the additive guardrail)

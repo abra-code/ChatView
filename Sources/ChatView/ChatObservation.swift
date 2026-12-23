@@ -36,6 +36,28 @@ public final class ChatObservation {
         onCancel = nil
         action?()
     }
+
+    /// Keeps the observation in a set, as AnyCancellable does: it lasts as long as the set holds it.
+    public func store(in set: inout Set<ChatObservation>) {
+        set.insert(self)
+    }
+
+    /// Keeps the observation at the end of a collection.
+    public func store<Observations: RangeReplaceableCollection>(in collection: inout Observations)
+    where Observations.Element == ChatObservation {
+        collection.append(self)
+    }
+}
+
+// Two observations are equal only when they are the same one.
+extension ChatObservation: Hashable {
+    public static func == (first: ChatObservation, second: ChatObservation) -> Bool {
+        first === second
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
+    }
 }
 #endif
 

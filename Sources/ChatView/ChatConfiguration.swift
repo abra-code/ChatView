@@ -17,7 +17,11 @@
 // security boundary - a document is data and must not name what the host executes or
 // connects to.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import RichText
 
 public struct ChatConfiguration {

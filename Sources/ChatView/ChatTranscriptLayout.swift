@@ -6,7 +6,11 @@
 // timestamp captions, and day headers. Kept pure and extracted because run-grouping and
 // day-separator logic breeds off-by-ones, so it is tested directly.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// RFC 3339 timestamps, shared by the store, the view and the scripted transport. The wire form is a String
 /// (cross-platform stability); this parses it to a Date for display grouping / formatting, and writes it.

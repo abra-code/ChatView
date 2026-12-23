@@ -15,7 +15,11 @@
 // `@unchecked Sendable`: all mutable state is guarded by `lock`; the AsyncStream
 // continuation is safe to yield from any context.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 

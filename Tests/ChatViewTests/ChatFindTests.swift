@@ -5,9 +5,26 @@
 // search channel), and the `find` configuration key.
 
 import XCTest
-import Combine
 import RichText
 @testable import ChatView
+
+private func textRange(_ location: Int, length: Int) -> ChatTextRange {
+    #if os(Linux) || os(Windows)
+    location..<(location + length)
+    #else
+    NSRange(location: location, length: length)
+    #endif
+}
+
+private func text(of range: ChatTextRange, in text: String) -> String {
+    #if os(Linux)
+    String(String.UnicodeScalarView(Array(text.unicodeScalars)[range]))
+    #elseif os(Windows)
+    String(decoding: Array(text.utf16)[range], as: UTF16.self)
+    #else
+    (text as NSString).substring(with: range)
+    #endif
+}
 
 private final class FindTestLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}
@@ -56,24 +73,24 @@ private final class FakeFindSource: ChatContentSource {
     private var searchObservers: [Int: (Any?) -> Void] = [:]
     private var nextID = 0
 
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         contentObservers[id] = handler
         handler(content)
-        return AnyCancellable { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
     }
 
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
 
-    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         searchObservers[id] = handler
         handler(search)
-        return AnyCancellable { MainActor.assumeIsolated { self.searchObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.searchObservers[id] = nil } }
     }
 }
 
@@ -117,7 +134,7 @@ final class ChatFindTests: XCTestCase {
         let hits = ChatSearch.matches(in: captioned, query: "fox")
         XCTAssertEqual(hits.map(\.itemID), ["p1", "f1", "f1"])
         XCTAssertEqual(hits.map(\.field), [.body, .fileName, .body])
-        XCTAssertEqual(hits.first?.range, NSRange(location: 4, length: 3), "a caption is searched as the rendered text")
+        XCTAssertEqual(hits.first?.range, textRange(4, length: 3), "a caption is searched as the rendered text")
     }
 
     func testDefaultScopeSearchesMessagesCaptionsAndFileNames() {
@@ -144,7 +161,7 @@ final class ChatFindTests: XCTestCase {
                                  contentText: output, rawInput: "{\"command\":\"cat fox.py\"}", rawOutput: output)
         let hits = ChatSearch.matches(in: [.toolCall(call)], query: "fox", scope: .all)
         XCTAssertEqual(hits.map(\.field), [.input, .output])
-        XCTAssertEqual(hits[1].range, NSRange(location: 2, length: 3))
+        XCTAssertEqual(hits[1].range, textRange(2, length: 3))
         XCTAssertEqual(ToolDetailText.body(of: call), "")
     }
 
@@ -152,8 +169,8 @@ final class ChatFindTests: XCTestCase {
         // "**fox**" renders as "fox": the range must address the rendered string, not the Markdown.
         let hit = ChatSearch.matches(in: [items[0]], query: "fox")[0]
         let rendered = ChatSearch.renderedText(markdown: "The quick brown **fox** jumps.")
-        XCTAssertEqual((rendered as NSString).substring(with: hit.range), "fox")
-        XCTAssertEqual(hit.range, NSRange(location: 16, length: 3))
+        XCTAssertEqual(text(of: hit.range, in: rendered), "fox")
+        XCTAssertEqual(hit.range, textRange(16, length: 3))
         XCTAssertEqual(hit.snippet, "The quick brown fox jumps.")
     }
 
@@ -223,7 +240,9 @@ final class ChatFindTests: XCTestCase {
         XCTAssertEqual(m2?.current, 1)
         XCTAssertNil(store.find.ranges(for: "m1", field: .body)?.current)
         XCTAssertNil(store.find.ranges(for: "m2", field: .caption))
+        #if canImport(SwiftUI)
         XCTAssertEqual(store.find.highlights(for: "m2", style: .default)?.current, 1)
+        #endif
 
         store.findPrevious()
         store.findPrevious()
@@ -389,6 +408,7 @@ final class ChatFindTests: XCTestCase {
         XCTAssertEqual(store.find.hitIndicesByItem["m1"], [0])
     }
 
+    #if canImport(SwiftUI)
     func testHighlightedTextMapsUTF16RangesOntoNonASCIIText() {
         let text = "h\u{e9}llo w\u{f6}rld"
         let view = ChatHighlightedText(text, ranges: [NSRange(location: 6, length: 5), NSRange(location: 900, length: 2)], current: 0)
@@ -397,6 +417,7 @@ final class ChatFindTests: XCTestCase {
         XCTAssertEqual(painted.count, 1)
         XCTAssertEqual(String(attributed[painted[0].range].characters), "w\u{f6}rld")
     }
+    #endif
 
     func testSessionEventWithADigestIsSearchedAsDrawn() {
         let digest = SessionDigest(droppedTurns: 64)
@@ -405,7 +426,7 @@ final class ChatFindTests: XCTestCase {
         XCTAssertEqual(drawn, SessionEventText.lines(event).headline, "an empty digest is not drawn")
         let hits = ChatSearch.matches(in: [.sessionEvent(event)], query: "gemma")
         XCTAssertEqual(hits.count, 1)
-        XCTAssertEqual((drawn as NSString).substring(with: hits[0].range).lowercased(), "gemma")
+        XCTAssertEqual(text(of: hits[0].range, in: drawn).lowercased(), "gemma")
     }
 
     func testCaptionsAreSearchedAsTheRowsDrawThem() {
@@ -415,11 +436,11 @@ final class ChatFindTests: XCTestCase {
         let resumed = ChatSearch.matches(in: items, query: "resumed")
         XCTAssertEqual(resumed.map(\.itemID), ["se1"])
         let headline = SessionEventText.lines(event, digest: nil).headline
-        XCTAssertEqual((headline as NSString).substring(with: resumed[0].range).lowercased(), "resumed")
+        XCTAssertEqual(text(of: resumed[0].range, in: headline).lowercased(), "resumed")
         let caption = MemberEventText.caption(member)
         let alice = ChatSearch.matches(in: items, query: "alice")
         XCTAssertEqual(alice.map(\.itemID), ["me1"])
-        XCTAssertEqual((caption as NSString).substring(with: alice[0].range), "Alice")
+        XCTAssertEqual(text(of: alice[0].range, in: caption), "Alice")
     }
 
     func testSearchChannelPresentsWithQueryAndDismissesOnEmpty() {

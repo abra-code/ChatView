@@ -14,8 +14,46 @@
 // this package. Extracted from the ActionUI ActionUIChat add-on, which now wraps this package
 // as its `Chat` element.
 
+// On Linux and Windows the ChatView module holds everything but the SwiftUI view: the model, the configuration,
+// the store, the search and the two scripted transports, over FoundationEssentials only. A host draws them.
+
 import PackageDescription
 
+#if os(Linux) || os(Windows)
+let package = Package(
+    name: "ChatView",
+    products: [
+        .library(name: "ChatView", targets: ["ChatView"]),
+    ],
+    dependencies: [
+        // The Markdown parser and the search engine.
+        .package(url: "https://github.com/abra-code/RichText", from: "0.6.2"),
+    ],
+    targets: [
+        .target(
+            name: "ChatView",
+            dependencies: [.product(name: "RichText", package: "RichText")],
+            path: "Sources/ChatView",
+            exclude: [   // the SwiftUI view
+                "ChatDualTranscript.swift",
+                "ChatFindBar.swift",
+                "ChatTranscriptScroller.swift",
+                "ChatView.swift",
+                "ChatViewDiagnostics.swift",
+            ]
+        ),
+        .testTarget(
+            name: "ChatViewTests",
+            dependencies: ["ChatView", .product(name: "RichText", package: "RichText")],
+            path: "Tests/ChatViewTests",
+            exclude: [   // the view's tests
+                "ChatDualSnapshotTests.swift",
+                "ChatTranscriptScrollerTests.swift",
+            ]
+        ),
+    ]
+)
+#else
 let package = Package(
     name: "ChatView",
     platforms: [
@@ -95,3 +133,4 @@ let package = Package(
         .testTarget(name: "ChatViewOpenAITests", dependencies: ["ChatViewOpenAI", "ChatView"], path: "Tests/OpenAITests"),
     ]
 )
+#endif

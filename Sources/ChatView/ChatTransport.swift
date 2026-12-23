@@ -13,7 +13,11 @@
 // ChatTransportFactory are the frozen contract an out-of-module transport builds
 // against. LocalChatTransport / ChatReplyContent stay internal.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Which P2P (v2) conversation affordances a transport backs. The store consults this
 /// before emitting the corresponding command (typing signals, read marks, paging, ...),

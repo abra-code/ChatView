@@ -20,7 +20,11 @@
 // `public` with explicit `public init`s. The render model that never crosses the
 // transport boundary (ChatMessage, ChatItem) stays internal.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// The party a transcript item belongs to. A transport maps its own participants
 /// onto these keys; the JSON `roles` map then resolves each key to a side / label

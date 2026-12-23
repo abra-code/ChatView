@@ -15,7 +15,11 @@
 // optimistically, emits the host-facing ChatHostEvents, and hands a normalized
 // `ChatCommand` to the transport.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 #if canImport(Combine)
 import Combine
 #endif

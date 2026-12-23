@@ -4,7 +4,11 @@
 // ActionUILogger so an ActionUI host adapts with a two-line wrapper, but the component and
 // the transport modules depend only on this.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Severity levels for component logging. Raw values match ActionUI's LoggerLevel so an
 /// adapter is a raw-value passthrough. Lower value = higher severity.

@@ -119,6 +119,22 @@ final class ChatObservationTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    func testObservationsAreKeptInASetOrAnArray() {
+        var cancelled: [String] = []
+        var set: Set<ChatObservation> = []
+        var array: [ChatObservation] = []
+        ChatObservation { cancelled.append("set") }.store(in: &set)
+        ChatObservation { cancelled.append("array") }.store(in: &array)
+        XCTAssertEqual(set.count, 1)
+        XCTAssertEqual(array.count, 1)
+        XCTAssertNotEqual(set.first, array.first)
+        XCTAssertEqual(cancelled, [])
+        array.removeAll()
+        XCTAssertEqual(cancelled, ["array"])
+        set.removeAll()
+        XCTAssertEqual(cancelled, ["array", "set"])
+    }
+
     // MARK: - Apple platforms: Combine, as before
 
     #if canImport(Combine)

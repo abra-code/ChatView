@@ -14,7 +14,11 @@
 // warning. So a configuration that names an unavailable protocol still renders and
 // degrades safely, and there is no compile-time list of known protocol names anywhere.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 @MainActor
 public final class ChatTransportRegistry {

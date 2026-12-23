@@ -7,7 +7,6 @@
 // verified visually in the demo apps), so these tests cover only ActionUIChat's own transport logic.
 
 import XCTest
-import CoreGraphics
 @testable import ChatView
 
 final class ChatReplyContentTests: XCTestCase {
@@ -37,7 +36,7 @@ final class ChatReplyContentTests: XCTestCase {
     // reflow on hydration) and a seeded, stable https URL.
     func testSampleImageIsSeededWithDeclaredSize() throws {
         let image = try XCTUnwrap(ChatReplyContent.sampleImage(seed: "agent-1"))
-        XCTAssertEqual(image.pixelSize, CGSize(width: 480, height: 320))
+        XCTAssertEqual(image.pixelSize, ChatSize(width: 480, height: 320))
         XCTAssertEqual(image.url.scheme, "https")
         XCTAssertTrue(image.url.absoluteString.contains("agent-1"), "the seed should key the URL to a stable image")
     }

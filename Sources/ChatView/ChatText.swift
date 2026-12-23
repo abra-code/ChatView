@@ -5,7 +5,11 @@
 // the views draw these strings, and ChatSearch searches the same ones, so a range it finds is a range
 // into what is on screen.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 // MARK: - Event captions
 
