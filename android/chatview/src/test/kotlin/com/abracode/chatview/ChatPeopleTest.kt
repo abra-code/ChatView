@@ -81,6 +81,8 @@ class ChatPeopleTest {
 
     private fun ChatStore.firstStatus() = (items.first() as ChatItem.Message).message.status
 
+    private fun ChatStore.firstText() = (items.first() as ChatItem.Message).message.text
+
     // --- Sending. ---
 
     @Test
@@ -244,6 +246,118 @@ class ChatPeopleTest {
         store.teardown()
         assertEquals(ChatItem.Message(message("x", "whole")), store.items.last())
         assertEquals(listOf("message x"), entries.filter { it.startsWith("message x") })
+    }
+
+    // --- Streamed events for an item that is there. ---
+
+    private fun waitForFlush() = clock.advanceTimeBy(120)   // it is due after 50 ms
+
+    @Test
+    fun aMessageThatStartsAgainIsWrittenAnewInItsPlace() {
+        val store = makeStore()
+        store.route(ChatEvent.MessageReceived(message("x", "old")))
+        store.route(ChatEvent.MessageStart("x", ChatRole.REMOTE))
+        waitForFlush()
+        assertEquals(listOf("x"), store.items.map { it.id })
+        assertEquals("until the new text comes", "old", store.firstText())
+
+        store.route(ChatEvent.MessageDelta("x", "new"))
+        store.route(ChatEvent.MessageEnd("x", "end_turn"))
+        assertEquals(listOf(ChatItem.Message(message("x", "new"))), store.items.toList())
+    }
+
+    @Test
+    fun aMessageThatStartsAgainAndGetsNoTextKeepsTheOld() {
+        val store = makeStore()
+        store.route(ChatEvent.MessageReceived(message("x", "old")))
+        store.route(ChatEvent.MessageStart("x", ChatRole.REMOTE))
+        store.route(ChatEvent.MessageDelta("y", "another"))   // a flush looks at all that is open
+        waitForFlush()
+        store.route(ChatEvent.MessageEnd("x", null))
+        assertEquals(ChatItem.Message(message("x", "old")), store.items.first())
+    }
+
+    @Test
+    fun textThatComesAfterTheWholeMessageIsDropped() {
+        val store = makeStore()
+        store.route(ChatEvent.MessageStart("x", ChatRole.REMOTE))
+        store.route(ChatEvent.MessageDelta("x", "who"))
+        store.route(ChatEvent.MessageReceived(message("x", "whole")))
+        store.route(ChatEvent.MessageDelta("x", "le"))
+        waitForFlush()
+        store.route(ChatEvent.MessageEnd("x", "end_turn"))
+        assertEquals(listOf(ChatItem.Message(message("x", "whole"))), store.items.toList())
+        assertFalse(store.isStreaming)
+    }
+
+    @Test
+    fun aMessageOrTextWithTheIDOfAnotherKindIsDropped() {
+        val store = makeStore()
+        store.route(ChatEvent.ImageAdded(photo))
+        val told = entries.toList()
+        store.route(ChatEvent.MessageStart("x", ChatRole.AGENT))
+        store.route(ChatEvent.MessageDelta("x", "a"))
+        store.route(ChatEvent.ThoughtDelta("x", "a"))
+        store.route(ChatEvent.MessageEnd("x", "end_turn"))
+        assertEquals(listOf(ChatItem.Image(photo)), store.items.toList())
+        assertEquals(told, entries)
+        assertFalse(store.isStreaming)
+    }
+
+    @Test
+    fun aThoughtThatGoesOnAfterItWasClosedStaysOne() {
+        val store = makeStore()
+        store.route(ChatEvent.ThoughtDelta("t", "one"))
+        store.route(ChatEvent.PermissionRequestEvent(PermissionRequest(id = "p", toolCallID = null, title = "Allow?", options = emptyList())))
+        store.route(ChatEvent.ThoughtDelta("t", " two"))
+        store.route(ChatEvent.MessageStart("m", ChatRole.AGENT))
+        assertEquals(listOf("t", "m"), store.items.map { it.id })
+        val thought = (store.items.first() as ChatItem.Thought).thought
+        assertEquals("one two", thought.text)
+        assertFalse(thought.isStreaming)
+        assertEquals(listOf("thought t", "thought t"), entries)
+    }
+
+    @Test
+    fun anImageOfAnAgentWithAnIDThatIsThereTakesItsPlaceOrIsDropped() {
+        val store = makeStore()
+        store.route(ChatEvent.Image("x", ChatRole.REMOTE, photo.image))
+        store.route(ChatEvent.Image("x", ChatRole.REMOTE, photo.image))
+        assertEquals(listOf(ChatItem.Image(photo)), store.items.toList())
+        assertEquals(listOf("image x"), entries)
+
+        store.route(ChatEvent.MessageReceived(message("m")))
+        store.route(ChatEvent.Image("m", ChatRole.AGENT, photo.image))
+        assertEquals(listOf(ChatItem.Image(photo), ChatItem.Message(message("m"))), store.items.toList())
+        assertEquals(listOf("image x", "message m"), entries)
+    }
+
+    @Test
+    fun aStreamingMessageThatGetsAnotherIDKeepsItsTextAndEnds() {
+        val store = makeStore()
+        store.route(ChatEvent.MessageStart("x", ChatRole.AGENT))
+        store.route(ChatEvent.MessageDelta("x", "one"))
+        store.route(ChatEvent.MessageIDConfirmed(localID = "x", serverID = "y"))
+        waitForFlush()
+        assertEquals("one", store.firstText())
+
+        store.route(ChatEvent.MessageDelta("y", " two"))
+        store.route(ChatEvent.MessageEnd("y", "end_turn"))
+        assertEquals(listOf(ChatItem.Message(message("y", "one two", ChatRole.AGENT))), store.items.toList())
+        assertEquals(listOf("messageIdConfirmed y", "message y"), entries)
+    }
+
+    @Test
+    fun aStreamingMessageThatTheServerHasDeliveredAlreadyLeavesNoTextBehind() {
+        val store = makeStore()
+        store.route(ChatEvent.MessageStart("x", ChatRole.AGENT))
+        store.route(ChatEvent.MessageDelta("x", "half"))
+        store.route(ChatEvent.MessageReceived(message("y", "whole")))
+        store.route(ChatEvent.MessageIDConfirmed(localID = "x", serverID = "y"))
+        store.route(ChatEvent.MessageDelta("x", "new"))   // the old id is free again
+        store.route(ChatEvent.MessageEnd("x", "end_turn"))
+        val expected = listOf(message("y", "whole"), message("x", "new", ChatRole.AGENT))
+        assertEquals(expected.map { ChatItem.Message(it) }, store.items.toList())
     }
 
     // --- Ids. ---

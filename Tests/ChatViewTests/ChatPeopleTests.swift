@@ -112,6 +112,11 @@ final class ChatPeopleTests: XCTestCase {
         return message.status
     }
 
+    private func text(of store: ChatStore, at index: Int = 0) -> String? {
+        guard case .message(let message) = store.items[index] else { return nil }
+        return message.text
+    }
+
     // MARK: - Sending
 
     func testAMessageWithALocalIDWaitsForNoReply() async {
@@ -267,6 +272,111 @@ final class ChatPeopleTests: XCTestCase {
         store.teardown()
         XCTAssertEqual(store.items.last, .message(message("x", "whole")))
         XCTAssertEqual(entries.filter { $0.hasPrefix("message x") }, ["message x"])
+    }
+
+    // MARK: - Streamed events for an item that is there
+
+    private func waitForFlush() async {
+        try? await Task.sleep(nanoseconds: 120_000_000)   // it is due after 50 ms
+    }
+
+    func testAMessageThatStartsAgainIsWrittenAnewInItsPlace() async {
+        let store = makeStore()
+        store.route(.messageReceived(message("x", "old")))
+        store.route(.messageStart(itemID: "x", role: .remote))
+        await waitForFlush()
+        XCTAssertEqual(store.items.map(\.id), ["x"])
+        XCTAssertEqual(text(of: store), "old", "until the new text comes")
+
+        store.route(.messageDelta(itemID: "x", text: "new"))
+        store.route(.messageEnd(itemID: "x", stopReason: "end_turn"))
+        XCTAssertEqual(store.items, [.message(message("x", "new"))])
+    }
+
+    func testAMessageThatStartsAgainAndGetsNoTextKeepsTheOld() async {
+        let store = makeStore()
+        store.route(.messageReceived(message("x", "old")))
+        store.route(.messageStart(itemID: "x", role: .remote))
+        store.route(.messageDelta(itemID: "y", text: "another"))   // a flush looks at all that is open
+        await waitForFlush()
+        store.route(.messageEnd(itemID: "x", stopReason: nil))
+        XCTAssertEqual(store.items.first, .message(message("x", "old")))
+    }
+
+    func testTextThatComesAfterTheWholeMessageIsDropped() async {
+        let store = makeStore()
+        store.route(.messageStart(itemID: "x", role: .remote))
+        store.route(.messageDelta(itemID: "x", text: "who"))
+        store.route(.messageReceived(message("x", "whole")))
+        store.route(.messageDelta(itemID: "x", text: "le"))
+        await waitForFlush()
+        store.route(.messageEnd(itemID: "x", stopReason: "end_turn"))
+        XCTAssertEqual(store.items, [.message(message("x", "whole"))])
+        XCTAssertFalse(store.isStreaming)
+    }
+
+    func testAMessageOrTextWithTheIDOfAnotherKindIsDropped() {
+        let store = makeStore()
+        store.route(.imageAdded(photo))
+        let before = (store.items, entries)
+        store.route(.messageStart(itemID: "x", role: .agent))
+        store.route(.messageDelta(itemID: "x", text: "a"))
+        store.route(.thoughtDelta(itemID: "x", text: "a"))
+        store.route(.messageEnd(itemID: "x", stopReason: "end_turn"))
+        XCTAssertEqual(store.items, before.0)
+        XCTAssertEqual(entries, before.1)
+        XCTAssertFalse(store.isStreaming)
+    }
+
+    func testAThoughtThatGoesOnAfterItWasClosedStaysOne() {
+        let store = makeStore()
+        store.route(.thoughtDelta(itemID: "t", text: "one"))
+        store.route(.permissionRequest(PermissionRequest(id: "p", toolCallID: nil, title: "Allow?", options: [])))
+        store.route(.thoughtDelta(itemID: "t", text: " two"))
+        store.route(.messageStart(itemID: "m", role: .agent))
+        XCTAssertEqual(store.items.map(\.id), ["t", "m"])
+        guard case .thought(let thought) = store.items[0] else { return XCTFail("not a thought") }
+        XCTAssertEqual(thought.text, "one two")
+        XCTAssertFalse(thought.isStreaming)
+        XCTAssertEqual(entries, ["thought t", "thought t"])
+    }
+
+    func testAnImageOfAnAgentWithAnIDThatIsThereTakesItsPlaceOrIsDropped() {
+        let store = makeStore()
+        store.route(.image(itemID: "x", role: .remote, image: photo.image))
+        store.route(.image(itemID: "x", role: .remote, image: photo.image))
+        XCTAssertEqual(store.items, [.image(photo)])
+        XCTAssertEqual(entries, ["image x"])
+
+        store.route(.messageReceived(message("m")))
+        store.route(.image(itemID: "m", role: .agent, image: photo.image))
+        XCTAssertEqual(store.items, [.image(photo), .message(message("m"))])
+        XCTAssertEqual(entries, ["image x", "message m"])
+    }
+
+    func testAStreamingMessageThatGetsAnotherIDKeepsItsTextAndEnds() async {
+        let store = makeStore()
+        store.route(.messageStart(itemID: "x", role: .agent))
+        store.route(.messageDelta(itemID: "x", text: "one"))
+        store.route(.messageIDConfirmed(localID: "x", serverID: "y"))
+        await waitForFlush()
+        XCTAssertEqual(text(of: store), "one")
+
+        store.route(.messageDelta(itemID: "y", text: " two"))
+        store.route(.messageEnd(itemID: "y", stopReason: "end_turn"))
+        XCTAssertEqual(store.items, [.message(message("y", "one two", role: .agent))])
+        XCTAssertEqual(entries, ["messageIdConfirmed y", "message y"])
+    }
+
+    func testAStreamingMessageThatTheServerHasDeliveredAlreadyLeavesNoTextBehind() async {
+        let store = makeStore()
+        store.route(.messageStart(itemID: "x", role: .agent))
+        store.route(.messageDelta(itemID: "x", text: "half"))
+        store.route(.messageReceived(message("y", "whole")))
+        store.route(.messageIDConfirmed(localID: "x", serverID: "y"))
+        store.route(.messageDelta(itemID: "x", text: "new"))   // the old id is free again
+        store.route(.messageEnd(itemID: "x", stopReason: "end_turn"))
+        XCTAssertEqual(store.items, [.message(message("y", "whole")), .message(message("x", "new", role: .agent))])
     }
 
     // MARK: - Ids

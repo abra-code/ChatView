@@ -1005,7 +1005,18 @@ final class ChatStore: ObservableObject {
         case .messageStart(let itemID, let role):
             finalizeOpenThoughts()
             guard generation == transportGeneration else { return }
-            items.append(.message(ChatMessage(id: itemID, role: role, text: "", isStreaming: true)))
+            if let index = anyItemIndex(itemID) {
+                // The same message once more. It is written anew in its place, as two rows with one id would
+                // share the text. Its text stays until the new one comes.
+                guard case .message(var message) = items[index] else {
+                    logger.log("Chat: a message starts with the id '\(itemID)' of another kind of item; ignoring", .verbose)
+                    return
+                }
+                message.isStreaming = true
+                items[index] = .message(message)
+            } else {
+                items.append(.message(ChatMessage(id: itemID, role: role, text: "", isStreaming: true)))
+            }
             streamBuffers[itemID] = ""
             if role != .local {
                 isStreaming = true
@@ -1015,6 +1026,8 @@ final class ChatStore: ObservableObject {
             if streamBuffers[itemID] != nil {
                 streamBuffers[itemID]? += text
                 scheduleFlush()
+            } else if anyItemIndex(itemID) != nil {
+                logger.log("Chat: text for '\(itemID)', which is complete; ignoring", .verbose)
             } else {
                 // A delta with no prior start: open an agent message implicitly.
                 items.append(.message(ChatMessage(id: itemID, role: .agent, text: "", isStreaming: true)))
@@ -1032,6 +1045,17 @@ final class ChatStore: ObservableObject {
             }
             if streamBuffers[itemID] != nil {
                 streamBuffers[itemID]? += text
+            } else if let index = anyItemIndex(itemID) {
+                // A thought has no end of its own. This one was closed by something else, a permission request
+                // for example, and goes on now.
+                guard case .thought(var thought) = items[index] else {
+                    logger.log("Chat: a thought has the id '\(itemID)' of another kind of item; ignoring", .verbose)
+                    return
+                }
+                thought.isStreaming = true
+                items[index] = .thought(thought)
+                streamBuffers[itemID] = thought.text + text
+                isStreaming = true
             } else {
                 items.append(.thought(ChatMessage(id: itemID, role: .agent, text: "", isStreaming: true)))
                 streamBuffers[itemID] = text
@@ -1130,10 +1154,7 @@ final class ChatStore: ObservableObject {
             configOptions = options
 
         case .image(let itemID, let role, let image):
-            let item = ChatImageItem(id: itemID, role: role, image: image)
-            items.append(.image(item))
-            emit(.messageFinalized)
-            fireEntry(type: "image", id: itemID, data: ChatItem.image(item))
+            receive(.image(ChatImageItem(id: itemID, role: role, image: image)), type: "image")
 
         case .imageAdded(let item):
             receive(.image(item), type: "image")
@@ -1733,7 +1754,8 @@ final class ChatStore: ObservableObject {
             guard let index = messageIndex(itemID) else {
                 continue
             }
-            if streamingText(at: index) != text {
+            // Empty: its message has started again, and the old text stays until the new one comes.
+            if !text.isEmpty, streamingText(at: index) != text {
                 mutateStreamingText(at: index) { $0.text = text }
             }
         }
@@ -1875,7 +1897,7 @@ final class ChatStore: ObservableObject {
         }
         let finalText = streamBuffers.removeValue(forKey: itemID)
         mutateStreamingText(at: index) {
-            if let finalText {
+            if let finalText, !finalText.isEmpty {
                 $0.text = finalText
             }
             $0.isStreaming = false
@@ -1973,8 +1995,7 @@ final class ChatStore: ObservableObject {
             advanceLocalCounter(past: [item])
         }
         if case .message = item {
-            // What had arrived in pieces under this id must not replace the whole message. Also for a new
-            // one: the message that was streaming may have got another id from the server since.
+            // What had arrived in pieces under this id must not replace the whole message.
             streamBuffers[item.id] = nil
         }
         let generation = transportGeneration
@@ -2002,6 +2023,8 @@ final class ChatStore: ObservableObject {
             logger.log("Chat messageIDConfirmed for unknown/optimistic id '\(localID)'; ignoring", .verbose)
             return
         }
+        // The text that is still arriving goes with the message, or away with it.
+        let buffered = streamBuffers.removeValue(forKey: localID)
         if let existing = anyItemIndex(serverID), existing != index {
             items.remove(at: index)   // server already delivered this as its own item; drop the optimistic duplicate
             // Still fire the confirmation so a persisting host renames its optimistic `localID` row onto the
@@ -2011,6 +2034,7 @@ final class ChatStore: ObservableObject {
             return
         }
         items[index] = .message(message.reidentified(serverID))
+        streamBuffers[serverID] = buffered
         advanceLocalCounter(past: [items[index]])   // a server may count "user-2" too
         fireEntry(type: "messageIdConfirmed", id: serverID, data: MessageIDConfirmation(localID: localID, serverID: serverID))
     }

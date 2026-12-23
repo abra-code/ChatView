@@ -942,7 +942,19 @@ internal class ChatStore(
             is ChatEvent.MessageStart -> {
                 finalizeOpenThoughts()
                 if (generation != transportGeneration) return
-                _items.add(ChatItem.Message(ChatMessage(id = event.itemID, role = event.role, text = "", isStreaming = true)))
+                val index = anyItemIndex(event.itemID)
+                if (index == null) {
+                    _items.add(ChatItem.Message(ChatMessage(id = event.itemID, role = event.role, text = "", isStreaming = true)))
+                } else {
+                    // The same message once more. It is written anew in its place, as two rows with one id would share the
+                    // text and crash the list. Its text stays until the new one comes.
+                    val existing = items[index] as? ChatItem.Message
+                    if (existing == null) {
+                        logger.log("Chat: a message starts with the id '${event.itemID}' of another kind of item; ignoring", ChatLogLevel.VERBOSE)
+                        return
+                    }
+                    _items[index] = ChatItem.Message(existing.message.copy(isStreaming = true))
+                }
                 streamBuffers[event.itemID] = ""
                 if (event.role != ChatRole.LOCAL) {
                     isStreaming = true
@@ -953,6 +965,8 @@ internal class ChatStore(
                 if (streamBuffers[event.itemID] != null) {
                     streamBuffers[event.itemID] = streamBuffers[event.itemID] + event.text
                     scheduleFlush()
+                } else if (anyItemIndex(event.itemID) != null) {
+                    logger.log("Chat: text for '${event.itemID}', which is complete; ignoring", ChatLogLevel.VERBOSE)
                 } else {
                     // A delta with no prior start: open an agent message implicitly.
                     _items.add(ChatItem.Message(ChatMessage(id = event.itemID, role = ChatRole.AGENT, text = "", isStreaming = true)))
@@ -970,8 +984,20 @@ internal class ChatStore(
                 if (config.surfaces.thoughts == ChatConfiguration.SurfaceMode.HIDDEN) {
                     return
                 }
+                val index = anyItemIndex(event.itemID)
                 if (streamBuffers[event.itemID] != null) {
                     streamBuffers[event.itemID] = streamBuffers[event.itemID] + event.text
+                } else if (index != null) {
+                    // A thought has no end of its own. This one was closed by something else, a permission request for
+                    // example, and goes on now.
+                    val existing = items[index] as? ChatItem.Thought
+                    if (existing == null) {
+                        logger.log("Chat: a thought has the id '${event.itemID}' of another kind of item; ignoring", ChatLogLevel.VERBOSE)
+                        return
+                    }
+                    _items[index] = ChatItem.Thought(existing.thought.copy(isStreaming = true))
+                    streamBuffers[event.itemID] = existing.thought.text + event.text
+                    isStreaming = true
                 } else {
                     _items.add(ChatItem.Thought(ChatMessage(id = event.itemID, role = ChatRole.AGENT, text = "", isStreaming = true)))
                     streamBuffers[event.itemID] = event.text
@@ -1070,10 +1096,7 @@ internal class ChatStore(
             }
 
             is ChatEvent.Image -> {
-                val item = ChatItem.Image(ChatImageItem(id = event.itemID, role = event.role, image = event.image))
-                _items.add(item)
-                emit(ChatHostEvent.MessageFinalized)
-                fireEntry("image", event.itemID) { itemElement(item) }
+                receive(ChatItem.Image(ChatImageItem(id = event.itemID, role = event.role, image = event.image)), "image")
             }
 
             is ChatEvent.ImageAdded -> {
@@ -1519,7 +1542,8 @@ internal class ChatStore(
         flushJob = null
         for ((itemID, text) in streamBuffers) {
             val index = messageIndex(itemID) ?: continue
-            if (streamingText(index) != text) {
+            // Empty: its message has started again, and the old text stays until the new one comes.
+            if (text.isNotEmpty() && streamingText(index) != text) {
                 mutateStreamingText(index) { it.copy(text = text) }
             }
         }
@@ -1621,7 +1645,7 @@ internal class ChatStore(
     /** Applies the message's buffered text, clears its streaming flag and fires its entry. */
     private fun closeStreamingMessage(index: Int) {
         val finalText = streamBuffers.remove(items[index].id)
-        mutateStreamingText(index) { it.copy(text = finalText ?: it.text, isStreaming = false) }
+        mutateStreamingText(index) { it.copy(text = finalText?.ifEmpty { null } ?: it.text, isStreaming = false) }
         val finalized = items[index] as? ChatItem.Message ?: return
         fireEntry("message", finalized.id) { itemElement(finalized) }
     }
@@ -1707,8 +1731,7 @@ internal class ChatStore(
             advanceLocalCounter(listOf(item))
         }
         if (item is ChatItem.Message) {
-            // What had arrived in pieces under this id must not replace the whole message. Also for a new one: the
-            // message that was streaming may have got another id from the server since.
+            // What had arrived in pieces under this id must not replace the whole message.
             streamBuffers.remove(item.id)
         }
         val generation = transportGeneration
@@ -1736,6 +1759,8 @@ internal class ChatStore(
             logger.log("Chat messageIDConfirmed for unknown/optimistic id '$localID'; ignoring", ChatLogLevel.VERBOSE)
             return
         }
+        // The text that is still arriving goes with the message, or away with it.
+        val buffered = streamBuffers.remove(localID)
         val existing = anyItemIndex(serverID)
         if (existing != null && existing != index) {
             _items.removeAt(index)   // server already delivered this as its own item; drop the optimistic duplicate
@@ -1746,6 +1771,9 @@ internal class ChatStore(
             return
         }
         _items[index] = ChatItem.Message(message.copy(id = serverID))
+        if (buffered != null) {
+            streamBuffers[serverID] = buffered
+        }
         advanceLocalCounter(listOf(items[index]))   // a server may count "user-2" too
         fireEntry("messageIdConfirmed", serverID) {
             chatJson.encodeToJsonElement(MessageIDConfirmation.serializer(), MessageIDConfirmation(localID, serverID))
