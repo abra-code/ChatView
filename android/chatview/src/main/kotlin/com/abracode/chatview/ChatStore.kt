@@ -25,10 +25,12 @@ import com.abracode.richtext.search.RichTextSearchOptions
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -133,6 +135,9 @@ internal class ChatStore(
 
     // Config-injection seam (states["config"]).
     private var didConfigure = false
+    // One re-configuration at a time: a config the host injects from inside one is held until it is done.
+    private var isReconfiguring = false
+    private var heldConfigInjection: Any? = null
     private var resolvedTransportConfig: ChatTransportConfig? = null
     private var configCancellable: Cancellable? = null
 
@@ -257,13 +262,46 @@ internal class ChatStore(
 
     /**
      * Handles a host-injected operational config. Builds the transport the FIRST time the config resolves to a
-     * viable one; after that an IDENTICAL config is ignored while a DIFFERENT viable one RE-CONFIGURES (tear down +
-     * attach + re-prime). A not-yet-viable config neither builds nor re-configures. Internal so tests can drive it.
+     * viable one; after that an IDENTICAL config is ignored while a DIFFERENT viable one RE-CONFIGURES (close the turn
+     * in flight + tear down + attach + re-prime). A not-yet-viable config neither builds nor re-configures. Internal so
+     * tests can drive it.
      */
     fun reconcileConfig(raw: Any?) {
         if (config.readOnly) {
             return
         }
+        // Applying a config fires entries, which reach the host inline, and a host that answers by writing any state
+        // gets this channel re-delivered. Handled right there, the inner call would attach a transport that the outer
+        // one then replaces. So the value is held, and not dropped: it may name a config newer than the one being
+        // applied. When it does not, the dedup discards it below.
+        if (isReconfiguring) {
+            logger.log("Chat config re-injected during a re-configuration; holding it until this one finishes", ChatLogLevel.VERBOSE)
+            heldConfigInjection = raw
+            return
+        }
+        isReconfiguring = true
+        try {
+            applyTransportConfig(raw)
+            // A loop and not recursion, with a limit: a host that answers every entry with a config it has never sent
+            // before would otherwise never come to rest.
+            var applied = 0
+            while (true) {
+                val held = heldConfigInjection ?: break
+                heldConfigInjection = null
+                applied += 1
+                if (applied > MAX_HELD_CONFIG_INJECTIONS) {
+                    logger.log("Chat config kept changing during its own re-configuration; ignoring further injections", ChatLogLevel.WARNING)
+                    break
+                }
+                applyTransportConfig(held)
+            }
+        } finally {
+            isReconfiguring = false
+        }
+    }
+
+    /** Applies one config. Only reconcileConfig calls this; it keeps two of these from overlapping. */
+    private fun applyTransportConfig(raw: Any?) {
         val parsed = parseTransportConfig(raw) ?: return   // no config object yet - stay inert
         val (protocolName, transportSettings) = parsed
         // Dedup: the resolved config only re-applies when it actually CHANGED.
@@ -287,6 +325,10 @@ internal class ChatStore(
             logger.log("Chat config changed; re-configuring the transport (protocol '$protocolName')", ChatLogLevel.VERBOSE)
             eventJob?.cancel()
             eventJob = null
+            // First close the turn this interrupts. The host cannot see that one is in flight, and its agent is about
+            // to be stopped, so no MessageEnd is coming. Without this, text the user has already read would leave the
+            // screen, fire no entry, and be missing from what the new transport is primed with.
+            closeInterruptedTurn("The conversation was handed to another agent before this finished.")
             streamBuffers.clear()
             _pendingPermissions.clear()
             isStreaming = false
@@ -331,12 +373,21 @@ internal class ChatStore(
         sessionInfo = null
         // Seed the new transport's wire history from any already-restored items (applying the last prime directive).
         primeTransportFromItems()
-        eventJob = scope.launch {
+        // Lazy, so eventJob is set before the job runs. On Main.immediate it runs inline, and an event it routes can make
+        // the host inject a config, which has to find this job to cancel it.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             transport.start()
             for (event in transport.events) {
+                // Receiving an event that is already queued does not check for cancellation. This transport may have
+                // been abandoned while the previous event was routed, and the store now belongs to the next one.
+                if (!isActive) {
+                    break
+                }
                 route(event)
             }
         }
+        eventJob = job
+        job.start()
     }
 
     /**
@@ -602,6 +653,9 @@ internal class ChatStore(
         searchCancellable = null
         configCancellable?.cancel()
         configCancellable = null
+        // As in a re-configuration: nothing will end the turn in flight, and the store outlives the view, so the user
+        // comes back to these items and start() primes the rebuilt transport from them.
+        closeInterruptedTurn("The conversation was closed before this finished.")
         streamBuffers.clear()
         _pendingPermissions.clear()
         scheduler.cancel(readMarkKey)
@@ -782,33 +836,7 @@ internal class ChatStore(
             }
 
             is ChatEvent.MessageEnd -> {
-                // Final flush is immediate (do not wait for the coalescing tick), then finalize.
-                finalizeOpenThoughts()
-                val finalText = streamBuffers[event.itemID]
-                streamBuffers.remove(event.itemID)
-                val index = messageIndex(event.itemID)
-                if (index != null) {
-                    mutateStreamingText(index) {
-                        var m = it
-                        if (finalText != null) {
-                            m = m.copy(text = finalText)
-                        }
-                        m.copy(isStreaming = false)
-                    }
-                    (items[index] as? ChatItem.Message)?.let { finalized ->
-                        fireEntry("message", event.itemID) { itemElement(ChatItem.Message(finalized.message)) }
-                    }
-                }
-                emit(ChatHostEvent.MessageFinalized)
-                // A null stopReason closes only this message (a segmented transport). A non-null stopReason ends the
-                // whole turn: streaming clears and any abandoned permission is moot.
-                val stopReason = event.stopReason
-                if (stopReason != null) {
-                    isStreaming = false
-                    awaitingReply = false
-                    _pendingPermissions.clear()
-                    trackContextAfterTurn(stopReason)
-                }
+                finalizeMessage(event.itemID, event.stopReason)
             }
 
             is ChatEvent.ThoughtDelta -> {
@@ -1240,22 +1268,107 @@ internal class ChatStore(
         }
     }
 
-    /** Closes every still-streaming thought: applies its buffered text and clears the streaming flag. */
-    private fun finalizeOpenThoughts() {
-        for (index in items.indices) {
-            val thoughtItem = items[index] as? ChatItem.Thought ?: continue
-            if (!thoughtItem.thought.isStreaming) {
+    /**
+     * Closes every item a turn left open when its agent is being stopped (a re-configuration, or teardown) and no
+     * terminal event is coming. Streaming thoughts and messages keep their buffered text; unfinished tool calls fail
+     * with [reason]. Each fires its entry.
+     *
+     * In transcript order, because a persisting host keeps entries in the order it first sees them.
+     *
+     * The ids are collected first, and each item is found and checked again before it is closed: fireEntry calls the
+     * host, which can replace the items meanwhile. A saved index could then name another item, and a tool call the
+     * restore brought back completed would be marked failed.
+     *
+     * The turn-end bookkeeping is left to the callers and attach(): it must run once, not once per item.
+     */
+    private fun closeInterruptedTurn(reason: String) {
+        for (id in items.filter(::isOpen).map { it.id }) {
+            val index = items.indexOfFirst { it.id == id && isOpen(it) }
+            if (index < 0) {
                 continue
             }
-            var thought = thoughtItem.thought
-            val buffered = streamBuffers.remove(thought.id)
-            if (buffered != null) {
-                thought = thought.copy(text = buffered)
+            when (val item = items[index]) {
+                is ChatItem.Thought -> closeThought(index)
+                is ChatItem.Message -> {
+                    closeStreamingMessage(index)
+                    emit(ChatHostEvent.MessageFinalized)
+                }
+                is ChatItem.ToolCall -> {
+                    val call = item.call.copy(
+                        status = ToolCallModel.Status.FAILED,
+                        contentText = item.call.contentText.ifEmpty { reason },
+                    )
+                    _items[index] = ChatItem.ToolCall(call)
+                    fireEntryForCompletedToolCall(call)
+                }
+                else -> {}
             }
-            thought = thought.copy(isStreaming = false)
-            _items[index] = ChatItem.Thought(thought)
-            fireEntry("thought", thought.id) { itemElement(ChatItem.Thought(thought)) }
         }
+        refreshFindIfNeeded()
+    }
+
+    /** Whether the item still waits for its turn to finish it. */
+    private fun isOpen(item: ChatItem): Boolean = when (item) {
+        is ChatItem.Thought -> item.thought.isStreaming
+        // The buffer counts too: it can hold text the coalescing tick has not applied yet.
+        is ChatItem.Message -> item.message.isStreaming || streamBuffers[item.message.id] != null
+        is ChatItem.ToolCall ->
+            item.call.status == ToolCallModel.Status.PENDING || item.call.status == ToolCallModel.Status.IN_PROGRESS
+        else -> false
+    }
+
+    /**
+     * Ends one message. A null [stopReason] closes only this message (a segmented transport puts tool calls between
+     * messages of one turn). A non-null one ends the whole turn: streaming clears and an abandoned permission is moot.
+     */
+    private fun finalizeMessage(itemID: String, stopReason: String?) {
+        // Final flush is immediate (do not wait for the coalescing tick), then finalize.
+        finalizeOpenThoughts()
+        val index = messageIndex(itemID)
+        if (index != null) {
+            closeStreamingMessage(index)
+        } else {
+            streamBuffers.remove(itemID)
+        }
+        emit(ChatHostEvent.MessageFinalized)
+        if (stopReason != null) {
+            isStreaming = false
+            awaitingReply = false
+            _pendingPermissions.clear()
+            trackContextAfterTurn(stopReason)
+        }
+    }
+
+    /** Applies the message's buffered text, clears its streaming flag and fires its entry. */
+    private fun closeStreamingMessage(index: Int) {
+        val finalText = streamBuffers.remove(items[index].id)
+        mutateStreamingText(index) { it.copy(text = finalText ?: it.text, isStreaming = false) }
+        val finalized = items[index] as? ChatItem.Message ?: return
+        fireEntry("message", finalized.id) { itemElement(finalized) }
+    }
+
+    /**
+     * Closes every still-streaming thought. A thought has no end event: it ends when the next item begins, or when
+     * the turn ends.
+     */
+    private fun finalizeOpenThoughts() {
+        for (index in items.indices) {
+            closeThought(index)
+        }
+    }
+
+    /**
+     * Closes one streaming thought: applies its buffered text, clears the flag and fires its entry. Does nothing for
+     * any other item, or for an index that is gone because the host replaced the items during a sweep.
+     */
+    private fun closeThought(index: Int) {
+        var thought = (items.getOrNull(index) as? ChatItem.Thought)?.thought ?: return
+        if (!thought.isStreaming) {
+            return
+        }
+        thought = thought.copy(text = streamBuffers.remove(thought.id) ?: thought.text, isStreaming = false)
+        _items[index] = ChatItem.Thought(thought)
+        fireEntry("thought", thought.id) { itemElement(ChatItem.Thought(thought)) }
     }
 
     // MARK: - Helpers
@@ -1627,6 +1740,9 @@ internal class ChatStore(
         val findTypingDebounce: Duration = 150.milliseconds
         private const val findQueryDebounceKey = "find.query"
         private const val readMarkKey = "readmark"
+
+        /** How many held configs one re-configuration applies before it gives up on a host that keeps sending new ones. */
+        private const val MAX_HELD_CONFIG_INJECTIONS = 8
         private fun typingExpiryKey(senderKey: String) = "typing.expire.$senderKey"
     }
 }
