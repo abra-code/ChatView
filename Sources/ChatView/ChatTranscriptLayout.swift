@@ -284,13 +284,14 @@ enum ChatTranscriptLayout {
     static let defaultRunWindow: TimeInterval = 60
 
     /// Computes run positions and day-separator flags for a transcript. `window` is the run
-    /// grouping window; `calendar` decides day boundaries (injectable for tests).
+    /// grouping window. Day boundaries are the user's, or `calendar`'s in the tests.
     static func layout(_ inputs: [Input],
                        window: TimeInterval = defaultRunWindow,
-                       calendar: Calendar = .current) -> [Info] {
+                       calendar: Calendar? = nil) -> [Info] {
+        let isSameDay = calendar.map { calendar in { calendar.isDate($0, inSameDayAs: $1) } } ?? ChatDateFormat.sameDayTest()
         var infos = inputs.map { _ in Info(isFirstInRun: true, isLastInRun: true, startsNewDay: false) }
         guard inputs.count > 1 else {
-            return finishDaySeparators(inputs, &infos, calendar: calendar)
+            return finishDaySeparators(inputs, &infos, isSameDay: isSameDay)
         }
         for index in 1..<inputs.count {
             let previous = inputs[index - 1]
@@ -301,18 +302,19 @@ enum ChatTranscriptLayout {
             infos[index].isFirstInRun = !sameRun
             infos[index - 1].isLastInRun = !sameRun
         }
-        return finishDaySeparators(inputs, &infos, calendar: calendar)
+        return finishDaySeparators(inputs, &infos, isSameDay: isSameDay)
     }
 
     /// Marks each item whose timestamp falls on a later calendar day than the previous TIMESTAMPED
     /// item; the first timestamped item gets no leading separator (separators go BETWEEN items).
-    private static func finishDaySeparators(_ inputs: [Input], _ infos: inout [Info], calendar: Calendar) -> [Info] {
+    private static func finishDaySeparators(_ inputs: [Input], _ infos: inout [Info],
+                                            isSameDay: (Date, Date) -> Bool) -> [Info] {
         var lastTimestamp: Date?
         for index in inputs.indices {
             guard let timestamp = inputs[index].timestamp else {
                 continue
             }
-            if let last = lastTimestamp, !calendar.isDate(timestamp, inSameDayAs: last) {
+            if let last = lastTimestamp, !isSameDay(timestamp, last) {
                 infos[index].startsNewDay = true
             }
             lastTimestamp = timestamp

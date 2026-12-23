@@ -16,8 +16,8 @@ public struct ChatDateHost: Sendable {
     /// The date as the user's language writes it, in the user's time zone: a medium date ("Jul 10, 2026"), a short
     /// time ("3:00 PM"), or both.
     public var text: @Sendable (_ date: Date, _ showsDate: Bool, _ showsTime: Bool) -> String
-    /// The user's offset from GMT at that date, in seconds east, daylight saving included. It decides which
-    /// messages are from "Today" and "Yesterday", so it must be for the zone `text` writes in.
+    /// The user's offset from GMT at that date, in seconds east, daylight saving included. It decides where
+    /// a day begins and what is "Today" and "Yesterday", so it must be for the zone `text` writes in.
     public var secondsFromGMT: @Sendable (_ date: Date) -> Int
 
     public init(text: @escaping @Sendable (_ date: Date, _ showsDate: Bool, _ showsTime: Bool) -> String,
@@ -61,13 +61,19 @@ enum ChatPlainDate {
 
     /// "Today" or "Yesterday" as of `now`, each date in its own offset from GMT; nil for any other day.
     static func relativeDay(_ date: Date, now: Date, secondsFromGMT: (Date) -> Int) -> String? {
-        func day(_ moment: Date) -> Double {
-            ((moment.timeIntervalSince1970 + Double(secondsFromGMT(moment))) / 86_400).rounded(.down)
-        }
-        switch day(now) - day(date) {
+        switch day(now, secondsFromGMT) - day(date, secondsFromGMT) {
         case 0:  return "Today"
         case 1:  return "Yesterday"
         default: return nil
         }
+    }
+
+    static func isSameDay(_ first: Date, _ second: Date, secondsFromGMT: (Date) -> Int) -> Bool {
+        day(first, secondsFromGMT) == day(second, secondsFromGMT)
+    }
+
+    /// Days since 1970-01-01 on the user's clock.
+    private static func day(_ date: Date, _ secondsFromGMT: (Date) -> Int) -> Double {
+        ((date.timeIntervalSince1970 + Double(secondsFromGMT(date))) / 86_400).rounded(.down)
     }
 }

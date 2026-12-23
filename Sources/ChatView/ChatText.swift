@@ -161,6 +161,12 @@ enum ChatDateFormat {
         return nil
     }
 
+    /// Whether two dates are on one day for the user. A closure, so a whole transcript asks for the calendar once.
+    static func sameDayTest() -> (Date, Date) -> Bool {
+        let calendar = Calendar.current
+        return { calendar.isDate($0, inSameDayAs: $1) }
+    }
+
     private static let timeFormatter = formatter(date: .none, time: .short)
     private static let dayFormatter = formatter(date: .medium, time: .none)
     private static let dateAndTimeFormatter = formatter(date: .medium, time: .short)
@@ -194,6 +200,12 @@ enum ChatDateFormat {
 
     private static func relativeDay(_ date: Date) -> String? {
         ChatPlainDate.relativeDay(date, now: Date(), secondsFromGMT: ChatDateHost.current?.secondsFromGMT ?? { _ in 0 })
+    }
+
+    /// Whether two dates are on one day for the user. A closure, so a whole transcript asks for the host once.
+    static func sameDayTest() -> (Date, Date) -> Bool {
+        let secondsFromGMT = ChatDateHost.current?.secondsFromGMT ?? { _ in 0 }
+        return { ChatPlainDate.isSameDay($0, $1, secondsFromGMT: secondsFromGMT) }
     }
     #endif
 }

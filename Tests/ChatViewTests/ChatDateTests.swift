@@ -30,6 +30,12 @@ final class ChatDateTests: XCTestCase {
         XCTAssertEqual(ChatPlainDate.relativeDay(at("2026-07-10T23:59:59Z"), now: now, secondsFromGMT: { _ in 0 }), "Yesterday")
     }
 
+    func testSameDayFollowsTheOffset() {
+        let evening = at("2026-07-10T23:00:00Z"), night = at("2026-07-11T01:00:00Z")
+        XCTAssertFalse(ChatPlainDate.isSameDay(evening, night, secondsFromGMT: { _ in 0 }))
+        XCTAssertTrue(ChatPlainDate.isSameDay(evening, night, secondsFromGMT: { _ in -8 * 3600 }))
+    }
+
     #if canImport(Darwin)
     func testRelativeDayMatchesCalendarAcrossClockChanges() throws {
         var calendar = Calendar(identifier: .gregorian)
@@ -46,9 +52,20 @@ final class ChatDateTests: XCTestCase {
                         : calendar.isDate(date, inSameDayAs: yesterday) ? "Yesterday" : nil
                     XCTAssertEqual(ChatPlainDate.relativeDay(date, now: now, secondsFromGMT: { zone.secondsFromGMT(for: $0) }),
                                    expected, "\(date) as of \(now)")
+                    XCTAssertEqual(ChatPlainDate.isSameDay(date, now, secondsFromGMT: { zone.secondsFromGMT(for: $0) }),
+                                   calendar.isDate(date, inSameDayAs: now), "\(date) and \(now)")
                 }
             }
         }
+    }
+
+    func testDaySeparatorsFollowTheUsersCalendar() {
+        let noon = Calendar.current.startOfDay(for: at("2026-07-10T12:00:00Z")).addingTimeInterval(12 * 3600)
+        let hours: [Double] = [0, 11, 13, 36, 37]
+        let inputs = hours.map {
+            ChatTranscriptLayout.Input(senderKey: "a", groupable: true, timestamp: noon.addingTimeInterval($0 * 3600))
+        }
+        XCTAssertEqual(ChatTranscriptLayout.layout(inputs).map(\.startsNewDay), [false, false, true, true, false])
     }
 
     func testDatesAreDateFormatters() {
