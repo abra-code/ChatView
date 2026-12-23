@@ -11,6 +11,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 
 /** RFC 3339 timestamp parsing, shared by the store and the view. The wire form is a String (cross-platform). */
@@ -32,6 +33,12 @@ object ChatTimestamp {
         parseWith(isoFractional, string)?.let { return it }
         return parseWith(isoPlain, string)
     }
+
+    /**
+     * The wire form of a moment: RFC 3339 in UTC to the second ("2026-08-21T06:55:12Z"). It is the form a host's own
+     * stamps take, so a line the store stamps looks like one the host stamps.
+     */
+    fun format(instant: Instant): String = instant.truncatedTo(ChronoUnit.SECONDS).toString()
 
     private fun parseWith(formatter: DateTimeFormatter, string: String): Instant? =
         runCatching { OffsetDateTime.parse(string, formatter).toInstant() }.getOrNull()

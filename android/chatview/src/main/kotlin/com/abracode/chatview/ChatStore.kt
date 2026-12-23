@@ -35,7 +35,9 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -60,6 +62,30 @@ fun interface Cancellable {
 interface ChatContentSource {
     fun observeChatContent(handler: (Any?) -> Unit): Cancellable
     fun observeChatConfig(handler: (Any?) -> Unit): Cancellable
+
+    /**
+     * Observes the append channel: one ChatItem JSON at a time, added to the END of the transcript on screen. The
+     * content channel cannot do this, because it replaces the whole transcript and primes the agent again.
+     *
+     * Like the content channel it fires no entry: the host already has what it appends. An item whose id is already in
+     * the transcript is ignored. Defaulted to a channel that never delivers.
+     */
+    fun observeChatAppend(handler: (Any?) -> Unit): Cancellable = Cancellable { }
+
+    /**
+     * Observes the lead channel: items HELD until the user sends, then placed in front of that message - for example a
+     * marker naming the model that is about to answer. A host learns of a message only when it is already on screen, so
+     * appending would put the marker under it; and a marker shown earlier would announce an answer to a conversation
+     * the user only opened to read.
+     *
+     * The value is one ChatItem JSON per line and is the WHOLE waiting list: a new value replaces the old one, and an
+     * empty one means nothing is waiting.
+     *
+     * A placed item fires no entry of its own. The entry of the message it leads carries it under `lead`, as placed.
+     * An item without a timestamp is stamped with the moment it is placed, which only the store knows.
+     * Defaulted to a channel that never delivers.
+     */
+    fun observeChatLead(handler: (Any?) -> Unit): Cancellable = Cancellable { }
 
     /**
      * Observes the search channel: a query String for the transcript find. A non-empty value runs the search,
@@ -148,6 +174,22 @@ internal class ChatStore(
     // Session transcript seam: restore-in + incremental per-entry persistence.
     private var lastLoadedContent: ChatTranscript? = null
     private var contentCancellable: Cancellable? = null
+    private var appendCancellable: Cancellable? = null
+    // The ids added through the append channel. The channel delivers its current value again after a reappearance and on
+    // unrelated state changes, and must not add it twice.
+    private val appendedItemIDs = mutableSetOf<String>()
+    private var leadCancellable: Cancellable? = null
+    // What waits for the next message: the host's current list without what was already placed.
+    private var leadItems: List<ChatItem> = emptyList()
+    // The ids already placed. A restore does not clear these, unlike appendedItemIDs: the lead channel keeps its value
+    // after the send that used it, and delivering it again would put the same item in front of the next message too.
+    private val placedLeadIDs = mutableSetOf<String>()
+    // The last value each channel rejected, so a bad value delivered again warns once.
+    private var lastRejectedAppend: String? = null
+    private var lastRejectedLead: String? = null
+
+    /** The moment a held item is stamped with when it is placed; a test sets it. */
+    var now: () -> Instant = { Instant.now() }
     private var searchCancellable: Cancellable? = null
 
     // Transcript find: the bar's state (query, hits, cursor). Recomputed when the query changes and when the
@@ -229,6 +271,19 @@ internal class ChatStore(
         if (contentCancellable == null) {
             contentSource?.let { source ->
                 contentCancellable = source.observeChatContent { newContent -> reconcileRestoredContent(newContent) }
+            }
+        }
+
+        // Append and lead, in readOnly too: a history viewer may show a marker about its conversation, and neither
+        // channel touches a transport. With no composer, a held item simply stays held.
+        if (appendCancellable == null) {
+            contentSource?.let { source ->
+                appendCancellable = source.observeChatAppend { value -> reconcileAppendedItem(value) }
+            }
+        }
+        if (leadCancellable == null) {
+            contentSource?.let { source ->
+                leadCancellable = source.observeChatLead { value -> reconcileLeadItems(value) }
             }
         }
 
@@ -450,6 +505,8 @@ internal class ChatStore(
      * and the transport's replies capability allow it. A readReceipts transport starts the message at sending.
      */
     fun send(text: String, replyTo: String? = null) {
+        // Before the deferred sync, so a placed item the agent must know about is part of what that sync primes.
+        val placed = placeLeadItems()
         syncDeferredContext()
         localCounter += 1
         val itemID = "user-$localCounter"
@@ -462,7 +519,7 @@ internal class ChatStore(
         refreshFindIfNeeded()
         emit(ChatHostEvent.Send)
         emit(ChatHostEvent.MessageFinalized)
-        fireEntry("message", itemID) { itemElement(ChatItem.Message(message)) }
+        fireEntry("message", itemID, lead = placed) { itemElement(ChatItem.Message(message)) }
         // Enter the awaiting-reply state until the terminal messageEnd / error (or a restore).
         awaitingReply = true
         val transport = this.transport
@@ -656,6 +713,10 @@ internal class ChatStore(
         eventJob = null
         contentCancellable?.cancel()
         contentCancellable = null
+        appendCancellable?.cancel()
+        appendCancellable = null
+        leadCancellable?.cancel()
+        leadCancellable = null
         searchCancellable?.cancel()
         searchCancellable = null
         configCancellable?.cancel()
@@ -1075,6 +1136,132 @@ internal class ChatStore(
         }
     }
 
+    // MARK: - Append and lead channels
+
+    /** True for a value that says "nothing here", as opposed to one that cannot be read. */
+    private fun isEmptyContent(value: Any?): Boolean = when (value) {
+        null, JsonNull -> true
+        is String -> value.isBlank()
+        is ByteArray -> value.isEmpty()
+        else -> false
+    }
+
+    // Bytes by size and hash, not by content: contentToString makes a string about five times the size of the bytes,
+    // and a rejected value is described again on every redelivery.
+    private fun describe(value: Any?): String =
+        if (value is ByteArray) "${value.size} bytes, hash ${value.contentHashCode()}" else value.toString()
+
+    /**
+     * Adds one host-supplied item to the end of the transcript (see observeChatAppend). Fires no entry and does not
+     * prime. Internal so tests can drive it.
+     */
+    fun reconcileAppendedItem(value: Any?) {
+        val item = ChatItem.decode(value)
+        if (item == null) {
+            val description = describe(value)
+            if (!isEmptyContent(value) && description != lastRejectedAppend) {
+                lastRejectedAppend = description
+                logger.log("Chat append channel delivered a value that is not a decodable item; it was ignored", ChatLogLevel.WARNING)
+            }
+            return
+        }
+        lastRejectedAppend = null
+        // By id and not by value, so a corrected version of the same marker does not become a second line.
+        if (item.id in appendedItemIDs || anyItemIndex(item.id) != null) {
+            return
+        }
+        appendedItemIDs.add(item.id)
+        addHostItem(item)
+        maybeScheduleReadMark()
+        // Mid-turn, wireContext is behind the transcript anyway, so only an item that itself reaches the agent may be
+        // compared with it. A marker does not, and must not mark a healthy context as stale.
+        if (reachesAgent(item) && wireEntries(items) != wireContext) {
+            contextState = ChatContextState.PENDING
+        }
+        refreshFindIfNeeded()
+    }
+
+    /** Takes the host's whole waiting list (see observeChatLead). Internal so tests can drive it. */
+    fun reconcileLeadItems(value: Any?) {
+        if (isEmptyContent(value)) {
+            leadItems = emptyList()
+            lastRejectedLead = null
+            return
+        }
+        val elements = leadElements(value)
+        val decoded = elements.mapNotNull { ChatItem.decode(it) }
+        val rejected = elements.size - decoded.size
+        if (rejected > 0) {
+            val description = describe(value)
+            if (description != lastRejectedLead) {
+                lastRejectedLead = description
+                logger.log("Chat lead channel delivered $rejected value(s) that are not decodable items; they were ignored", ChatLogLevel.WARNING)
+            }
+            // Nothing readable is not a withdrawal. What was waiting stays.
+            if (decoded.isEmpty()) {
+                return
+            }
+        } else {
+            lastRejectedLead = null
+        }
+        leadItems = decoded.filter { it.id !in placedLeadIDs && anyItemIndex(it.id) == null }
+    }
+
+    /**
+     * Splits the lead channel's value into one element per item. Only on "\n": a JSON encoder may leave U+2028, U+2029
+     * and U+0085 as they are inside a string, and splitting there would break an item in two.
+     */
+    private fun leadElements(value: Any?): List<Any?> {
+        val elements = when (value) {
+            is String -> value.split("\n")
+            // Bytes that are not text stay one element, which is then rejected.
+            is ByteArray -> runCatching { value.decodeToString(throwOnInvalidSequence = true).split("\n") }.getOrElse { listOf(value) }
+            is List<*> -> value
+            else -> listOf(value)
+        }
+        return elements.filterNot { it is String && it.isBlank() }
+    }
+
+    /** Puts what the lead channel holds at the end of the transcript, for the message about to follow, and returns it as placed. */
+    private fun placeLeadItems(): List<ChatItem> {
+        if (leadItems.isEmpty()) {
+            return emptyList()
+        }
+        val waiting = leadItems
+        leadItems = emptyList()
+        // One stamp for all: they share the moment of the message they lead.
+        val stamp = ChatTimestamp.format(now())
+        val placed = mutableListOf<ChatItem>()
+        for (held in waiting) {
+            // Also when a restore brought it back meanwhile: either way it is done.
+            placedLeadIDs.add(held.id)
+            if (anyItemIndex(held.id) != null) {
+                continue
+            }
+            val item = held.stampedIfUnstamped(stamp)
+            addHostItem(item)
+            placed.add(item)
+            if (reachesAgent(item)) {
+                contextState = ChatContextState.PENDING
+            }
+        }
+        return placed
+    }
+
+    /** Adds an item with an id the store did not mint, and keeps later ids clear of it. */
+    private fun addHostItem(item: ChatItem) {
+        _items.add(item)
+        advanceLocalCounter(listOf(item))
+        transport?.reserveIDs(listOf(item.id))
+    }
+
+    /**
+     * Whether the agent has to be told about the item: it carries conversational text, and the context is not FRESH.
+     * An empty context behind a "prime": false restore is the user's choice, and a line the host adds must not undo it.
+     */
+    private fun reachesAgent(item: ChatItem): Boolean =
+        transport != null && contextState != ChatContextState.FRESH && wireEntries(listOf(item)).isNotEmpty()
+
     // MARK: - Session transcript seam: restore-in + incremental per-entry persistence
 
     /**
@@ -1146,6 +1333,9 @@ internal class ChatStore(
         // A restored session supersedes any read-mark / typing state.
         lastReadMarkItemID = null
         _typingParticipants.clear()
+        // These describe the items just replaced. What waits in the lead channel stays: the same conversation may come
+        // back through a restore, and its marker must still lead the next message.
+        appendedItemIDs.clear()
         // Advance the id counter past any store-generated ids in the loaded transcript.
         advanceLocalCounter(transcript.items)
         // A restore mid-turn supersedes the turn: its terminal messageEnd must not re-run the turn-end bookkeeping.
@@ -1166,9 +1356,16 @@ internal class ChatStore(
 
     /**
      * Emits Entry (when the host enabled entry events) with a sorted-keys JSON envelope for one finalized transcript
-     * entry. Never called on streaming deltas. The sequence commits only when the payload encodes.
+     * entry. Never called on streaming deltas. The sequence commits only when the payload encodes. [lead] is what the
+     * lead channel placed in front of a message; the key is left out when there is nothing.
      */
-    private fun fireEntry(type: String, id: String?, updated: Boolean = false, payload: () -> JsonElement) {
+    private fun fireEntry(
+        type: String,
+        id: String?,
+        updated: Boolean = false,
+        lead: List<ChatItem> = emptyList(),
+        payload: () -> JsonElement,
+    ) {
         if (!config.emitsEntryEvents || hostEvents == null) {
             return
         }
@@ -1181,6 +1378,7 @@ internal class ChatStore(
                 if (id != null) put("id", id)
                 put("data", payload())
                 if (updated) put("updated", true)
+                if (lead.isNotEmpty()) put("lead", JsonArray(lead.map { itemElement(it) }))
             }
             canonicalEntryJson(sortJsonElement(obj))
         }.getOrElse {

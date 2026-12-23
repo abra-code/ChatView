@@ -161,12 +161,38 @@ class FakeContentSource(seed: Any? = null, initialConfig: Any? = null) : ChatCon
             field = value
             configObservers.values.toList().forEach { it(value) }
         }
+    private val appendObservers = mutableMapOf<Int, (Any?) -> Unit>()
+    var appended: Any? = null
+        set(value) {
+            field = value
+            appendObservers.values.toList().forEach { it(value) }
+        }
+    private val leadObservers = mutableMapOf<Int, (Any?) -> Unit>()
+    var lead: Any? = null
+        set(value) {
+            field = value
+            leadObservers.values.toList().forEach { it(value) }
+        }
     private val searchObservers = mutableMapOf<Int, (Any?) -> Unit>()
     var search: Any? = null
         set(value) {
             field = value
             searchObservers.values.toList().forEach { it(value) }
         }
+
+    override fun observeChatAppend(handler: (Any?) -> Unit): Cancellable {
+        val id = nextId++
+        appendObservers[id] = handler
+        handler(appended)
+        return Cancellable { appendObservers.remove(id) }
+    }
+
+    override fun observeChatLead(handler: (Any?) -> Unit): Cancellable {
+        val id = nextId++
+        leadObservers[id] = handler
+        handler(lead)
+        return Cancellable { leadObservers.remove(id) }
+    }
 
     override fun observeChatSearch(handler: (Any?) -> Unit): Cancellable {
         val id = nextId++

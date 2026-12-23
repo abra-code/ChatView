@@ -557,6 +557,40 @@ sealed class ChatItem {
     data class SessionEventItem(val event: SessionEvent) : ChatItem() {
         override val id: String get() = event.id
     }
+
+    companion object {
+        /**
+         * Decodes ONE item a host supplies through the append or the lead channel. Accepts the same shapes as
+         * ChatTranscript.decode. Null for anything that is not an item: unlike a transcript, this puts no placeholder
+         * in its place.
+         */
+        fun decode(value: Any?): ChatItem? = runCatching {
+            when (value) {
+                is ChatItem -> value
+                is String -> chatJson.decodeFromString(ChatItemSerializer, value)
+                // Bytes that are not UTF-8 are refused, not repaired.
+                is ByteArray -> chatJson.decodeFromString(ChatItemSerializer, value.decodeToString(throwOnInvalidSequence = true))
+                is JsonElement -> chatJson.decodeFromJsonElement(ChatItemSerializer, value)
+                is Map<*, *> -> chatJson.decodeFromJsonElement(ChatItemSerializer, anyToJsonElement(value))
+                else -> null
+            }
+        }.getOrNull()
+    }
+}
+
+/**
+ * This item with [stamp] as its timestamp if it has none, for every kind that can carry one. Tool calls, system and
+ * error lines come back unchanged. For the lead channel, which stamps a held item with the moment it is placed.
+ */
+internal fun ChatItem.stampedIfUnstamped(stamp: String): ChatItem = when (this) {
+    is ChatItem.Message -> if (message.timestamp != null) this else ChatItem.Message(message.copy(timestamp = stamp))
+    is ChatItem.Thought -> if (thought.timestamp != null) this else ChatItem.Thought(thought.copy(timestamp = stamp))
+    is ChatItem.File -> if (file.timestamp != null) this else ChatItem.File(file.copy(timestamp = stamp))
+    is ChatItem.Image -> if (item.timestamp != null) this else ChatItem.Image(item.copy(timestamp = stamp))
+    is ChatItem.MemberEventItem -> if (event.timestamp != null) this else ChatItem.MemberEventItem(event.copy(timestamp = stamp))
+    is ChatItem.CallEventItem -> if (event.timestamp != null) this else ChatItem.CallEventItem(event.copy(timestamp = stamp))
+    is ChatItem.SessionEventItem -> if (event.timestamp != null) this else ChatItem.SessionEventItem(event.copy(timestamp = stamp))
+    is ChatItem.ToolCall, is ChatItem.System, is ChatItem.Error -> this
 }
 
 internal object ChatItemSerializer : KSerializer<ChatItem> {
