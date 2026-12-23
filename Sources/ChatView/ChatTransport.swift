@@ -156,15 +156,15 @@ public struct ChatTransportConfig {
     }
 
     public func bool(_ key: String) -> Bool? {
-        settings[key] as? Bool
+        ChatHostValue.flag(settings[key])
     }
 
     public func int(_ key: String) -> Int? {
-        (settings[key] as? NSNumber)?.intValue ?? settings[key] as? Int
+        ChatHostValue.int(settings[key])
     }
 
     public func double(_ key: String) -> Double? {
-        (settings[key] as? NSNumber)?.doubleValue ?? settings[key] as? Double
+        ChatHostValue.double(settings[key])
     }
 
     public func stringArray(_ key: String) -> [String]? {

@@ -498,7 +498,7 @@ final class ChatStore: ObservableObject {
         // states change; the resolved config only re-applies when it actually CHANGED.
         if didConfigure, let resolved = resolvedTransportConfig,
            resolved.protocolName == protocolName,
-           NSDictionary(dictionary: resolved.settings).isEqual(to: transportSettings) {
+           ChatHostValue.isEqual(resolved.settings, transportSettings) {
             return
         }
         guard let built = ChatTransportRegistry.shared.makeIfViable(
@@ -546,18 +546,7 @@ final class ChatStore: ObservableObject {
     /// string, or JSON Data (whatever the host's injection path delivers). A missing `protocol` defaults to
     /// "local"; a missing `transport` is an empty object. Returns nil when there is no config object.
     private static func parseTransportConfig(_ raw: Any?) -> (protocolName: String, transport: [String: Any])? {
-        let dict: [String: Any]?
-        switch raw {
-        case let value as [String: Any]:
-            dict = value
-        case let string as String:
-            dict = (string.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
-        case let data as Data:
-            dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        default:
-            dict = nil
-        }
-        guard let dict else {
+        guard let dict = ChatHostValue.object(from: raw, keys: ["protocol", "transport"]) else {
             return nil
         }
         let protocolName = (dict["protocol"] as? String) ?? ChatTransportRegistry.reservedLocalName
@@ -1204,7 +1193,7 @@ final class ChatStore: ObservableObject {
     /// from a malformed transcript, which is worth a warning.
     private static func isEmptyContent(_ value: Any?) -> Bool {
         guard let value else { return true }
-        if value is NSNull { return true }
+        if ChatHostValue.isNull(value) { return true }
         if let string = value as? String {
             return string.trimmingWhitespaceAndNewlines().isEmpty
         }
@@ -1472,7 +1461,7 @@ final class ChatStore: ObservableObject {
         guard let body = ask as? [String: Any] else {
             // `"condense": true` is a reasonable thing for a host to write, and refusing it over
             // a type mismatch would be pedantry: it means the same as an empty object.
-            return (ask as? Bool) == true ? PrimeCondense() : nil
+            return ChatHostValue.flag(ask) == true ? PrimeCondense() : nil
         }
         // Trimmed, and empty means ABSENT rather than a request for a summarizer named "". A host
         // that stores the user's choice as a string has an empty one before they have chosen, and
@@ -1481,8 +1470,8 @@ final class ChatStore: ObservableObject {
         var backend = (body["backend"] as? String)?
             .trimmingWhitespaceAndNewlines()
         if backend?.isEmpty == true { backend = nil }
-        return PrimeCondense(keepRecentTurns: (body["keepRecentTurns"] as? NSNumber)?.intValue,
-                             maxDigestTokens: (body["maxDigestTokens"] as? NSNumber)?.intValue,
+        return PrimeCondense(keepRecentTurns: ChatHostValue.int(body["keepRecentTurns"]),
+                             maxDigestTokens: ChatHostValue.int(body["maxDigestTokens"]),
                              backend: backend)
     }
 
@@ -1493,28 +1482,15 @@ final class ChatStore: ObservableObject {
     /// The three shapes a host can inject content as, reduced to a dictionary. Shared by both
     /// transient-directive readers so they cannot come to disagree about what counts as content.
     private static func contentDictionary(_ raw: Any?) -> [String: Any]? {
-        switch raw {
-        case let value as [String: Any]:
-            return value
-        case let string as String:
-            return (string.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
-        case let data as Data:
-            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        default:
-            return nil
-        }
+        ChatHostValue.object(from: raw, keys: ["prime", "condense"])
     }
 
     private static func parsePrimeDirective(_ raw: Any?) -> ChatPrimeDirective {
-        let dict = Self.contentDictionary(raw)
-        switch dict?["prime"] {
-        case let flag as Bool:
+        let prime = Self.contentDictionary(raw)?["prime"]
+        if let flag = ChatHostValue.flag(prime) {
             return flag ? .resume : .fresh
-        case let mode as String where mode == "defer":
-            return .deferred
-        default:
-            return .resume
         }
+        return prime as? String == "defer" ? .deferred : .resume
     }
 
     /// Replaces the session state with a loaded transcript: items render in their final states

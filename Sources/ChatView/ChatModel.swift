@@ -1115,21 +1115,7 @@ public struct ChatTranscript: Equatable, Sendable, Codable {
         if let transcript = value as? ChatTranscript {
             return transcript
         }
-        let data: Data?
-        switch value {
-        case let string as String:
-            data = string.data(using: .utf8)
-        case let raw as Data:
-            data = raw
-        case let object as [String: Any]:
-            data = try? JSONSerialization.data(withJSONObject: object)
-        default:
-            data = nil
-        }
-        guard let data else {
-            return nil
-        }
-        return try? JSONDecoder().decode(ChatTranscript.self, from: data)
+        return ChatHostValue.decode(ChatTranscript.self, from: value)
     }
 }
 
@@ -1141,21 +1127,7 @@ public extension ChatItem {
         if let item = value as? ChatItem {
             return item
         }
-        let data: Data?
-        switch value {
-        case let string as String:
-            data = string.data(using: .utf8)
-        case let raw as Data:
-            data = raw
-        case let object as [String: Any]:
-            data = try? JSONSerialization.data(withJSONObject: object)
-        default:
-            data = nil
-        }
-        guard let data else {
-            return nil
-        }
-        return try? JSONDecoder().decode(ChatItem.self, from: data)
+        return ChatHostValue.decode(ChatItem.self, from: value)
     }
 }
 
