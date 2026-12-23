@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -216,6 +217,15 @@ fun ChatView(
     LaunchedEffect(awaitingLong, typingVisible) {
         if (isPinnedToBottom) listState.scrollToItem(bottomIndex)
     }
+    // A shorter transcript (the plan panel appears or opens, a permission card, the keyboard) keeps its top row, so the
+    // newest rows would drop below the fold of a pinned reader. Follow the bottom, as Swift's pin chases a resize.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { height ->
+            if (height > 0 && isPinnedToBottom && !listState.isScrollInProgress) {
+                listState.scrollToItem(currentSlots(drawnItems(store.items, isDual).size).bottomIndex)
+            }
+        }
+    }
 
     // Generation reset: a wholesale transcript replacement re-pins to the bottom.
     LaunchedEffect(store.transcriptGeneration) {
@@ -320,6 +330,10 @@ fun ChatView(
       if (store.find.isPresented) {
           ChatFindBar(store)
       }
+      if (store.plan.isNotEmpty() && configuration.surfaces.plan != ChatConfiguration.SurfaceMode.HIDDEN) {
+          PlanPanel(store.plan, initiallyExpanded = configuration.surfaces.plan != ChatConfiguration.SurfaceMode.COLLAPSED)
+          HorizontalDivider()
+      }
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val maxBubbleWidth = maxOf(120.dp, (maxWidth - 24.dp) * 0.75f)
@@ -377,7 +391,9 @@ fun ChatView(
                 val top = list.windowToLocal(bounds.topLeft).y
                 val height = list.size.height.toFloat()
                 if (top < 0f || top + bounds.height > height) {
-                    scrollOffLatest { listState.animateScrollBy(top - height / 3f) }
+                    // Outside this effect: a later report of the row's bounds restarts the effect, and the scroll was
+                    // seen canceled a frame after it began.
+                    uiScope.launch { scrollOffLatest { listState.animateScrollBy(top - height / 3f) } }
                 }
             }
 
