@@ -208,6 +208,19 @@ final class ChatHTTPClientTests: XCTestCase {
         }
     }
 
+    func testSingleBytesGiveTheSameLines() throws {
+        let bytes = Data("one\ntwo\r\n\r\nthr\u{E9}e\rfour\u{2028}still four\n\nlast".utf8)
+        var splitter = ChatLineSplitter(maximumLineSize: 20)
+        var lines = try bytes.compactMap { try splitter.add($0) }
+        lines.append(try XCTUnwrap(splitter.finish()))
+        XCTAssertEqual(lines, try split([bytes]))
+
+        for byte in Data(repeating: 0x61, count: 20) {
+            XCTAssertNil(try splitter.add(byte))
+        }
+        XCTAssertThrowsError(try splitter.add(0x61), "over the limit")
+    }
+
     func testUnfinishedLineIsHeldBack() throws {
         var splitter = ChatLineSplitter()
         XCTAssertEqual(try splitter.add(Data("data: a".utf8)), [])

@@ -170,6 +170,26 @@ final class OpenAITransportTests: XCTestCase {
         XCTAssertEqual(stopReason, "tool_calls")
     }
 
+    func testTextWithUnicodeLineSeparatorsArrivesWhole() async throws {
+        // JSON may hold these as they are, and they do not end a line of the stream.
+        for separator in ["\u{2028}", "\u{2029}", "\u{85}"] {
+            setChatStub(StubURLProtocol.sseEvent("{\"choices\":[{\"delta\":{\"content\":\"one\(separator)two\"}}]}")
+                        + StubURLProtocol.sseEvent(#"{"choices":[{"delta":{"content":" end"}}]}"#)
+                        + StubURLProtocol.doneEvent)
+            let transport = try makeTransport()
+            await transport.send(.prompt(text: "hi"))
+            let events = await collect(from: transport, until: isMessageEnd)
+            await transport.stop()
+            let text = events.map { event in
+                if case .messageDelta(_, let text) = event {
+                    return text
+                }
+                return ""
+            }.joined()
+            XCTAssertEqual(text, "one\(separator)two end", separator.debugDescription)
+        }
+    }
+
     // MARK: - Model resolution
 
     func testModelAutoResolvesFromModelsEndpoint() async throws {

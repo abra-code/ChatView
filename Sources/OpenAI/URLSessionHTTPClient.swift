@@ -67,10 +67,17 @@ final class URLSessionHTTPClient: ChatHTTPClient {
 
         func lines() -> ChatHTTPLines {
             ChatHTTPLines {
-                var iterator = bytes.lines.makeAsyncIterator()
+                // Not `bytes.lines`: it also cuts at U+2028, U+2029 and U+0085, which JSON text may hold as they are.
+                var iterator = bytes.makeAsyncIterator()
+                var splitter = ChatLineSplitter()
                 return {
                     do {
-                        return try await iterator.next()
+                        while let byte = try await iterator.next() {
+                            if let line = try splitter.add(byte) {
+                                return line
+                            }
+                        }
+                        return splitter.finish()
                     } catch {
                         throw URLSessionHTTPClient.seamError(error)
                     }

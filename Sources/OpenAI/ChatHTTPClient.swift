@@ -140,6 +140,18 @@ struct ChatLineSplitter {
         return lines
     }
 
+    /// The same for one byte: the line it ends, if any.
+    mutating func add(_ byte: UInt8) throws -> String? {
+        if byte == 0x0A || byte == 0x0D {
+            return finish()
+        }
+        guard line.count < maximumLineSize else {
+            throw tooLong
+        }
+        line.append(byte)
+        return nil
+    }
+
     /// The last line, when the text does not end with a line end.
     mutating func finish() -> String? {
         guard !line.isEmpty else {
@@ -151,8 +163,12 @@ struct ChatLineSplitter {
 
     private mutating func append(_ bytes: Data) throws {
         guard line.count + bytes.count <= maximumLineSize else {
-            throw ChatHTTPError("the answer has a line longer than \(maximumLineSize / (1024 * 1024)) MB")
+            throw tooLong
         }
         line.append(contentsOf: bytes)
+    }
+
+    private var tooLong: ChatHTTPError {
+        ChatHTTPError("the answer has a line longer than \(maximumLineSize / (1024 * 1024)) MB")
     }
 }
