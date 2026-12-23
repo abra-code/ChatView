@@ -14,6 +14,7 @@
 import XCTest
 @testable import ACPBridgeCore
 import ChatView
+import ChatViewACP
 
 private final class SilentLogger: ChatLogger, @unchecked Sendable {
     func log(_ message: String, _ level: ChatLogLevel) {
@@ -575,6 +576,52 @@ final class BridgeProtocolTests: XCTestCase {
         XCTAssertEqual(bridge?.connectedClientCount, 0,
                        "a connection the consumer's onClose handler replaced would leak for the "
                        + "bridge's whole lifetime, each retaining an NWConnection")
+    }
+
+    // MARK: - The message limit
+
+    func testLongAnswerBecomesAnErrorAndLongRequestFails() throws {
+        let server = BridgeWebSocketServer(logger: SilentLogger())
+        defer { server.stop() }
+        let long = String(repeating: "a", count: ACPBridgeProtocol.maximumMessageSize)
+        let failures = KeyLog()
+        server.onConnection = { connection in
+            connection.onMessage = { connection, message in
+                connection.sendResult(id: JSONRPCID(message["id"]), result: message["method"] as? String == "long" ? ["text": long] : [:])
+                Task {
+                    do {
+                        _ = try await connection.request("session/request_permission", ["text": long])
+                    } catch {
+                        failures.add((error as? ACPConnectionError)?.message ?? "\(error)")
+                    }
+                }
+            }
+        }
+        let client = TestClient(port: try server.start(host: "127.0.0.1", port: 0))
+        defer { client.close() }
+
+        let error = client.request("long", [:])?["error"] as? [String: Any]
+        XCTAssertEqual(error?["message"] as? String, "The answer cannot be sent: the message is longer than 16 MB")
+        XCTAssertNotNil(client.request("short", [:])?["result"], "the connection must stay open")
+        client.wait("both requests to fail") { failures.count == 2 }
+        XCTAssertEqual(failures.first, "the message is longer than 16 MB")
+    }
+
+    func testLongErrorBecomesAShortOne() throws {
+        let server = BridgeWebSocketServer(logger: SilentLogger())
+        defer { server.stop() }
+        let long = String(repeating: "a", count: ACPBridgeProtocol.maximumMessageSize)
+        server.onConnection = { connection in
+            connection.onMessage = { connection, message in
+                connection.sendError(id: JSONRPCID(message["id"]), code: -32003, message: long)
+            }
+        }
+        let client = TestClient(port: try server.start(host: "127.0.0.1", port: 0))
+        defer { client.close() }
+
+        let error = client.request("long", [:])?["error"] as? [String: Any]
+        XCTAssertEqual(error?["code"] as? Int, -32003)
+        XCTAssertEqual(error?["message"] as? String, "The error cannot be sent: the message is longer than 16 MB")
     }
 
     // MARK: - Permissions

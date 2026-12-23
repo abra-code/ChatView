@@ -520,6 +520,11 @@ package final class ACPBridge: @unchecked Sendable {
         if let toolCall = params["toolCall"] {
             reissue["toolCall"] = toolCall
         }
+        if let shorter = BridgeNotice.replacing(permission: reissue) {
+            logger.log("acp-bridge: permission request \(requestKey) is over the limit; clients get a notice instead "
+                       + "of its content", .warning)
+            reissue = shorter
+        }
 
         let broker = PermissionBroker(requestKey: requestKey, sessionID: sessionID,
                                       reissueParams: reissue, options: options)
