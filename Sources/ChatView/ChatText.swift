@@ -118,15 +118,19 @@ enum CallEventText {
         case .missedOutgoing: return "Unanswered \(kind)"
         case .declined:       return "Declined \(kind)"
         case .completed:
+            let title = (event.isVideo ?? false) ? "Video Call" : "Call"
             if let seconds = event.durationSeconds {
-                return "\(kind.capitalized(with: nil)) \u{00B7} \(durationText(seconds))"
+                return "\(title) \u{00B7} \(durationText(seconds))"
             }
-            return kind.capitalized(with: nil)
+            return title
         }
     }
 
     static func durationText(_ seconds: Int) -> String {
-        String(format: "%d:%02d", seconds / 60, seconds % 60)
+        // 32 bits, as the "%d" this replaced printed.
+        let minutes = Int32(truncatingIfNeeded: seconds / 60)
+        let rest = seconds % 60
+        return "\(minutes):" + ((0..<10).contains(rest) ? "0" : "") + "\(rest)"
     }
 }
 

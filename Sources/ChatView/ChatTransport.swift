@@ -208,7 +208,7 @@ final class LocalChatTransport: ChatTransport, @unchecked Sendable {
     private let echo: Bool
     private let replyStyle: String          // "echo" (default) | "markdown" | "agentic"
     private let chunkDelay: UInt64          // nanoseconds between streamed chunks
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var replyCounter = 0
     private var replyTask: Task<Void, Never>?
     private var pendingPermission: (requestID: String, continuation: CheckedContinuation<String?, Never>)?
@@ -477,8 +477,8 @@ enum ChatReplyContent {
 
     /// The scripted reasoning stream for the agentic demo.
     static func agenticThought(prompt: String) -> String {
-        let oneLine = prompt.replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let oneLine = prompt.replacingScalar("\n", with: " ")
+            .trimmingWhitespaceAndNewlines()
         return """
         The user asked: "\(oneLine)". I should search the workspace first to see what \
         is there, then propose a small edit. The edit needs approval before it runs.
@@ -528,7 +528,7 @@ enum ChatReplyContent {
     /// A deterministic sample image for the demo image path (seeded so it is stable per reply). Its size is
     /// declared, so the transcript reserves the right box and the picture hydrates without reflow.
     static func sampleImage(seed: String) -> ChatImage? {
-        let cleaned = seed.replacingOccurrences(of: "/", with: "-")
+        let cleaned = seed.replacingScalar("/", with: "-")
         guard let url = URL(string: "https://picsum.photos/seed/\(cleaned)/480/320") else {
             return nil
         }
@@ -536,8 +536,8 @@ enum ChatReplyContent {
     }
 
     private static func markdownShowcase(prompt: String) -> String {
-        let oneLine = prompt.replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let oneLine = prompt.replacingScalar("\n", with: " ")
+            .trimmingWhitespaceAndNewlines()
         let quoted = escapeInline(oneLine.isEmpty ? "(empty message)" : oneLine)
         return """
         ## Streaming Markdown

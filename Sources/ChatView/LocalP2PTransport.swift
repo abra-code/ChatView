@@ -28,7 +28,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
     private let scenario: String            // "people" | "group"
     private let stepDelay: UInt64           // ns between scripted beats (0 in tests)
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var replyCounter = 0            // peer / generated / own server ids (peer-N, srv-N)
     private var tasks: [Task<Void, Never>] = []
 
@@ -151,7 +151,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
     }
 
     private func scriptedReply(to text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingWhitespaceAndNewlines()
         if trimmed.lowercased().contains("?") {
             return "Good question - let me check and get back to you."
         }

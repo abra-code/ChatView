@@ -99,7 +99,7 @@ public enum ChatSearch {
     /// long transcript on every keystroke does not re-parse every message.
     static func matches(in items: [ChatItem], query: String, options: RichTextSearchOptions,
                         scope: ChatSearchScope, cache: ChatSearchTextCache?) -> [ChatSearchHit] {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !query.trimmingWhitespaceAndNewlines().isEmpty else {
             return []
         }
         var hits: [ChatSearchHit] = []

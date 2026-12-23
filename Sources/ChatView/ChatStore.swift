@@ -658,7 +658,7 @@ final class ChatStore: ObservableObject {
 
     /// Submits the current composer draft, if non-empty. `replyTo` (set by the reply flow) quotes a message.
     func submitDraft(replyTo: String? = nil) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.trimmingWhitespaceAndNewlines()
         guard !text.isEmpty else { return }
         draft = ""
         stopTypingSignal()                 // sending ends the typing state
@@ -793,7 +793,7 @@ final class ChatStore: ObservableObject {
         guard config.features.editing, capabilities.editing else {
             return
         }
-        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = newText.trimmingWhitespaceAndNewlines()
         guard !trimmed.isEmpty else {
             return
         }
@@ -1206,7 +1206,7 @@ final class ChatStore: ObservableObject {
         guard let value else { return true }
         if value is NSNull { return true }
         if let string = value as? String {
-            return string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return string.trimmingWhitespaceAndNewlines().isEmpty
         }
         if let data = value as? Data { return data.isEmpty }
         return false
@@ -1358,7 +1358,7 @@ final class ChatStore: ObservableObject {
         var rejected = 0
         for element in raw {
             if let string = element as? String,
-               string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+               string.trimmingWhitespaceAndNewlines().isEmpty {
                 continue
             }
             if let item = ChatItem.decode(from: element) {
@@ -1479,7 +1479,7 @@ final class ChatStore: ObservableObject {
         // forwarding that would ask the agent for a summarizer nobody named - which agents are
         // entitled to refuse, turning "no preference" into a conversation that primes whole.
         var backend = (body["backend"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingWhitespaceAndNewlines()
         if backend?.isEmpty == true { backend = nil }
         return PrimeCondense(keepRecentTurns: (body["keepRecentTurns"] as? NSNumber)?.intValue,
                              maxDigestTokens: (body["maxDigestTokens"] as? NSNumber)?.intValue,
@@ -2199,7 +2199,7 @@ final class ChatStore: ObservableObject {
     }
 
     private func replyExcerpt(_ text: String) -> String {
-        let oneLine = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let oneLine = text.replacingScalar("\n", with: " ").trimmingWhitespaceAndNewlines()
         return oneLine.count > 200 ? String(oneLine.prefix(200)) : oneLine
     }
 
@@ -2289,7 +2289,7 @@ struct ChatFindState: Equatable {
     /// "3 of 12", "No matches", or "" for an empty (or blank) query; "Invalid expression" for a regular
     /// expression that does not compile, which is not the same as the conversation lacking it.
     var summary: String {
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if query.trimmingWhitespaceAndNewlines().isEmpty {
             return ""
         }
         if !RichTextSearch.isValidQuery(query, options: options) {
@@ -2438,7 +2438,7 @@ extension ChatStore {
             return
         }
         lastAppliedSearchQuery = query
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if query.trimmingWhitespaceAndNewlines().isEmpty {
             if find.isPresented || !find.query.isEmpty {
                 dismissFind()
             }
