@@ -1210,24 +1210,6 @@ private struct ThoughtRow: View {
 
 // MARK: - Slash-command menu (agentic)
 
-/// The composer's slash-command menu model: active while the draft is a lone, partial
-/// first token beginning with "/" (no whitespace typed yet) and an advertised command
-/// name has that prefix. "/" alone lists everything. Internal (not private) so tests
-/// can pin the matching.
-enum SlashCommandMenu {
-    static func matches(draft: String, commands: [SlashCommand]) -> [SlashCommand] {
-        guard !commands.isEmpty, draft.hasPrefix("/") else {
-            return []
-        }
-        let token = draft.dropFirst()
-        guard !token.contains(where: \.isWhitespace) else {
-            return []
-        }
-        let prefix = token.lowercased()
-        return commands.filter { $0.name.lowercased().hasPrefix(prefix) }
-    }
-}
-
 // The menu itself: pinned between the transcript and the composer while matches exist
 // (mirroring the permission card's placement). Selection fills the draft with
 // "/name " - the command still sends as ordinary prompt text. Tap-driven for now;
@@ -1588,30 +1570,6 @@ private struct SessionStatusBar: View {
             return String(format: "%.1fk", Double(value) / 1000)
         }
         return "\(value)"
-    }
-}
-
-/// Caps bulk tool detail for rendering: a tool call's content is often a whole file or
-/// a long command output, and the card is a preview of the call, not a file viewer -
-/// uncapped text would also make the transcript's attributed-string layout crawl.
-/// Internal (not private) so tests can pin the behavior.
-enum ToolDetailText {
-    static let cap = 4000
-
-    /// The Markdown body a card shows. Empty when it only repeats the raw output: agents often send a
-    /// command's output as both, and rendering it as Markdown turns a script's "#" comments into
-    /// headings and folds its lines together. The monospaced Output block already shows it.
-    static func body(of call: ToolCallModel) -> String {
-        call.contentText == call.rawOutput ? "" : call.contentText
-    }
-
-    static func capped(_ text: String) -> String {
-        // UTF-16 length: `count` walks every grapheme of a megabyte read, twice, before the cap applies.
-        let length = text.utf16.count
-        guard length > cap else {
-            return text
-        }
-        return text.prefix(cap) + "\n\u{2026} (truncated, \(length - cap) more characters)"
     }
 }
 
