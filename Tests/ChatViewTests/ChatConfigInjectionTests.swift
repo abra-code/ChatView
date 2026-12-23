@@ -82,7 +82,9 @@ private final class FakeInjectTransport: ChatTransport, @unchecked Sendable {
         self.continuation = captured
     }
     func start() async {}
-    func send(_ command: ChatCommand) async {}
+    private var _commands: [ChatCommand] = []
+    var commands: [ChatCommand] { lock.withLock { _commands } }
+    func send(_ command: ChatCommand) async { lock.withLock { _commands.append(command) } }
     func stop() async { continuation.finish() }
     func primeHistory(_ messages: [ChatMessage]) { lock.withLock { _primed.append(messages) } }
     func reserveIDs(seen ids: [String]) { lock.withLock { _reserved.append(ids) } }
@@ -104,6 +106,8 @@ private final class InjectionEntrySink: @unchecked Sendable {
     var onEntry: ((String) -> Void)?
     /// How many `.messageFinalized` events came with the entries.
     var finalizedCount = 0
+    /// Called with every host event, before anything else is done with it.
+    var onEvent: ((ChatHostEvent) -> Void)?
     func add(_ json: String) {
         lock.withLock { jsons.append(json) }
         onEntry?(json)
@@ -129,7 +133,7 @@ private final class RecordingScheduler: ChatScheduler {
     func schedule(_ key: String, after delay: TimeInterval, _ body: @escaping @MainActor () -> Void) {
         keys.append(key)
     }
-    func cancel(_ key: String) {}
+    func cancel(_ key: String) { keys.removeAll { $0 == key } }
 }
 
 @MainActor
@@ -144,6 +148,7 @@ final class ChatConfigInjectionTests: XCTestCase {
         var hostEvents: ChatHostEventSink?
         if let entrySink {
             hostEvents = { event in
+                entrySink.onEvent?(event)
                 if case .entry(let json) = event {
                     entrySink.add(json)
                 } else if case .messageFinalized = event {
@@ -945,5 +950,257 @@ final class ChatConfigInjectionTests: XCTestCase {
         XCTAssertFalse(store.isStreaming)
         XCTAssertEqual(store.contextState, .synced, "the end of a superseded turn does not count")
         store.teardown()
+    }
+
+    // MARK: - A host that acts from inside the entry of a call the user made
+
+    /// A store whose transports are all kept, so a test can see what each one was given.
+    private func makeRecordedStore(sink: InjectionEntrySink, properties: [String: Any] = [:],
+                                   scheduler: RecordingScheduler? = nil,
+                                   capabilities: @escaping @Sendable (String) -> ChatTransportCapabilities = { _ in ChatTransportCapabilities() })
+        -> (store: ChatStore, source: FakeConfigSource, built: BuiltTransports, switchTo: (String) -> Void) {
+        let name = "inject-test-recorded-\(UUID().uuidString)"
+        let built = BuiltTransports()
+        ChatTransportRegistry.shared.register(name) { config, _ in
+            let transport = FakeInjectTransport(capabilities: capabilities(config.settings["model"] as? String ?? ""))
+            built.all.append(transport)
+            return transport
+        }
+        let source = FakeConfigSource(config: ["protocol": name, "transport": ["model": "A"]])
+        let store = makeStore(properties: properties, source: source, entrySink: sink, scheduler: scheduler)
+        store.start()
+        return (store, source, built, { source.config = ["protocol": name, "transport": ["model": $0]] })
+    }
+
+    private final class BuiltTransports: @unchecked Sendable {
+        var all: [FakeInjectTransport] = []
+        var last: FakeInjectTransport { all[all.count - 1] }
+        var lastPrimedIDs: [[String]] { last.primedHistories.map { $0.map(\.id) } }
+    }
+
+    /// The store sends in a Task, so lets those run.
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    private func texts(_ transport: FakeInjectTransport) -> [String] {
+        transport.commands.map { command in
+            switch command {
+            case .prompt(let text): return "prompt \(text)"
+            case .cancel: return "cancel"
+            case .resendMessage(let id): return "resend \(id)"
+            default: return "\(command)"
+            }
+        }
+    }
+
+    private func restored(prime: Any, _ messages: [(id: String, text: String)]) -> [String: Any] {
+        ["version": 1, "prime": prime, "items": messages.map {
+            ["type": "message", "message": ["id": $0.id, "role": "agent", "text": $0.text]] as [String: Any]
+        }]
+    }
+
+    func testASwitchFromTheSentMessageGivesItToTheNewAgentOnceAsThePrompt() async {
+        let sink = InjectionEntrySink()
+        let (store, source, built, switchTo) = makeRecordedStore(sink: sink)
+        source.content = restored(prime: true, [("m0", "hi")])
+        let isTheMoment: [(ChatHostEvent) -> Bool] = [
+            { if case .send = $0 { return true } else { return false } },
+            { if case .messageFinalized = $0 { return true } else { return false } },
+            { if case .entry = $0 { return true } else { return false } },
+        ]
+        var known = ["m0"]
+        for (round, matches) in isTheMoment.enumerated() {
+            sink.onEvent = { event in
+                guard matches(event) else { return }
+                sink.onEvent = nil
+                MainActor.assumeIsolated { switchTo("B\(round)") }
+            }
+
+            store.send("question \(round)")
+            await settle()
+
+            XCTAssertEqual(built.lastPrimedIDs, [known])
+            XCTAssertEqual(texts(built.last), ["prompt question \(round)"])
+            XCTAssertFalse(texts(built.all[built.all.count - 2]).contains("prompt question \(round)"))
+            XCTAssertTrue(store.awaitingReply)
+            XCTAssertEqual(store.contextState, .synced)
+            known.append("user-\(round + 1)")   // from now on it is history like any other
+        }
+        store.teardown()
+    }
+
+    func testASwitchFromTheSentMessageHonorsThePrimeDirective() async {
+        for (prime, primed, state) in [("defer" as Any, ["m0"], ChatContextState.synced), (false as Any, [], .fresh)] {
+            let sink = InjectionEntrySink()
+            let (store, source, built, switchTo) = makeRecordedStore(sink: sink)
+            source.content = restored(prime: prime, [("m0", "hi")])
+            onNextEntry(of: sink) { switchTo("B") }
+
+            store.send("question")
+            await settle()
+
+            XCTAssertEqual(built.lastPrimedIDs, [primed], "\(prime)")
+            XCTAssertEqual(texts(built.last), ["prompt question"], "\(prime)")
+            XCTAssertEqual(store.contextState, state, "\(prime)")
+            store.teardown()
+        }
+        // With nothing on screen but the message itself, an empty context is in sync.
+        let sink = InjectionEntrySink()
+        let (store, source, _, switchTo) = makeRecordedStore(sink: sink)
+        source.content = restored(prime: false, [])
+        onNextEntry(of: sink) { switchTo("B") }
+        store.send("question")
+        XCTAssertEqual(store.contextState, .synced)
+        store.teardown()
+    }
+
+    func testARestoreFromTheSentMessageDoesNotPrimeItEither() async {
+        // A host that writes the conversation back with the message it was just told about.
+        for prime in [true as Any, "defer" as Any] {
+            let sink = InjectionEntrySink()
+            let (store, source, built, _) = makeRecordedStore(sink: sink)
+            let content = restored(prime: prime, [("m0", "hi"), ("user-1", "question")])
+            onNextEntry(of: sink) { source.content = content }
+
+            store.send("question")
+            await settle()
+
+            XCTAssertEqual(built.lastPrimedIDs.last, ["m0"], "\(prime)")
+            XCTAssertEqual(texts(built.last), ["prompt question"], "\(prime)")
+            store.teardown()
+        }
+        // Another conversation may have a message of its own under the same id.
+        let sink = InjectionEntrySink()
+        let (store, source, built, _) = makeRecordedStore(sink: sink)
+        let other = restored(prime: true, [("user-1", "something else")])
+        onNextEntry(of: sink) { source.content = other }
+        store.send("question")
+        XCTAssertEqual(built.lastPrimedIDs.last, ["user-1"])
+        store.teardown()
+    }
+
+    func testATeardownFromTheSentMessageLeavesNothingWaiting() async {
+        let sink = InjectionEntrySink()
+        let (store, source, built, _) = makeRecordedStore(sink: sink)
+        onNextEntry(of: sink) { store.teardown() }
+
+        store.send("question")
+
+        XCTAssertFalse(store.awaitingReply)
+        store.start()
+        await settle()
+        XCTAssertFalse(store.awaitingReply)
+        XCTAssertEqual(built.lastPrimedIDs, [["user-1"]], "the message is kept as history")
+        XCTAssertEqual(built.all.flatMap(texts), [])
+
+        onNextEntry(of: sink) { store.teardown(); store.start() }
+        store.send("again")
+        await settle()
+        XCTAssertEqual(built.lastPrimedIDs, [["user-1"]])
+        XCTAssertEqual(texts(built.last), ["prompt again"])
+        XCTAssertTrue(store.awaitingReply)
+        withExtendedLifetime(source) { store.teardown() }
+    }
+
+    func testAReplyGoesAsAPlainPromptToANewTransportWithoutReplies() async {
+        let sink = InjectionEntrySink()
+        let (store, source, built, switchTo) = makeRecordedStore(
+            sink: sink, properties: ["features": ["replies": true]],
+            capabilities: { ChatTransportCapabilities(replies: $0 == "A") })
+        source.content = restored(prime: true, [("m0", "hi")])
+        onNextEntry(of: sink) { switchTo("B") }
+
+        store.send("question", replyTo: "m0")
+        await settle()
+
+        guard case .message(let sent)? = store.items.last else { return XCTFail("no message") }
+        XCTAssertEqual(sent.replyTo?.itemID, "m0")
+        XCTAssertEqual(texts(built.last), ["prompt question"])
+        store.teardown()
+    }
+
+    func testASendFromInsideTheEntryAndASwitchGiveEachMessageOnce() async {
+        // The switch inside the inner message's entry: neither message is history yet.
+        do {
+            let sink = InjectionEntrySink()
+            let (store, source, built, switchTo) = makeRecordedStore(sink: sink)
+            source.content = restored(prime: true, [("m0", "hi")])
+            onNextEntry(of: sink) {
+                self.onNextEntry(of: sink) { switchTo("B") }
+                store.send("second")
+            }
+
+            store.send("first")
+            await settle()
+
+            XCTAssertEqual(built.lastPrimedIDs, [["m0"]])
+            XCTAssertEqual(texts(built.last).sorted(), ["prompt first", "prompt second"])
+            store.teardown()
+        }
+        // The switch after the inner send, still inside the outer entry: the inner message went to the old
+        // transport, so the new one gets it as history, and the outer one as the prompt.
+        let sink = InjectionEntrySink()
+        let (store, source, built, switchTo) = makeRecordedStore(sink: sink)
+        source.content = restored(prime: true, [("m0", "hi")])
+        onNextEntry(of: sink) {
+            store.send("second")
+            switchTo("B")
+        }
+
+        store.send("first")
+        await settle()
+
+        XCTAssertEqual(built.lastPrimedIDs, [["m0", "user-2"]])
+        XCTAssertEqual(texts(built.last), ["prompt first"])
+        store.teardown()
+    }
+
+    func testASwitchFromTheStopEventDoesNotCancelTheNewSession() async {
+        let sink = InjectionEntrySink()
+        let (store, source, built, switchTo) = makeRecordedStore(sink: sink)
+        store.stop()
+        await settle()
+        XCTAssertEqual(texts(built.last), ["cancel"])
+        sink.onEvent = { _ in MainActor.assumeIsolated { switchTo("B") } }
+
+        store.stop()
+        await settle()
+
+        XCTAssertEqual(built.all.count, 2)
+        XCTAssertEqual(texts(built.last), [])
+        sink.onEvent = nil
+        withExtendedLifetime(source) { store.teardown() }
+    }
+
+    func testARetryDuringASwitchReachesTheNewTransportAndDuringATeardownFailsAgain() async {
+        let sink = InjectionEntrySink()
+        let (store, source, built, switchTo) = makeRecordedStore(sink: sink)
+        store.route(.messageReceived(ChatMessage(id: "o1", role: .local, text: "o1", isStreaming: false, status: .failed)))
+        onNextEntry(of: sink) { switchTo("B") }
+        store.resendMessage(itemID: "o1")
+        await settle()
+        XCTAssertEqual(texts(built.last), ["resend o1"])
+        XCTAssertEqual(statuses(store), [.sending])
+
+        store.route(.messageStatusChanged(itemID: "o1", status: .failed))
+        onNextEntry(of: sink) { store.teardown() }
+        store.resendMessage(itemID: "o1")
+        XCTAssertEqual(statuses(store), [.failed])
+        withExtendedLifetime(source) {}
+    }
+
+    func testASwitchCancelsAScheduledReadMark() {
+        let sink = InjectionEntrySink()
+        let scheduler = RecordingScheduler()
+        let (store, source, _, switchTo) = makeRecordedStore(
+            sink: sink, scheduler: scheduler, capabilities: { _ in ChatTransportCapabilities(readReceipts: true) })
+        store.route(.messageReceived(ChatMessage(id: "m1", role: .remote, text: "hi", isStreaming: false)))
+        XCTAssertEqual(scheduler.keys.count, 1)
+
+        switchTo("B")
+
+        XCTAssertEqual(scheduler.keys, [])
+        withExtendedLifetime(source) { store.teardown() }
     }
 }

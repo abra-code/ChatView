@@ -214,6 +214,10 @@ internal class ChatStore(
     // when it changed, the host has replaced the transport, whose open turn is already closed, and the rest of the
     // event has no session to act on.
     private var transportGeneration = 0
+    // The user's messages while the host is told about them and the transport is not yet - more than one when the host
+    // sends from inside an entry. A prime from inside that window leaves them out, because the agent is about to get
+    // each as its prompt.
+    private val messagesBeingSent = mutableListOf<ChatMessage>()
 
     /** One (speaker, text) pair of the agent-visible conversation - the equality unit for context matching. */
     private data class WireEntry(val local: Boolean, val text: String)
@@ -391,6 +395,7 @@ internal class ChatStore(
             closeInterruptedTurn("The conversation was handed to another agent before this finished.")
             streamBuffers.clear()
             _pendingPermissions.clear()
+            scheduler.cancel(readMarkKey)   // it is about an item of the old transport
             isStreaming = false
             awaitingReply = false
             plan = emptyList()
@@ -461,7 +466,7 @@ internal class ChatStore(
         // Reserve every loaded item id first (ALL ids, including thoughts / tool cards), so a continued turn cannot
         // mint an id the transport already used. Id reservation is collision safety, independent of the prime choice.
         transport.reserveIDs(items.map { it.id })
-        val current = wireEntries(items)
+        val current = wireEntries(itemsToPrime())
         when (lastPrimeDirective) {
             ChatPrimeDirective.RESUME -> {
                 // Context follows display, immediately (the documented default).
@@ -482,9 +487,20 @@ internal class ChatStore(
         }
     }
 
+    /**
+     * The transcript without [messagesBeingSent]. The text is compared too, because the host may have loaded another
+     * conversation meanwhile, with its own message under the same id.
+     */
+    private fun itemsToPrime(): List<ChatItem> {
+        if (messagesBeingSent.isEmpty()) return items
+        return items.filterNot { item ->
+            item is ChatItem.Message && messagesBeingSent.any { it.id == item.message.id && it.text == item.message.text }
+        }
+    }
+
     /** The transcript's message items (role + text) - the payload primeHistory takes. */
     private fun messageItems(): List<ChatMessage> =
-        items.mapNotNull { (it as? ChatItem.Message)?.message }
+        itemsToPrime().mapNotNull { (it as? ChatItem.Message)?.message }
 
     // MARK: - User intent
 
@@ -517,17 +533,33 @@ internal class ChatStore(
             status = status, replyTo = replyRef)
         _items.add(ChatItem.Message(message))
         refreshFindIfNeeded()
-        emit(ChatHostEvent.Send)
-        emit(ChatHostEvent.MessageFinalized)
-        fireEntry("message", itemID, lead = placed) { itemElement(ChatItem.Message(message)) }
+        // These three reach the host inline, and it may answer with another transport or transcript.
+        val transportBefore = transportGeneration
+        val transcriptBefore = transcriptGeneration
+        messagesBeingSent.add(message)
+        try {
+            emit(ChatHostEvent.Send)
+            emit(ChatHostEvent.MessageFinalized)
+            fireEntry("message", itemID, lead = placed) { itemElement(ChatItem.Message(message)) }
+            if (transportBefore != transportGeneration || transcriptBefore != transcriptGeneration) {
+                syncDeferredContext()   // a "defer" directive waits for the next send, and this is it
+            }
+        } finally {
+            // Also when the host throws: a message left here would be missing from every later prime.
+            messagesBeingSent.removeAt(messagesBeingSent.lastIndex)
+        }
+        if (this.transport == null && transportBefore != transportGeneration) {
+            return   // torn down meanwhile: nobody will answer
+        }
         // Enter the awaiting-reply state until the terminal messageEnd / error (or a restore).
         awaitingReply = true
         val transport = this.transport
         // A messageIdentity transport always sends through SendMessage (carrying the optimistic itemID as localID); a
         // v1 / agent transport still uses Prompt, byte-for-byte as before.
-        val useMessageSend = capabilities.messageIdentity || repliesAllowed
+        val sendsReply = repliesAllowed && capabilities.replies   // the transport may be another one by now
+        val useMessageSend = capabilities.messageIdentity || sendsReply
         if (useMessageSend) {
-            val ref = if (repliesAllowed) replyTo else null
+            val ref = if (sendsReply) replyTo else null
             scope.launch { transport?.send(ChatCommand.SendMessage(text = text, replyTo = ref, localID = itemID)) }
         } else {
             scope.launch { transport?.send(ChatCommand.Prompt(text = text)) }
@@ -544,7 +576,7 @@ internal class ChatStore(
             return
         }
         val transport = this.transport ?: return
-        val current = wireEntries(items)
+        val current = wireEntries(itemsToPrime())
         if (wireContext != current) {
             transport.primeHistory(messageItems())
         }
@@ -554,7 +586,11 @@ internal class ChatStore(
 
     /** Requests cancellation of the in-flight turn. */
     fun stop() {
+        val generation = transportGeneration
         emit(ChatHostEvent.Stop)
+        if (generation != transportGeneration) {
+            return   // the turn ended with its transport
+        }
         val transport = this.transport
         scope.launch { transport?.send(ChatCommand.Cancel) }
     }
@@ -642,7 +678,12 @@ internal class ChatStore(
             else -> return
         }
         val transport = this.transport
-        scope.launch { transport?.send(ChatCommand.ResendMessage(itemID = itemID)) }
+        if (transport == null) {
+            // The host tore the store down from inside the entry. Nobody will send it, so let the user retry.
+            mutateMessage(itemID, "resend") { it.copy(status = MessageStatus.FAILED) }
+            return
+        }
+        scope.launch { transport.send(ChatCommand.ResendMessage(itemID = itemID)) }
     }
 
     /** Cancels an in-flight file / voice transfer. */

@@ -280,6 +280,10 @@ final class ChatStore: ObservableObject {
     // it afterwards: when it changed, the host has replaced the transport, whose open turn is already
     // closed, and the rest of the event has no session to act on.
     private var transportGeneration = 0
+    /// The user's messages while the host is told about them and the transport is not yet - more than
+    /// one when the host sends from inside an entry. A prime from inside that window leaves them out,
+    /// because the agent is about to get each as its prompt.
+    private var messagesBeingSent: [ChatMessage] = []
 
     /// One (speaker, text) pair of the agent-visible conversation - the equality unit for
     /// "does the agent's context match the display".
@@ -530,6 +534,7 @@ final class ChatStore: ObservableObject {
             closeInterruptedTurn(reason: "The conversation was handed to another agent before this finished.")
             streamBuffers.removeAll()
             pendingPermissions.removeAll()
+            scheduler.cancel(Self.readMarkKey)   // it is about an item of the old transport
             isStreaming = false
             awaitingReply = false
             plan = []
@@ -619,7 +624,7 @@ final class ChatStore: ObservableObject {
         // id with no paired message id, invisible to a messages-only prime). Id reservation is
         // independent of the prime directive: it is collision safety, not context choice.
         transport.reserveIDs(seen: items.map(\.id))
-        let current = Self.wireEntries(from: items)
+        let current = Self.wireEntries(from: itemsToPrime)
         switch lastPrimeDirective {
         case .resume:
             // Context follows display, immediately (the documented default).
@@ -650,10 +655,20 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// The transcript without `messagesBeingSent`. The text is compared too, because the host may have
+    /// loaded another conversation meanwhile, with its own message under the same id.
+    private var itemsToPrime: [ChatItem] {
+        guard !messagesBeingSent.isEmpty else { return items }
+        return items.filter { item in
+            guard case .message(let message) = item else { return true }
+            return !messagesBeingSent.contains { $0.id == message.id && $0.text == message.text }
+        }
+    }
+
     /// The transcript's message items (role + text) - the payload primeHistory takes
     /// (the transport maps role -> its own wire format and filters display-only roles).
     private var messageItems: [ChatMessage] {
-        items.compactMap { item in
+        itemsToPrime.compactMap { item in
             if case let .message(message) = item { return message }
             return nil
         }
@@ -690,10 +705,20 @@ final class ChatStore: ObservableObject {
         let message = ChatMessage(id: itemID, role: .local, text: text, isStreaming: false,
                                   status: status, replyTo: replyRef)
         items.append(.message(message))
+        // These three reach the host inline, and it may answer with another transport or transcript.
+        let before = (transportGeneration, transcriptGeneration)
+        messagesBeingSent.append(message)
         emit(.send)
         emit(.messageFinalized)
         fireEntry(type: "message", id: itemID, data: ChatItem.message(message),
                   lead: led.isEmpty ? nil : led)
+        if before != (transportGeneration, transcriptGeneration) {
+            syncDeferredContext()   // a "defer" directive waits for the next send, and this is it
+        }
+        messagesBeingSent.removeLast()
+        if transport == nil, before.0 != transportGeneration {
+            return   // torn down meanwhile: nobody will answer
+        }
         // Enter the awaiting-reply state: the turn is submitted but nothing has streamed back yet.
         // Cleared by the terminal messageEnd / error (or a restore); until then the view shows a
         // "thinking" spinner, because isStreaming only flips true on the first streamed event.
@@ -703,9 +728,10 @@ final class ChatStore: ObservableObject {
         // optimistic `itemID` as `localID` so the transport can address the in-flight message before it
         // has a server id (to fail it) and reconcile it (via `.messageIDConfirmed`) once it does. A v1 /
         // agent transport (messageIdentity false, replies false) still uses `.prompt`, byte-for-byte as before.
-        let useMessageSend = capabilities.messageIdentity || repliesAllowed
+        let sendsReply = repliesAllowed && capabilities.replies   // the transport may be another one by now
+        let useMessageSend = capabilities.messageIdentity || sendsReply
         if useMessageSend {
-            let ref = repliesAllowed ? replyTo : nil
+            let ref = sendsReply ? replyTo : nil
             Task { await transport?.send(.sendMessage(text: text, replyTo: ref, localID: itemID)) }
         } else {
             Task { await transport?.send(.prompt(text: text)) }
@@ -722,7 +748,7 @@ final class ChatStore: ObservableObject {
     /// before the optimistic user message appends (the prompt itself carries the new text).
     private func syncDeferredContext() {
         guard contextState == .pending, let transport else { return }
-        let current = Self.wireEntries(from: items)
+        let current = Self.wireEntries(from: itemsToPrime)
         if wireContext != current || wireCondense != lastCondenseRequest {
             // Carries the request the RESTORE arrived with, not one from now: this fires at send
             // time, and the user's choice was made when they opened the conversation.
@@ -735,7 +761,9 @@ final class ChatStore: ObservableObject {
 
     /// Requests cancellation of the in-flight turn.
     func stop() {
+        let generation = transportGeneration
         emit(.stop)
+        guard generation == transportGeneration else { return }   // the turn ended with its transport
         let transport = self.transport
         Task { await transport?.send(.cancel) }
     }
@@ -830,8 +858,12 @@ final class ChatStore: ObservableObject {
         default:
             return
         }
-        let transport = self.transport
-        Task { await transport?.send(.resendMessage(itemID: itemID)) }
+        guard let transport else {
+            // The host tore the store down from inside the entry. Nobody will send it, so let the user retry.
+            mutateMessage(itemID, kind: "resend") { $0.status = .failed }
+            return
+        }
+        Task { await transport.send(.resendMessage(itemID: itemID)) }
     }
 
     /// Cancels an in-flight file / voice transfer.

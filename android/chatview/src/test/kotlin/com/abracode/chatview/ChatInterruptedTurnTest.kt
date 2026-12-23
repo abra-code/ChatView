@@ -4,11 +4,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -19,7 +23,7 @@ import kotlin.time.Duration
  * A turn that a new configuration or a teardown interrupts, and configurations the host injects while one is being
  * applied. The first part ports the same section of Tests/ChatViewTests/ChatConfigInjectionTests.swift; the rest
  * covers further orders of events, among them the ones only an inline (Main.immediate) dispatcher produces, and event
- * handlers whose own entry makes the host switch, restore or tear down.
+ * handlers and user actions whose own entry makes the host switch, restore or tear down.
  */
 class ChatInterruptedTurnTest {
 
@@ -34,7 +38,10 @@ class ChatInterruptedTurnTest {
         val primed = mutableListOf<List<ChatMessage>>()
 
         override suspend fun start() {}
-        override suspend fun send(command: ChatCommand) {}
+        val commands = mutableListOf<ChatCommand>()
+        override suspend fun send(command: ChatCommand) {
+            commands.add(command)
+        }
         override suspend fun stop() {}
         override fun primeHistory(messages: List<ChatMessage>) {
             primed.add(messages)
@@ -54,7 +61,9 @@ class ChatInterruptedTurnTest {
             keys.add(key)
         }
 
-        override fun cancel(key: String) {}
+        override fun cancel(key: String) {
+            keys.remove(key)
+        }
     }
 
     private var capabilities = ChatTransportCapabilities()
@@ -66,23 +75,28 @@ class ChatInterruptedTurnTest {
     private val entries = EntrySink()
     private val source = FakeContentSource(initialConfig = config("A"))
     private var onEntry: ((String) -> Unit)? = null
+    private var onEvent: ((ChatHostEvent) -> Unit)? = null
     private var store: ChatStore? = null
 
     private fun config(model: String): Map<String, Any> =
         mapOf("protocol" to protocolName, "transport" to mapOf("model" to model))
 
-    private fun startedStore(scope: CoroutineScope = inertScope()): ChatStore {
+    private fun startedStore(
+        scope: CoroutineScope = inertScope(),
+        properties: JsonObject = buildJsonObject {},
+    ): ChatStore {
         ChatTransportRegistry.shared.register(protocolName) { config, _ ->
             val model = (config.settings["model"] as? JsonPrimitive)?.content ?: throw IllegalStateException("no model")
             QueuedTransport(model, queuedByModel[model].orEmpty(), capabilities).also { built.add(it) }
         }
-        val configuration = ChatConfiguration.fromJson(buildJsonObject {}, noopLogger())
+        val configuration = ChatConfiguration.fromJson(properties, noopLogger())
         configuration.emitsEntryEvents = true
         val store = ChatStore(
             config = configuration,
             logger = noopLogger(),
             contentSource = source,
             hostEvents = { event ->
+                onEvent?.invoke(event)
                 if (event is ChatHostEvent.MessageFinalized) finalizedCount += 1
                 if (event is ChatHostEvent.Entry) {
                     entries.add(event.json)
@@ -122,6 +136,7 @@ class ChatInterruptedTurnTest {
     @After
     fun tearDown() {
         onEntry = null
+        onEvent = null
         store?.teardown()
     }
 
@@ -493,6 +508,245 @@ class ChatInterruptedTurnTest {
         assertEquals(listOf(message("r1", "restored"), message("a2", "late")), store.items)
         assertFalse(store.isStreaming)
         assertEquals("the end of a superseded turn does not count", ChatContextState.SYNCED, store.contextState)
+    }
+
+    // --- A host that acts from inside the entry of a call the user made. Unconfined, so commands arrive at once. ---
+
+    private fun inlineStore() = startedStore(CoroutineScope(Dispatchers.Unconfined))
+
+    private fun restored(prime: Any, vararg ids: String) = mapOf(
+        "version" to 1,
+        "prime" to prime,
+        "items" to ids.map { mapOf("type" to "message", "message" to mapOf("id" to it, "role" to "agent", "text" to it)) },
+    )
+
+    private fun QueuedTransport.primedIDs() = primed.map { history -> history.map { it.id } }
+
+    @Test
+    fun aSwitchFromTheSentMessageGivesItToTheNewAgentOnceAsThePrompt() {
+        val store = inlineStore()
+        source.content = restored(true, "m0")
+        val isTheMoment = listOf<(ChatHostEvent) -> Boolean>(
+            { it is ChatHostEvent.Send }, { it is ChatHostEvent.MessageFinalized }, { it is ChatHostEvent.Entry },
+        )
+        val known = mutableListOf("m0")
+        isTheMoment.forEachIndexed { round, matches ->
+            onEvent = { event ->
+                if (matches(event)) {
+                    onEvent = null
+                    source.config = config("B$round")
+                }
+            }
+
+            store.send("question $round")
+
+            assertEquals(listOf<List<String>>(known.toList()), built.last().primedIDs())
+            assertEquals(listOf<ChatCommand>(ChatCommand.Prompt("question $round")), built.last().commands)
+            assertTrue(built[built.size - 2].commands.none { it == ChatCommand.Prompt("question $round") })
+            assertTrue(store.awaitingReply)
+            assertEquals(ChatContextState.SYNCED, store.contextState)
+            known.add("user-${round + 1}")   // from now on it is history like any other
+        }
+    }
+
+    @Test
+    fun aSwitchFromTheSentMessageHonorsADeferredPrime() {
+        val store = inlineStore()
+        source.content = restored("defer", "m0")
+        onNextEntry { source.config = config("B") }
+
+        store.send("question")
+
+        assertEquals(listOf(listOf("m0")), built.last().primedIDs())
+        assertEquals(listOf<ChatCommand>(ChatCommand.Prompt("question")), built.last().commands)
+        assertEquals(ChatContextState.SYNCED, store.contextState)
+    }
+
+    @Test
+    fun aSwitchFromTheSentMessageHonorsAnEmptyContext() {
+        val store = inlineStore()
+        source.content = restored(false, "m0")
+        onNextEntry { source.config = config("B") }
+
+        store.send("question")
+
+        assertEquals(listOf(emptyList<String>()), built.last().primedIDs())
+        assertEquals(listOf<ChatCommand>(ChatCommand.Prompt("question")), built.last().commands)
+        assertEquals(ChatContextState.FRESH, store.contextState)
+    }
+
+    @Test
+    fun anEmptyContextUnderNothingButTheSentMessageIsInSync() {
+        val store = inlineStore()
+        source.content = restored(false)
+        onNextEntry { source.config = config("B") }
+
+        store.send("question")
+
+        assertEquals(ChatContextState.SYNCED, store.contextState)
+    }
+
+    @Test
+    fun aRestoreFromTheSentMessageDoesNotPrimeItEither() {
+        // A host that writes the conversation back with the message it was just told about.
+        for (prime in listOf<Any>(true, "defer")) {
+            val store = inlineStore()
+            onNextEntry {
+                source.content = mapOf(
+                    "version" to 1,
+                    "prime" to prime,
+                    "items" to listOf(
+                        mapOf("type" to "message", "message" to mapOf("id" to "m0", "role" to "agent", "text" to "m0")),
+                        mapOf("type" to "message", "message" to mapOf("id" to "user-1", "role" to "local", "text" to "question")),
+                    ),
+                )
+            }
+
+            store.send("question")
+
+            assertEquals("$prime", listOf("m0"), built.last().primedIDs().last())
+            assertEquals("$prime", listOf<ChatCommand>(ChatCommand.Prompt("question")), built.last().commands)
+            store.teardown()
+            source.content = null
+        }
+    }
+
+    @Test
+    fun aConversationLoadedFromTheSentMessageKeepsItsOwnMessageOfThatId() {
+        val store = inlineStore()
+        onNextEntry { source.content = restored(true, "user-1") }
+
+        store.send("question")
+
+        assertEquals(listOf("user-1"), built.last().primedIDs().last())
+    }
+
+    @Test
+    fun aTeardownFromTheSentMessageLeavesNothingWaiting() {
+        val store = inlineStore()
+        onNextEntry { store.teardown() }
+
+        store.send("question")
+
+        assertFalse(store.awaitingReply)
+        store.start()
+        assertFalse(store.awaitingReply)
+        assertEquals("the message is kept as history", listOf(listOf("user-1")), built.last().primedIDs())
+        assertTrue(built.all { it.commands.isEmpty() })
+    }
+
+    @Test
+    fun aTeardownAndStartFromTheSentMessageStillSendsIt() {
+        val store = inlineStore()
+        onNextEntry { store.teardown(); store.start() }
+
+        store.send("question")
+
+        assertEquals(listOf(emptyList<String>()), built.last().primedIDs())
+        assertEquals(listOf<ChatCommand>(ChatCommand.Prompt("question")), built.last().commands)
+        assertTrue(store.awaitingReply)
+    }
+
+    @Test
+    fun aReplyGoesAsAPlainPromptToANewTransportWithoutReplies() {
+        capabilities = ChatTransportCapabilities(replies = true)
+        val store = startedStore(CoroutineScope(Dispatchers.Unconfined), buildJsonObject { putJsonObject("features") { put("replies", true) } })
+        source.content = restored(true, "m0")
+        capabilities = ChatTransportCapabilities()
+        onNextEntry { source.config = config("B") }
+
+        store.send("question", replyTo = "m0")
+
+        assertEquals("m0", (store.items.last() as ChatItem.Message).message.replyTo?.itemID)
+        assertEquals(listOf<ChatCommand>(ChatCommand.Prompt("question")), built.last().commands)
+    }
+
+    @Test
+    fun aSendFromInsideTheEntryAndASwitchGiveEachMessageOnce() {
+        // The switch inside the inner message's entry: neither message is history yet.
+        val store = inlineStore()
+        source.content = restored(true, "m0")
+        onNextEntry {
+            onNextEntry { source.config = config("B") }
+            store.send("second")
+        }
+
+        store.send("first")
+
+        assertEquals(listOf(listOf("m0")), built.last().primedIDs())
+        assertEquals(listOf<ChatCommand>(ChatCommand.Prompt("second"), ChatCommand.Prompt("first")), built.last().commands)
+    }
+
+    @Test
+    fun aSwitchAfterASendFromInsideTheEntryGivesTheOuterMessageOnce() {
+        // The inner message went to the old transport, so the new one gets it as history, and the outer one as the prompt.
+        val store = inlineStore()
+        source.content = restored(true, "m0")
+        onNextEntry {
+            store.send("second")
+            source.config = config("B")
+        }
+
+        store.send("first")
+
+        assertEquals(listOf(listOf("m0", "user-2")), built.last().primedIDs())
+        assertEquals(listOf<ChatCommand>(ChatCommand.Prompt("first")), built.last().commands)
+    }
+
+    @Test
+    fun aHostThatThrowsFromTheSentMessageDoesNotHideItFromLaterPrimes() {
+        val store = inlineStore()
+        onEvent = { event ->
+            if (event is ChatHostEvent.Send) {
+                onEvent = null
+                throw IllegalStateException("host")
+            }
+        }
+        assertThrows(IllegalStateException::class.java) { store.send("question") }
+
+        source.config = config("B")
+
+        assertEquals(listOf(listOf("user-1")), built.last().primedIDs())
+    }
+
+    @Test
+    fun aSwitchFromTheStopEventDoesNotCancelTheNewSession() {
+        val store = inlineStore()
+        store.stop()
+        assertEquals(listOf<ChatCommand>(ChatCommand.Cancel), built.last().commands)
+        onEvent = { source.config = config("B") }
+
+        store.stop()
+
+        assertEquals(listOf("A", "B"), models())
+        assertTrue(built.last().commands.isEmpty())
+    }
+
+    @Test
+    fun aRetryDuringASwitchReachesTheNewTransportAndDuringATeardownFailsAgain() {
+        val store = inlineStore()
+        store.route(ChatEvent.MessageReceived(ownMessage("o1", MessageStatus.FAILED).message))
+        onNextEntry { source.config = config("B") }
+        store.resendMessage("o1")
+        assertEquals(listOf<ChatCommand>(ChatCommand.ResendMessage("o1")), built.last().commands)
+        assertEquals(listOf(MessageStatus.SENDING), store.statuses())
+
+        store.route(ChatEvent.MessageStatusChanged("o1", MessageStatus.FAILED))
+        onNextEntry { store.teardown() }
+        store.resendMessage("o1")
+        assertEquals(listOf(MessageStatus.FAILED), store.statuses())
+    }
+
+    @Test
+    fun aSwitchCancelsAScheduledReadMark() {
+        capabilities = ChatTransportCapabilities(readReceipts = true)
+        val store = inlineStore()
+        store.route(ChatEvent.MessageReceived(ChatMessage(id = "m1", role = ChatRole.REMOTE, text = "hi")))
+        assertEquals(1, scheduler.keys.size)
+
+        source.config = config("B")
+
+        assertTrue(scheduler.keys.isEmpty())
     }
 
     // --- Events of an abandoned transport. Dispatchers.Unconfined runs the drain inline, as Main.immediate does. ---
