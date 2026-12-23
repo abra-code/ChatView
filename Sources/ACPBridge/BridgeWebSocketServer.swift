@@ -284,7 +284,7 @@ package final class BridgeWebSocketServer: @unchecked Sendable {
                                                      port: NWEndpoint.Port(rawValue: port) ?? .any)
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
-        websocket.maximumMessageSize = 16 * 1024 * 1024
+        websocket.maximumMessageSize = ACPBridgeProtocol.maximumMessageSize
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
 
         let listener = try NWListener(using: parameters)

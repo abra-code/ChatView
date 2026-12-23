@@ -240,6 +240,31 @@ final class BridgeTransportIntegrationTests: XCTestCase {
         await transport.stop()
     }
 
+    /// A message longer than URLSession's default limit of 1 MB, which used to close the socket on every replay.
+    func testMessageOverOneMegabyteArrivesWithoutAReconnect() async throws {
+        let length = 2_000_000
+        try startBridge(promptBody: """
+              printf '%s' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'
+              /usr/bin/head -c \(length) /dev/zero | /usr/bin/tr '\\0' a
+              printf '%s\\n' '"}}}}'
+              printf '%s\\n' "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
+        """)
+        let (transport, events) = try makeTransport()
+        defer { events.stop() }
+
+        await transport.start()
+        await transport.send(.prompt(text: "a long answer"))
+        events.wait("the turn to end") { events.hasTurnEnd(stopReason: "end_turn") }
+        XCTAssertEqual(events.text.utf8.count, length)
+        XCTAssertFalse(events.all.contains {
+            if case .connectionStateChanged(.reconnecting) = $0 {
+                return true
+            }
+            return false
+        }, "the connection must not drop")
+        await transport.stop()
+    }
+
     func testPermissionRoundTripAgainstTheRealBridge() async throws {
         try startBridge(promptBody: Self.permissionPrompt)
         let (transport, events) = try makeTransport()

@@ -19,6 +19,12 @@
 import Foundation
 import ChatView
 
+/// What the two ends of the bridge protocol have to agree on.
+package enum ACPBridgeProtocol {
+    /// The largest message either end takes, in bytes. A longer one closes the connection.
+    package static let maximumMessageSize = 16 * 1024 * 1024
+}
+
 /// The socket the connection talks through. A protocol, not a concrete
 /// URLSessionWebSocketTask, so tests can drive the whole client without a server (and so a
 /// host on a platform with a better socket can supply one).
@@ -336,6 +342,9 @@ private final class URLSessionSocket: NSObject, ACPRemoteSocket, @unchecked Send
                                   delegate: NoRedirectSessionDelegate(),
                                   delegateQueue: nil)
         self.task = session.webSocketTask(with: request)
+        // The default is 1 MB. A longer message, such as a large tool result, would close the connection, and
+        // again after each reconnect, since the bridge replays it.
+        self.task.maximumMessageSize = ACPBridgeProtocol.maximumMessageSize
         self.delegate = delegate
         super.init()
     }
