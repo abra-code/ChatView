@@ -23,6 +23,8 @@ import ChatView
 package enum ACPBridgeProtocol {
     /// The largest message either end takes, in bytes. A longer one closes the connection.
     package static let maximumMessageSize = 16 * 1024 * 1024
+    /// The same, for people.
+    package static let maximumMessageText = "\(maximumMessageSize / (1024 * 1024)) MB"
 }
 
 /// The socket the connection talks through. A protocol, not a concrete
@@ -149,6 +151,7 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
             // A frame we cannot parse is dropped, not fatal: forward compatibility beats
             // tearing down a working session over one bad message.
             logger.log("acp-remote: dropping an unparseable frame", .warning)
+            failRequest(answeredBy: text)
             return
         }
 
@@ -178,6 +181,18 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
         } else {
             continuation.resume(returning: (message["result"] as? [String: Any]) ?? [:])
         }
+    }
+
+    /// Fails the request that an unreadable message answers. Outside Apple platforms a message that nests too deep is
+    /// unreadable as a whole, but its id is not. No other answer will come, so the request would wait until the
+    /// connection closes.
+    func failRequest(answeredBy text: String) {
+        guard let message = ChatHostValue.object(from: text, keys: ["id", "method"]), message["method"] == nil,
+              let responseID = message["id"] as? Int,
+              let waiting = lock.withLock({ pending.removeValue(forKey: responseID) }) else {
+            return
+        }
+        waiting.resume(throwing: ACPRemoteError(code: nil, message: "The answer from the agent bridge cannot be read"))
     }
 
     func socketDidClose(error: (any Error)?) {
@@ -226,7 +241,11 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
                 continuation.resume(throwing: ACPRemoteError(code: nil, message: "not connected to the agent bridge"))
                 return
             }
-            send(["jsonrpc": "2.0", "id": requestID, "method": method, "params": params])
+            // Not sent, so no answer will come: fail it here, unless a close already did.
+            if let failure = send(["jsonrpc": "2.0", "id": requestID, "method": method, "params": params]),
+               let waiting = lock.withLock({ pending.removeValue(forKey: requestID) }) {
+                waiting.resume(throwing: failure)
+            }
         }
     }
 
@@ -234,14 +253,23 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
         send(["jsonrpc": "2.0", "method": method, "params": params])
     }
 
-    private func send(_ object: [String: Any]) {
+    /// Returns why the message cannot be sent, or nil. On a closed connection it is dropped, and that is nil too.
+    @discardableResult
+    private func send(_ object: [String: Any]) -> ACPRemoteError? {
         guard let data = ChatHostValue.json(object),
               let text = String(data: data, encoding: .utf8) else {
             logger.log("acp-remote: refusing to send an unserializable message", .error)
-            return
+            return ACPRemoteError(code: nil, message: "The message cannot be written as JSON")
+        }
+        // The bridge would close the connection over it, and the socket's error does not say why.
+        guard data.count <= ACPBridgeProtocol.maximumMessageSize else {
+            logger.log("acp-remote: refusing to send a message of \(data.count) bytes", .error)
+            return ACPRemoteError(code: nil, message:
+                "The message is too long to send. The limit is \(ACPBridgeProtocol.maximumMessageText).")
         }
         let socket: (any ACPRemoteSocket)? = lock.withLock { closed ? nil : self.socket }
         socket?.sendText(text)
+        return nil
     }
 
     /// Closes once and fails every pending request. Idempotent: the socket's own close

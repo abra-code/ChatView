@@ -28,6 +28,19 @@ private final class Counter: @unchecked Sendable {
     }
 }
 
+private final class ACPRemoteResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: String?
+
+    func set(_ text: String) {
+        lock.withLock { stored = text }
+    }
+
+    var text: String? {
+        lock.withLock { stored }
+    }
+}
+
 private final class RemoteTestLogger: ChatLogger, @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
@@ -429,6 +442,90 @@ final class ChatACPRemoteConnectionTests: XCTestCase {
         } catch {
             XCTAssertEqual((error as? ACPRemoteError)?.code, -32001)
         }
+    }
+
+    /// What a request ends with: "answered", or the message of its error. nil when it still waits after a second.
+    private func outcome(of connection: ACPRemoteConnection, _ method: String, _ params: [String: Any]) async throws -> String? {
+        let parameters = ACPRemoteBox(params)
+        let result = ACPRemoteResult()
+        Task {
+            do {
+                _ = try await connection.request(method, parameters.value)
+                result.set("answered")
+            } catch {
+                result.set((error as? ACPRemoteError)?.message ?? "\(error)")
+            }
+        }
+        for _ in 0..<100 where result.text == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return result.text
+    }
+
+    func testRequestThatJSONCannotHoldFailsInsteadOfWaiting() async throws {
+        let socket = ScriptedSocket()
+        let connection = makeConnection(socket: socket)
+        let outcome = try await outcome(of: connection, "session/prompt", ["value": Double.nan])
+        XCTAssertEqual(outcome, "The message cannot be written as JSON")
+        XCTAssertFalse(connection.isClosed)
+        connection.close()
+    }
+
+    func testRequestOverTheLimitIsRefusedAndTheConnectionStays() async throws {
+        let socket = ScriptedSocket()
+        socket.onSend = { socket, message in
+            socket.deliver(["jsonrpc": "2.0", "id": message["id"] ?? 0, "result": ["turn": 1]])
+        }
+        let connection = makeConnection(socket: socket)
+        // The text around the prompt, for the request ids 1 to 3, which have the same length.
+        let overhead = #"{"id":1,"jsonrpc":"2.0","method":"prompt","params":{"text":""}}"#.utf8.count
+        let most = ACPBridgeProtocol.maximumMessageSize - overhead
+        let fits = try await outcome(of: connection, "prompt", ["text": String(repeating: "a", count: most)])
+        XCTAssertEqual(fits, "answered")
+        let over = try await outcome(of: connection, "prompt", ["text": String(repeating: "a", count: most + 1)])
+        XCTAssertEqual(over, "The message is too long to send. The limit is 16 MB.")
+        XCTAssertEqual(socket.sentFrames.count, 1, "the long message must not reach the socket")
+        let next = try await outcome(of: connection, "prompt", ["text": "short"])
+        XCTAssertEqual(next, "answered")
+        connection.close()
+    }
+
+    func testAnswerThatNestsTooDeepEndsItsRequest() async throws {
+        let deep = String(repeating: "[", count: 100) + String(repeating: "]", count: 100)
+        let socket = ScriptedSocket()
+        socket.onSend = { socket, message in
+            socket.deliverRaw(#"{"jsonrpc":"2.0","id":\#(message["id"] ?? 0),"result":{"value":\#(deep)}}"#)
+        }
+        let connection = makeConnection(socket: socket)
+        let result = try await outcome(of: connection, "bridge/sessions", [:])
+        #if canImport(Darwin)
+        XCTAssertEqual(result, "answered", "Foundation reads 100 levels")
+        #else
+        XCTAssertEqual(result, "The answer from the agent bridge cannot be read")
+        #endif
+        connection.close()
+    }
+
+    func testUnreadableAnswerFailsOnlyItsRequest() async throws {
+        // What the connection does with an unreadable message, tried directly: Foundation reads the one above.
+        let socket = ScriptedSocket()
+        let connection = makeConnection(socket: socket)
+        socket.onSend = { [weak connection] _, message in
+            let id = message["id"] as? Int ?? 0
+            connection?.failRequest(answeredBy: "not JSON")
+            connection?.failRequest(answeredBy: #"{"id":\#(id),"method":"session/request_permission"}"#)
+            connection?.failRequest(answeredBy: #"{"id":\#(id + 1),"result":{}}"#)
+            if message["method"] as? String == "bridge/sessions" {
+                connection?.failRequest(answeredBy: #"{"id":\#(id),"result":{}}"#)
+            } else {
+                socket.deliver(["jsonrpc": "2.0", "id": id, "result": [:] as [String: Any]])
+            }
+        }
+        let other = try await outcome(of: connection, "session/new", [:])
+        XCTAssertEqual(other, "answered")
+        let unreadable = try await outcome(of: connection, "bridge/sessions", [:])
+        XCTAssertEqual(unreadable, "The answer from the agent bridge cannot be read")
+        connection.close()
     }
 
     func testNotificationsReachTheHandler() {
