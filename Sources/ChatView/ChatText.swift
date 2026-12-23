@@ -76,7 +76,7 @@ enum SessionEventText {
     /// "Resumed with X not-a-date" is worse than one that simply does not say when.
     private static func stamp(_ event: SessionEvent) -> String? {
         guard let stamp = event.timestamp, let date = ChatTimestamp.parse(stamp) else { return nil }
-        return formatter.string(from: date)
+        return ChatDateFormat.dateAndTime(date)
     }
 
     private static func verb(_ kind: SessionEvent.Kind) -> String {
@@ -86,13 +86,6 @@ enum SessionEventText {
         case .modelChanged: return "Switched"
         }
     }
-
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return f
-    }()
 }
 
 enum MemberEventText {
@@ -136,13 +129,28 @@ enum CallEventText {
 
 // MARK: - Date formatting
 
+/// Dates in the user's language: DateFormatter on Apple platforms, the host's ChatDateHost elsewhere.
 enum ChatDateFormat {
+    /// "Today" / "Yesterday" / a medium date for the day separator.
+    static func daySeparator(_ date: Date) -> String {
+        relativeDay(date) ?? mediumDate(date)
+    }
+
+    #if canImport(Darwin)
     static func shortTime(_ date: Date) -> String {
         timeFormatter.string(from: date)
     }
 
-    /// "Today" / "Yesterday" / a medium date for the day separator.
-    static func daySeparator(_ date: Date) -> String {
+    /// A medium date and a short time, for a session event.
+    static func dateAndTime(_ date: Date) -> String {
+        dateAndTimeFormatter.string(from: date)
+    }
+
+    private static func mediumDate(_ date: Date) -> String {
+        dayFormatter.string(from: date)
+    }
+
+    private static func relativeDay(_ date: Date) -> String? {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) {
             return "Today"
@@ -150,22 +158,44 @@ enum ChatDateFormat {
         if calendar.isDateInYesterday(date) {
             return "Yesterday"
         }
-        return dayFormatter.string(from: date)
+        return nil
     }
 
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        formatter.dateStyle = .none
-        return formatter
-    }()
+    private static let timeFormatter = formatter(date: .none, time: .short)
+    private static let dayFormatter = formatter(date: .medium, time: .none)
+    private static let dateAndTimeFormatter = formatter(date: .medium, time: .short)
 
-    private static let dayFormatter: DateFormatter = {
+    private static func formatter(date: DateFormatter.Style, time: DateFormatter.Style) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
+        formatter.dateStyle = date
+        formatter.timeStyle = time
         return formatter
-    }()
+    }
+    #else
+    static func shortTime(_ date: Date) -> String {
+        text(date, showsDate: false, showsTime: true)
+    }
+
+    /// A medium date and a short time, for a session event.
+    static func dateAndTime(_ date: Date) -> String {
+        text(date, showsDate: true, showsTime: true)
+    }
+
+    private static func mediumDate(_ date: Date) -> String {
+        text(date, showsDate: true, showsTime: false)
+    }
+
+    private static func text(_ date: Date, showsDate: Bool, showsTime: Bool) -> String {
+        guard let host = ChatDateHost.current else {
+            return ChatPlainDate.text(date, showsDate: showsDate, showsTime: showsTime)
+        }
+        return host.text(date, showsDate, showsTime)
+    }
+
+    private static func relativeDay(_ date: Date) -> String? {
+        ChatPlainDate.relativeDay(date, now: Date(), secondsFromGMT: ChatDateHost.current?.secondsFromGMT ?? { _ in 0 })
+    }
+    #endif
 }
 
 // MARK: - Tool-call detail
