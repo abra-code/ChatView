@@ -175,6 +175,9 @@ internal class ChatStore(
     private val streamBuffers = mutableMapOf<String, String>()
     private var flushJob: Job? = null
 
+    /** The ids that sent messages had before the server gave them others, for what was begun before that. */
+    private val confirmedIDs = mutableMapOf<String, String>()
+
     /** The thoughts of the turn in flight. Only these can go on after something has closed them. */
     private val thoughtsOfThisTurn = mutableSetOf<String>()
 
@@ -579,7 +582,9 @@ internal class ChatStore(
      * plain send goes as Prompt (the v1 path); a reply goes as SendMessage when both the document's replies feature
      * and the transport's replies capability allow it. A readReceipts transport starts the message at sending.
      */
-    fun send(text: String, replyTo: String? = null) {
+    fun send(text: String, replyTo: String? = null) = sendReply(text, replyTo?.let(::currentID))
+
+    private fun sendReply(text: String, replyTo: String?) {
         // Before the deferred sync, so a placed item the agent must know about is part of what that sync primes.
         val placed = placeLeadItems()
         if (!mustWait) {
@@ -726,9 +731,10 @@ internal class ChatStore(
         if (!config.features.reactions || !capabilities.reactions) {
             return
         }
-        val mine = reactions(itemID)?.firstOrNull { it.emoji == emoji }?.mine ?: false
+        val currentID = currentID(itemID)
+        val mine = reactions(currentID)?.firstOrNull { it.emoji == emoji }?.mine ?: false
         val transport = this.transport
-        scope.launch { transport?.send(ChatCommand.ToggleReaction(itemID = itemID, emoji = emoji, add = !mine)) }
+        scope.launch { transport?.send(ChatCommand.ToggleReaction(itemID = currentID, emoji = emoji, add = !mine)) }
     }
 
     /** Edits an own message. Not optimistic: the transport confirms with messageEdited. */
@@ -741,7 +747,8 @@ internal class ChatStore(
             return
         }
         val transport = this.transport
-        scope.launch { transport?.send(ChatCommand.EditMessage(itemID = itemID, newText = trimmed)) }
+        val currentID = currentID(itemID)
+        scope.launch { transport?.send(ChatCommand.EditMessage(itemID = currentID, newText = trimmed)) }
     }
 
     /** Deletes an own message. Not optimistic: the transport confirms with messageDeleted. */
@@ -750,7 +757,8 @@ internal class ChatStore(
             return
         }
         val transport = this.transport
-        scope.launch { transport?.send(ChatCommand.DeleteMessage(itemID = itemID)) }
+        val currentID = currentID(itemID)
+        scope.launch { transport?.send(ChatCommand.DeleteMessage(itemID = currentID)) }
     }
 
     /**
@@ -761,19 +769,20 @@ internal class ChatStore(
         if (transport == null) {
             return   // the chat is closed: nobody would send it
         }
+        val id = currentID(itemID)
         val transcript = transcriptGeneration
-        when (val existing = item(itemID)) {
+        when (val existing = item(id)) {
             is ChatItem.Message -> {
                 if (existing.message.status != MessageStatus.FAILED) {
                     return
                 }
-                mutateMessage(itemID, "resend") { it.copy(status = MessageStatus.SENDING) }
+                mutateMessage(id, "resend") { it.copy(status = MessageStatus.SENDING) }
             }
             is ChatItem.File -> {
                 if (existing.file.transferStatus != FileTransferStatus.FAILED) {
                     return
                 }
-                mutateFile(itemID, fireEntry = false) {
+                mutateFile(id, fireEntry = false) {
                     it.copy(transferStatus = FileTransferStatus.TRANSFERRING, progress = 0.0)
                 }
             }
@@ -782,13 +791,13 @@ internal class ChatStore(
         whenSettled {
             val transport = this.transport
             if (transport != null) {
-                scope.launch { transport.send(ChatCommand.ResendMessage(itemID = itemID)) }
+                scope.launch { transport.send(ChatCommand.ResendMessage(itemID = id)) }
             } else {
                 // The host has closed the chat. Nobody will send it, so let the user retry.
-                changeSending(itemID, MessageStatus.FAILED, transcript)
-                val file = (item(itemID) as? ChatItem.File)?.file
+                changeSending(id, MessageStatus.FAILED, transcript)
+                val file = (item(id) as? ChatItem.File)?.file
                 if (transcript == transcriptGeneration && file?.transferStatus == FileTransferStatus.TRANSFERRING) {
-                    mutateFile(itemID, fireEntry = false) { it.copy(transferStatus = FileTransferStatus.FAILED) }   // as the host knows it
+                    mutateFile(id, fireEntry = false) { it.copy(transferStatus = FileTransferStatus.FAILED) }   // as the host knows it
                 }
             }
         }
@@ -1531,6 +1540,7 @@ internal class ChatStore(
         askedToolCalls = emptySet()
         _items.clear()
         _items.addAll(transcript.items)
+        confirmedIDs.clear()
         transcriptGeneration += 1
         usage = transcript.usage
         plan = transcript.plan
@@ -1928,26 +1938,53 @@ internal class ChatStore(
             logger.log("Chat messageIDConfirmed for unknown/optimistic id '$localID'; ignoring", ChatLogLevel.VERBOSE)
             return
         }
+        confirmedIDs[localID] = serverID
         // The text that is still arriving goes with the message, or away with it.
         val buffered = streamBuffers.remove(localID)
-        val existing = anyItemIndex(serverID)
-        if (existing != null && existing != index) {
+        if (anyItemIndex(serverID) != null) {
             _items.removeAt(index)   // server already delivered this as its own item; drop the optimistic duplicate
-            fireEntry("messageIdConfirmed", serverID) {
-                chatJson.encodeToJsonElement(MessageIDConfirmation.serializer(), MessageIDConfirmation(localID, serverID))
-            }
             logger.log("Chat messageIDConfirmed serverID '$serverID' already present; dropped optimistic '$localID'", ChatLogLevel.VERBOSE)
-            return
+        } else {
+            _items[index] = ChatItem.Message(message.copy(id = serverID))
+            if (buffered != null) {
+                streamBuffers[serverID] = buffered
+            }
+            advanceLocalCounter(listOf(items[index]))   // a server may count "user-2" too
         }
-        _items[index] = ChatItem.Message(message.copy(id = serverID))
-        if (buffered != null) {
-            streamBuffers[serverID] = buffered
-        }
-        advanceLocalCounter(listOf(items[index]))   // a server may count "user-2" too
+        val changed = renameQuotes(localID, serverID)
+
+        // In both cases, so a persisting host renames its optimistic row onto the server one rather than orphaning it.
+        val transcript = transcriptGeneration
         fireEntry("messageIdConfirmed", serverID) {
             chatJson.encodeToJsonElement(MessageIDConfirmation.serializer(), MessageIDConfirmation(localID, serverID))
         }
+        for (id in changed) {
+            if (transcript != transcriptGeneration) return   // the host has loaded another one
+            val reply = (items.getOrNull(anyItemIndex(id) ?: -1) as? ChatItem.Message)?.message ?: continue
+            fireEntry("message", id, updated = true) { itemElement(ChatItem.Message(reply.finalized())) }
+        }
     }
+
+    /**
+     * The replies to a message whose id has changed quote it by the new one, so that their quotes still lead to it.
+     * Returns their ids.
+     */
+    private fun renameQuotes(localID: String, serverID: String): List<String> {
+        val replies = mutableListOf<String>()
+        for (index in items.indices) {
+            val message = (items[index] as? ChatItem.Message)?.message ?: continue
+            val quote = message.replyTo?.takeIf { it.itemID == localID } ?: continue
+            _items[index] = ChatItem.Message(message.copy(replyTo = quote.copy(itemID = serverID)))
+            replies.add(message.id)
+        }
+        return replies
+    }
+
+    /**
+     * What an item is called now, for what was begun under its first id: a menu, a reply, an edit. An id that is in use
+     * again means the item that has it.
+     */
+    fun currentID(id: String): String = if (anyItemIndex(id) == null) confirmedIDs[id] ?: id else id
 
     /** Mutates a message by id in place and re-fires its entry as an update. Unknown id is a logged no-op. */
     private fun mutateMessage(id: String, kind: String, transform: (ChatMessage) -> ChatMessage) {

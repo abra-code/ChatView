@@ -406,6 +406,10 @@ internal class DualRowActions(
     val jumpTo: (String) -> Unit,
     val cancelTransfer: (String) -> Unit,
     val resend: (String) -> Unit,
+    /** Whether the menu of a message is open. It stays open when the message gets the id of the server. */
+    val isMenuOpen: (String) -> Boolean,
+    /** Opens the menu of a message, or closes the one that is open. */
+    val openMenu: (String?) -> Unit,
     /** The current find hit's bounds (window coordinates) from the row that holds it, for the transcript to scroll to. */
     val onCurrentMatchBounds: (Rect?) -> Unit = {},
 )

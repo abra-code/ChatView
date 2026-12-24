@@ -65,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -331,7 +332,6 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
     }
-    var menuOpen by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .clip(BubbleShape)
@@ -343,7 +343,7 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
                     Modifier
                 },
             )
-            .combinedClickable(onClick = {}, onLongClick = { menuOpen = true })
+            .combinedClickable(onClick = {}, onLongClick = { actions.openMenu(msg.id) })
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -360,7 +360,13 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
                 remoteImages = actions.config.remoteImages.richText,
             )
         }
-        MessageContextMenu(menuOpen, onDismiss = { menuOpen = false }, msg, ctx.isSelf, actions)
+        MessageContextMenu(actions.isMenuOpen(msg.id), onDismiss = { actions.openMenu(null) }, msg, ctx.isSelf, actions)
+        // The menu closes when its bubble goes, as when the message is deleted, so that it does not open by itself when the
+        // message is shown again. A bubble that goes because its message has another id leaves the menu open on the new one.
+        val latestActions by rememberUpdatedState(actions)
+        DisposableEffect(msg.id) {
+            onDispose { if (latestActions.isMenuOpen(msg.id)) latestActions.openMenu(null) }
+        }
     }
 }
 

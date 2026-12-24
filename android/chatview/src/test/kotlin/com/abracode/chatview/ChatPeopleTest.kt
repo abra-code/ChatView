@@ -59,7 +59,7 @@ class ChatPeopleTest {
             commands.add(
                 when (command) {
                     is ChatCommand.SetTyping -> "typing ${command.isTyping}"
-                    is ChatCommand.SendMessage -> "message ${command.localID}"
+                    is ChatCommand.SendMessage -> "message ${command.localID}" + (command.replyTo?.let { " to $it" } ?: "")
                     is ChatCommand.ResendMessage -> "resend ${command.itemID}"
                     is ChatCommand.LoadEarlier -> "load ${command.beforeItemID}"
                     is ChatCommand.Prompt -> "prompt"
@@ -85,7 +85,7 @@ class ChatPeopleTest {
             }
         }
         val configuration = ChatConfiguration.fromJson(
-            buildJsonObject { putJsonObject("features") { put("replies", true) } }, noopLogger(),
+            buildJsonObject { putJsonObject("features") { listOf("replies", "editing", "deletion", "reactions").forEach { put(it, true) } } }, noopLogger(),
         )
         configuration.emitsEntryEvents = true
         val store = ChatStore(
@@ -767,6 +767,78 @@ class ChatPeopleTest {
     }
 
     // --- Ids. ---
+
+    /** Whom each message quotes. */
+    private fun quotes(store: ChatStore): List<String?> = store.items.map { (it as? ChatItem.Message)?.message?.replyTo?.itemID }
+
+    @Test
+    fun aQuoteFollowsTheIDOfItsMessage() {
+        for (isDeliveredAlready in listOf(false, true)) {
+            transports.clear()
+            val store = makeStore()
+            store.send("a")
+            store.send("b", replyTo = "user-1")
+            store.send("c", replyTo = "user-1")
+            store.send("d", replyTo = "user-2")
+            assertEquals(listOf(null, "user-1", "user-1", "user-2"), quotes(store))
+            if (isDeliveredAlready) store.route(ChatEvent.MessageReceived(message("y", "a", ChatRole.LOCAL)))
+            entries.clear()
+            var quotesInTheFirstEntry = emptyList<String?>()
+            onEntry = {
+                onEntry = null
+                quotesInTheFirstEntry = quotes(store)
+            }
+
+            store.route(ChatEvent.MessageIDConfirmed(localID = "user-1", serverID = "y"))
+            assertEquals("all are changed before the host hears of any", quotes(store), quotesInTheFirstEntry)
+            val expected = if (isDeliveredAlready) listOf("y", "y", "user-2", null) else listOf(null, "y", "y", "user-2")
+            assertEquals(expected, quotes(store))
+            assertEquals(listOf("messageIdConfirmed y", "message user-2 updated", "message user-3 updated"), entries)
+
+            // What was begun before.
+            store.route(ChatEvent.ReactionsChanged("y", listOf(Reaction("+", 1, mine = true))))
+            store.route(ChatEvent.MessageStatusChanged("y", MessageStatus.FAILED))
+            store.send("e", replyTo = "user-1")
+            assertEquals("y", quotes(store).last())
+            store.editMessage("user-1", "new")
+            store.deleteMessage("user-1")
+            store.toggleReaction("user-1", "+")
+            store.resendMessage("user-1")
+            assertEquals(
+                listOf(
+                    "message user-5 to y", ChatCommand.EditMessage("y", "new").toString(), ChatCommand.DeleteMessage("y").toString(),
+                    ChatCommand.ToggleReaction("y", "+", add = false).toString(), "resend y",
+                ),
+                commands(0).takeLast(5),
+            )
+            store.teardown()
+        }
+    }
+
+    @Test
+    fun anotherConversationDoesNotGetTheIDsOfTheOneBefore() {
+        val store = makeStore()
+        store.send("a")
+        store.send("b", replyTo = "user-1")
+        val other = mapOf(
+            "type" to "message",
+            "message" to mapOf(
+                "id" to "user-2", "role" to "remote", "text" to "hi", "replyTo" to mapOf("itemID" to "user-1", "excerpt" to "old"),
+            ),
+        )
+        val withTheNewID = mapOf("type" to "message", "message" to mapOf("id" to "y", "role" to "remote", "text" to "hi"))
+        onEntry = {   // that of the new id
+            onEntry = null
+            store.reconcileRestoredContent(mapOf("version" to 2, "items" to listOf(other, withTheNewID)))
+        }
+        store.route(ChatEvent.MessageIDConfirmed(localID = "user-1", serverID = "y"))
+        assertEquals(listOf("user-2", "y"), store.items.map { it.id })
+        assertEquals(listOf("user-1", null), quotes(store))
+        assertEquals("nothing in the other conversation has changed", "messageIdConfirmed y", entries.last())
+
+        store.send("c", replyTo = "user-1")
+        assertEquals("nothing has this id here", listOf("user-1", null, null), quotes(store))
+    }
 
     @Test
     fun theStoreDoesNotGiveOutAnIDThatWasReceivedOrConfirmed() {

@@ -54,7 +54,8 @@ private final class PeopleTransport: ChatTransport, @unchecked Sendable {
         switch command {
         case .setTyping(let isTyping):           text = "typing \(isTyping)"
         case .resendMessage(let id):             text = "resend \(id)"
-        case .sendMessage(_, _, let localID):    text = "message \(localID)"
+        case .sendMessage(_, nil, let localID):  text = "message \(localID)"
+        case .sendMessage(_, let quoted?, let localID): text = "message \(localID) to \(quoted)"
         case .prompt:                            text = "prompt"
         case .loadEarlier(let id, _):            text = "load \(id)"
         default:                                 text = "\(command)"
@@ -88,7 +89,8 @@ final class ChatPeopleTests: XCTestCase {
             }
         }
         let logger = SilentLogger()
-        var configuration = ChatConfiguration(dictionary: ["features": ["replies": true]], logger: logger)
+        var configuration = ChatConfiguration(dictionary: ["features": ["replies": true, "editing": true, "deletion": true,
+                                                                              "reactions": true]], logger: logger)
         configuration.emitsEntryEvents = true
         source.config = ["protocol": protocolName]
         let store = ChatStore(config: configuration, logger: logger, contentSource: source, hostEvents: { [weak self] event in
@@ -687,6 +689,75 @@ final class ChatPeopleTests: XCTestCase {
     }
 
     // MARK: - Ids
+
+    /// Whom each message quotes.
+    private func quotes(in store: ChatStore) -> [String?] {
+        store.items.map { if case .message(let message) = $0 { message.replyTo?.itemID } else { nil } }
+    }
+
+    func testAQuoteFollowsTheIDOfItsMessage() async {
+        for isDeliveredAlready in [false, true] {
+            transports = []
+            entries = []
+            let store = makeStore()
+            store.send("a")
+            store.send("b", replyTo: "user-1")
+            store.send("c", replyTo: "user-1")
+            store.send("d", replyTo: "user-2")
+            XCTAssertEqual(quotes(in: store), [nil, "user-1", "user-1", "user-2"])
+            if isDeliveredAlready { store.route(.messageReceived(message("y", "a", role: .local))) }
+            entries = []
+            var quotesInTheFirstEntry: [String?] = []
+            onEntry = { [weak self] _ in
+                self?.onEntry = nil
+                quotesInTheFirstEntry = self?.quotes(in: store) ?? []
+            }
+
+            store.route(.messageIDConfirmed(localID: "user-1", serverID: "y"))
+            XCTAssertEqual(quotes(in: store), quotesInTheFirstEntry, "all are changed before the host hears of any")
+            XCTAssertEqual(quotes(in: store), isDeliveredAlready ? ["y", "y", "user-2", nil] : [nil, "y", "y", "user-2"])
+            XCTAssertEqual(entries, ["messageIdConfirmed y", "message user-2 updated", "message user-3 updated"])
+
+            // What was begun before.
+            store.route(.reactionsChanged(itemID: "y", reactions: [Reaction(emoji: "+", count: 1, mine: true)]))
+            store.route(.messageStatusChanged(itemID: "y", status: .failed))
+            store.send("e", replyTo: "user-1")
+            XCTAssertEqual(quotes(in: store).last, "y")
+            store.editMessage(itemID: "user-1", newText: "new")
+            store.deleteMessage(itemID: "user-1")
+            store.toggleReaction(itemID: "user-1", emoji: "+")
+            store.resendMessage(itemID: "user-1")
+            await settle { transports[0].commands.count == 9 }
+            XCTAssertEqual(transports[0].commands.suffix(5), [
+                "message user-5 to y", "\(ChatCommand.editMessage(itemID: "y", newText: "new"))",
+                "\(ChatCommand.deleteMessage(itemID: "y"))",
+                "\(ChatCommand.toggleReaction(itemID: "y", emoji: "+", add: false))", "resend y",
+            ])
+            store.teardown()
+        }
+    }
+
+    func testAnotherConversationDoesNotGetTheIDsOfTheOneBefore() {
+        let store = makeStore()
+        store.send("a")
+        store.send("b", replyTo: "user-1")
+        onEntry = { [weak self] line in
+            guard line == "messageIdConfirmed y" else { return }
+            self?.onEntry = nil
+            store.reconcileRestoredContent(["version": 2, "items": [
+                ["type": "message", "message": ["id": "user-2", "role": "remote", "text": "hi",
+                                                "replyTo": ["itemID": "user-1", "excerpt": "old"]] as [String: Any]] as [String: Any],
+                ["type": "message", "message": ["id": "y", "role": "remote", "text": "hi"]],
+            ]])
+        }
+        store.route(.messageIDConfirmed(localID: "user-1", serverID: "y"))
+        XCTAssertEqual(store.items.map(\.id), ["user-2", "y"])
+        XCTAssertEqual(quotes(in: store), ["user-1", nil])
+        XCTAssertEqual(entries.last, "messageIdConfirmed y", "nothing in the other conversation has changed")
+
+        store.send("c", replyTo: "user-1")
+        XCTAssertEqual(quotes(in: store), ["user-1", nil, nil], "nothing has this id here")
+    }
 
     func testTheStoreDoesNotGiveOutAnIDThatWasReceivedOrConfirmed() {
         let store = makeStore()

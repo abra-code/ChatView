@@ -154,6 +154,10 @@ fun ChatView(
     // editTargetID @State.
     var replyTarget by remember { mutableStateOf<ReplyTarget?>(null) }
     var editTargetID by remember { mutableStateOf<String?>(null) }
+    // Kept here and not in the row, as a message that gets another id gets another row.
+    val menuTargetID = remember(store.transcriptGeneration) { mutableStateOf<String?>(null) }
+    // Its id now, looked up once here and not in each row. The rows change only when it does.
+    val openMenuID = remember(menuTargetID) { derivedStateOf { menuTargetID.value?.let(store::currentID) } }
 
     // The calls that permission requests are about.
     val askedCalls = remember { AskedCalls(store) }
@@ -396,7 +400,7 @@ fun ChatView(
             // Remembered on the gates + width so its identity is stable across streaming flushes; an unstable actions
             // bundle would force every visible row to recompose each frame even when its own ctx is unchanged.
             val actions = remember(
-                configuration, showsSenderNames, maxBubbleWidth,
+                configuration, showsSenderNames, maxBubbleWidth, menuTargetID,
                 store.canReact, store.canReply, store.canEditMessages, store.canDeleteMessages,
             ) {
                 DualRowActions(
@@ -415,6 +419,8 @@ fun ChatView(
                     jumpTo = { id -> jumpTo(id) },
                     cancelTransfer = { id -> store.cancelFileTransfer(id) },
                     resend = { id -> store.resendMessage(id) },
+                    isMenuOpen = { id -> openMenuID.value == id },
+                    openMenu = { id -> menuTargetID.value = id },
                     onCurrentMatchBounds = { bounds ->
                         // Reported once, in window coordinates, and maybe in the middle of a scroll. So it is kept
                         // relative to the row, and with its hit, as the next hit may have been chosen by now.

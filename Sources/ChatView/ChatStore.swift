@@ -213,6 +213,8 @@ final class ChatStore: ObservableObject {
     // per token (however fast the transport streams).
     private var streamBuffers: [String: String] = [:]
     private var flushTask: Task<Void, Never>?
+    /// The ids that sent messages had before the server gave them others, for what was begun before that.
+    private var confirmedIDs: [String: String] = [:]
     /// The thoughts of the turn in flight. Only these can go on after something has closed them.
     private var thoughtsOfThisTurn: Set<String> = []
     /// The card of a tool call whose id the transport has used before, by that id (see showToolCall).
@@ -744,6 +746,7 @@ final class ChatStore: ObservableObject {
         if !mustWait { syncDeferredContext() }
         localCounter += 1
         let itemID = "user-\(localCounter)"
+        let replyTo = replyTo.map(currentID)
         let repliesAllowed = replyTo != nil && config.features.replies && capabilities.replies
         let replyRef = repliesAllowed ? replyTo.flatMap(makeReplyRef) : nil
         let status: MessageStatus? = capabilities.readReceipts ? .sending : nil
@@ -884,6 +887,7 @@ final class ChatStore: ObservableObject {
         guard config.features.reactions, capabilities.reactions else {
             return
         }
+        let itemID = currentID(itemID)
         let mine = reactions(of: itemID)?.first(where: { $0.emoji == emoji })?.mine ?? false
         commands?.send(.toggleReaction(itemID: itemID, emoji: emoji, add: !mine))
     }
@@ -897,7 +901,7 @@ final class ChatStore: ObservableObject {
         guard !trimmed.isEmpty else {
             return
         }
-        commands?.send(.editMessage(itemID: itemID, newText: trimmed))
+        commands?.send(.editMessage(itemID: currentID(itemID), newText: trimmed))
     }
 
     /// Deletes an own message. Not optimistic: the transport confirms with `.messageDeleted`.
@@ -905,7 +909,7 @@ final class ChatStore: ObservableObject {
         guard config.features.deletion, capabilities.deletion else {
             return
         }
-        commands?.send(.deleteMessage(itemID: itemID))
+        commands?.send(.deleteMessage(itemID: currentID(itemID)))
     }
 
     /// Retries a `failed` message OR a `failed` file / voice transfer (the "tap to retry" affordance).
@@ -913,6 +917,7 @@ final class ChatStore: ObservableObject {
     /// the failed state. Both reuse the one `.resendMessage(itemID:)` command (no separate file case).
     func resendMessage(itemID: String) {
         guard transport != nil else { return }   // the chat is closed: nobody would send it
+        let itemID = currentID(itemID)
         let transcript = transcriptGeneration
         switch item(itemID) {
         case .message(let message) where message.status == .failed:
@@ -1665,6 +1670,7 @@ final class ChatStore: ObservableObject {
         let turnWasInFlight = isStreaming || awaitingReply
         askedToolCalls.removeAll()
         items = transcript.items
+        confirmedIDs.removeAll()
         transcriptGeneration &+= 1
         usage = transcript.usage
         plan = transcript.plan
@@ -2134,20 +2140,49 @@ final class ChatStore: ObservableObject {
             logger.log("Chat messageIDConfirmed for unknown/optimistic id '\(localID)'; ignoring", .verbose)
             return
         }
+        confirmedIDs[localID] = serverID
         // The text that is still arriving goes with the message, or away with it.
         let buffered = streamBuffers.removeValue(forKey: localID)
-        if let existing = anyItemIndex(serverID), existing != index {
+        if anyItemIndex(serverID) != nil {
             items.remove(at: index)   // server already delivered this as its own item; drop the optimistic duplicate
-            // Still fire the confirmation so a persisting host renames its optimistic `localID` row onto the
-            // server one (idempotent upsert by id) rather than orphaning it - same signal as the re-key path.
-            fireEntry(type: "messageIdConfirmed", id: serverID, data: MessageIDConfirmation(localID: localID, serverID: serverID))
             logger.log("Chat messageIDConfirmed serverID '\(serverID)' already present; dropped optimistic '\(localID)'", .verbose)
-            return
+        } else {
+            items[index] = .message(message.reidentified(serverID))
+            streamBuffers[serverID] = buffered
+            advanceLocalCounter(past: [items[index]])   // a server may count "user-2" too
         }
-        items[index] = .message(message.reidentified(serverID))
-        streamBuffers[serverID] = buffered
-        advanceLocalCounter(past: [items[index]])   // a server may count "user-2" too
+        let changed = renameQuotes(of: localID, to: serverID)
+
+        // In both cases, so a persisting host renames its optimistic `localID` row onto the server one (idempotent
+        // upsert by id) rather than orphaning it.
+        let transcript = transcriptGeneration
         fireEntry(type: "messageIdConfirmed", id: serverID, data: MessageIDConfirmation(localID: localID, serverID: serverID))
+        for id in changed {
+            guard transcript == transcriptGeneration else { return }   // the host has loaded another one
+            guard let index = anyItemIndex(id), case .message(let message) = items[index] else { continue }
+            fireEntry(type: "message", id: id, data: ChatItem.message(message.finalized), updated: true)
+        }
+    }
+
+    /// The replies to a message whose id has changed quote it by the new one, so that their quotes still lead to it.
+    /// Returns their ids.
+    private func renameQuotes(of localID: String, to serverID: String) -> [String] {
+        var replies: [String] = []
+        for index in items.indices {
+            guard case .message(var message) = items[index], let quote = message.replyTo, quote.itemID == localID else {
+                continue
+            }
+            message.replyTo = ReplyRef(itemID: serverID, excerpt: quote.excerpt, senderName: quote.senderName)
+            items[index] = .message(message)
+            replies.append(message.id)
+        }
+        return replies
+    }
+
+    /// What an item is called now, for what was begun under its first id: a menu, a question, a reply, an edit. An id
+    /// that is in use again means the item that has it.
+    func currentID(_ id: String) -> String {
+        anyItemIndex(id) == nil ? confirmedIDs[id] ?? id : id
     }
 
     /// Mutates a message by id in place and re-fires its entry as an update. Unknown id is a logged

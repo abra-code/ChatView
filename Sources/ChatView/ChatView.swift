@@ -668,6 +668,7 @@ public struct ChatView: View {
     /// Starts a reply to a message, a photo or a file: the banner quotes the body, the caption, or the
     /// item's name in that order (`ChatItemExcerpt`), attributed to the resolved sender.
     private func beginReply(_ itemID: String) {
+        let itemID = store.currentID(itemID)   // the menu may have been open since before the id changed
         guard let item = store.items.first(where: { $0.id == itemID }) else {
             return
         }
