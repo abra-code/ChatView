@@ -251,3 +251,960 @@
     :is(.cv-menu, .cv-question, .cv-button) { border: 1px solid; }
     .cv-menu-current { outline: 2px solid Highlight; outline-offset: -2px; }
 }
+
+/* ---- The views of the chat ---- */
+
+/* Messages are documents of RichText (richtext.css) and the change of a tool call is one of DiffView (diffview.css). Both take the
+   variables above, and the size class from the classes that ChatSizeClass.js sets.
+
+   For the views a host sets these as well:
+     --cv-green, --cv-orange  a step that is done, and a context that waits
+     --cv-background          what is behind the chat (the page's)
+     --cv-placeholder         the hint in the empty field on an iPhone */
+.cv-view {
+    --cv-i-green: var(--cv-green, rgb(52, 199, 89));
+    --cv-i-orange: var(--cv-orange, rgb(255, 141, 40));
+    --cv-i-background: var(--cv-background, Canvas);
+    --cv-i-placeholder: var(--cv-placeholder, rgba(60, 60, 67, 0.3));
+    --cv-i-focus-ring: 0 0 0 3px var(--cv-i-focus);
+    /* The sizes of the smaller text styles, and the lines of the two caption styles. */
+    --cv-i-callout: 12px;
+    --cv-i-caption: 10px;
+    --cv-i-caption2: 10px;
+    --cv-i-caption2-weight: 500;
+    --cv-i-caption-line: 13px;
+    /* The other colors that a role (ChatConfiguration.js) and the avatars can have. */
+    --cv-i-primary: CanvasText;
+    --cv-i-yellow: rgb(255, 204, 0);
+    --cv-i-mint: rgb(0, 200, 179);
+    --cv-i-teal: rgb(0, 195, 208);
+    --cv-i-blue: rgb(0, 136, 255);
+    --cv-i-indigo: rgb(97, 85, 245);
+    --cv-i-purple: rgb(203, 48, 224);
+    --cv-i-pink: rgb(255, 45, 85);
+    --cv-i-gray: rgb(142, 142, 147);
+    /* RichText has the same defaults, so it is given only what the host has set. */
+    --rt-link: var(--cv-accent, inherit);
+    --rt-secondary: var(--cv-secondary, inherit);
+    --rt-separator: var(--cv-separator, inherit);
+
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    color: CanvasText;
+    line-height: normal;
+    text-align: start;
+}
+.cv-view.cv-compact {
+    --cv-i-callout: 16px;
+    --cv-i-caption: 12px;
+    --cv-i-caption2: 11px;
+    --cv-i-caption2-weight: 400;
+    --cv-i-caption-line: 14.33px;
+}
+@media (prefers-color-scheme: dark) {
+    .cv-view {
+        --cv-i-green: var(--cv-green, rgb(48, 209, 88));
+        --cv-i-orange: var(--cv-orange, rgb(255, 146, 48));
+        --cv-i-placeholder: var(--cv-placeholder, rgba(235, 235, 245, 0.3));
+        --cv-i-yellow: rgb(255, 214, 0);
+        --cv-i-mint: rgb(0, 218, 195);
+        --cv-i-teal: rgb(0, 210, 224);
+        --cv-i-blue: rgb(0, 145, 255);
+        --cv-i-indigo: rgb(109, 124, 255);
+        --cv-i-purple: rgb(219, 52, 242);
+        --cv-i-pink: rgb(255, 55, 95);
+    }
+}
+.cv-diff {
+    --dv-secondary: var(--cv-i-secondary);
+    --dv-removed: var(--cv-i-red);
+    --dv-added: var(--cv-i-green);
+    --dv-font-size: var(--cv-i-caption);
+    --dv-note-size: var(--cv-i-caption2);
+    --dv-note-weight: var(--cv-i-caption2-weight);
+}
+.cv-compact .cv-diff { --dv-line-height: 16px; }
+.cv-richtext { min-width: 0; -webkit-user-select: text; user-select: text; }
+/* A link in a text is underlined, as on Apple. */
+.cv-richtext .rt-link.cv-link { color: var(--rt-i-link); text-decoration: underline; }
+/* The rules of the page for its own buttons, fields, lists and pictures stop here too, as for the controls above. */
+:is(.cv-tool-header, .cv-disclosure-header, .cv-option-button, .cv-latest, .cv-quote, .cv-reaction, .cv-failed, .cv-file-cancel, .cv-voice-button,
+    .cv-replying-cancel, .cv-command, .cv-composer-button, .cv-field, :where(.cv-digest) :is(ul, li)) { all: revert; }
+.cv-icon { display: inline; width: 1em; height: 1em; vertical-align: baseline; }
+
+/* As large as the room there is, and 300 wide where nothing says how much that is, as in a page that sizes its window to the
+   content. What is in the transcript does not count. */
+.cv-view::before { content: ""; width: 300px; max-width: 100%; }
+.cv-transcript {
+    position: relative;
+    flex: 1 100000 240px; /* the plan and the slash commands become less high once it has no room left */
+    min-height: 0;
+}
+
+/* What others have written runs in the direction of its first letter that has one, and begins at the edge where the page
+   begins its lines, as in SwiftUI. In Markdown each block has its own direction. */
+.cv-view [dir="auto"]:not(textarea), .cv-view .rt-document { text-align: -webkit-match-parent; text-align: match-parent; }
+.cv-view .rt-document :is(p, h1, h2, h3, h4, h5, h6, th, td) { unicode-bidi: plaintext; }
+.cv-view .rt-document :is(pre, code) { direction: ltr; unicode-bidi: isolate; }
+.cv-view .rt-document pre { text-align: left; }
+.cv-view .rt-document :is(th, td):not([class*="rt-align"]) { text-align: inherit; }
+
+/* Out of the flow, so that the element is not as tall as the conversation where nothing limits it. */
+.cv-scroller {
+    position: absolute;
+    inset: 0;
+    overflow: hidden auto;
+    overscroll-behavior-y: contain;
+    /* At the end, ChatTranscriptView.js follows it. */
+    overflow-anchor: none;
+}
+/* Further up, what is read stays in its place when something above it grows. */
+.cv-scroller-anchored { overflow-anchor: auto; }
+
+/* Blocks and not a flex column, which would lay out every row again for each new one. */
+.cv-list { padding: 12px 12px 2px; }
+.cv-row { margin-bottom: 10px; }
+.cv-row[hidden] { display: none; }
+
+.cv-role {
+    margin-bottom: 2px;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    color: var(--cv-i-secondary);
+}
+.cv-secondary { color: var(--cv-i-secondary); }
+
+.cv-bubble {
+    padding: 10px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--cv-i-tint, var(--cv-i-secondary)) 12%, transparent);
+}
+
+.cv-caption {
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    color: var(--cv-i-secondary);
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+/* Several lines are 16 apart on iOS, and one alone is 14.33 high. */
+:where(.cv-compact) .cv-caption:not(.cv-rule) { margin-block: -0.83px 9.17px; line-height: 16px; }
+.cv-error {
+    display: flex;
+    justify-content: center;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--cv-i-red);
+}
+
+/* A caption between two lines, which it leaves at least 24 each. */
+.cv-rule {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 0;
+}
+.cv-rule::before,
+.cv-rule::after {
+    content: "";
+    flex: 1 1 0;
+    min-width: 24px;
+    height: 1px;
+    background: color-mix(in srgb, var(--cv-i-secondary) 25%, transparent);
+}
+.cv-event { min-width: 0; }
+.cv-time { margin-top: 1px; font-size: var(--cv-i-caption2); font-weight: var(--cv-i-caption2-weight); line-height: 13px; }
+
+/* A picture, or the box in its place. One of a known size has its room from the start. */
+.cv-view .rt-document > .cv-picture {
+    display: block;
+    align-self: flex-start;
+    max-width: min(280px, 100%);
+    border-radius: 10px;
+    overflow: hidden;
+}
+.cv-view .rt-document > .cv-picture-sized > * { width: 100%; height: 100%; max-width: none; }
+
+.cv-icon {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.cv-error .cv-icon { flex: none; align-self: center; }
+
+/* Between people (ChatDualRows.js). The rows have their space above them, less of it inside a run of one sender. */
+.cv-dual { padding-bottom: 12px; }
+.cv-dual .cv-row { margin-bottom: 0; }
+.cv-dual > .cv-row { padding-top: 4px; }
+.cv-dual > .cv-run { padding-top: 8px; }
+.cv-dual :is(.cv-sender, .cv-under, .cv-day, .cv-avatar-room, .cv-typing-label)[hidden] { display: none; }
+.cv-day { padding: 6px 0; margin-bottom: 4px; text-align: center; }
+.cv-day > span {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 10px;
+    font-weight: 500;
+    background: color-mix(in srgb, var(--cv-i-secondary) 12%, transparent);
+}
+:is(.cv-day, .cv-under, .cv-typing-label) {
+    font-size: var(--cv-i-caption2);
+    line-height: 13px;
+    color: var(--cv-i-secondary);
+}
+.cv-dual .cv-line { display: flex; justify-content: center; align-items: baseline; gap: 6px; margin: 0; padding: 2px 0; }
+.cv-line > .cv-icon { flex: none; align-self: center; stroke-width: 1.7; }
+
+.cv-side { display: flex; align-items: flex-end; gap: 6px; }
+.cv-side > :last-child { min-width: 0; max-width: max(120px, 75%); margin-inline-end: 40px; }
+.cv-own > .cv-side { justify-content: flex-end; }
+.cv-own > .cv-side > :last-child { margin-inline: 40px 0; }
+.cv-sent .cv-bubble {
+    box-sizing: border-box;
+    padding: 7px 10px;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--cv-i-secondary) 14%, transparent);
+}
+.cv-own .cv-bubble { background: color-mix(in srgb, var(--cv-i-tint, var(--cv-i-secondary)) 22%, transparent); }
+.cv-deleted { font-style: italic; color: var(--cv-i-secondary); }
+.cv-side > .cv-held-photo { max-width: min(280px, max(120px, 75%)); }
+/* A picture with a caption goes to the edges of their box. */
+.cv-sent .cv-photo.cv-bubble { padding: 0; overflow: hidden; }
+.cv-photo > .cv-sent-caption { padding: 7px 10px; }
+.cv-photo.cv-bubble .rt-document > .cv-picture.cv-picture { border-radius: 0; }
+
+/* What a reply answers, above its text (ChatReply.js). */
+.cv-quote {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    box-sizing: border-box;
+    max-width: 100%;
+    margin: 0 0 4px;
+    padding: 2px 0;
+    padding-inline-start: 9px;
+    border: none;
+    font: inherit;
+    font-size: var(--cv-i-caption2);
+    line-height: 13px;
+    text-align: start;
+    color: var(--cv-i-secondary);
+    background: none;
+    position: relative;
+}
+.cv-quote::before {
+    content: "";
+    position: absolute;
+    inset-block: 2px;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 1.5px;
+    background: color-mix(in srgb, var(--cv-i-accent) 60%, transparent);
+}
+.cv-quote:focus-visible { outline: none; border-radius: 4px; box-shadow: var(--cv-i-focus-ring); }
+.cv-quote > span { max-width: 100%; overflow: hidden; overflow-wrap: anywhere; text-align: start; }
+.cv-quote-sender { font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.cv-quote-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.cv-jumped > :is(.cv-bubble, .cv-photo) { box-shadow: 0 0 0 2px var(--cv-i-accent); }
+
+/* The box of something that was sent, and its reactions on the outer corner (ChatReactionBadge.js), which lie over it by 7. */
+.cv-held { position: relative; display: flex; flex-direction: column; align-items: flex-start; border-radius: 14px; }
+.cv-own .cv-held { align-items: flex-end; }
+.cv-held > :is(.cv-bubble, .cv-photo) { min-width: 0; max-width: 100%; }
+/* Where the keyboard is (ChatItemMenu.js). It takes no click, and its ring is around what is seen of the item. */
+.cv-handle { position: absolute; inset: 0; pointer-events: none; }
+.cv-handle:focus { outline: none; }
+.cv-handle:focus-visible ~ :is(.cv-bubble, .cv-photo) { box-shadow: var(--cv-i-focus-ring); }
+.cv-reactions {
+    z-index: 1;
+    align-self: flex-end;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 2px -10px -7px 0;
+    padding: 2px;
+    border-radius: 13px;
+    background: var(--cv-i-background);
+}
+.cv-reactions:dir(rtl) { margin: 2px 0 -7px -10px; }
+.cv-own .cv-reactions { align-self: flex-start; margin: 2px 0 -7px -10px; }
+.cv-own .cv-reactions:dir(rtl) { margin: 2px -10px -7px 0; }
+.cv-reactions[hidden] { display: none; }
+.cv-reaction {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin: 0;
+    padding: 3px 7px;
+    border: none;
+    border-radius: 11px;
+    font: inherit;
+    line-height: 1.25;
+    color: var(--cv-i-secondary);
+    background: color-mix(in srgb, var(--cv-i-secondary) 20%, transparent);
+}
+.cv-reaction[aria-pressed="true"] { background: color-mix(in srgb, var(--cv-i-accent) 30%, transparent); }
+.cv-reaction:focus-visible { outline: none; box-shadow: var(--cv-i-focus-ring); }
+.cv-reaction-emoji { max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-reaction-count { font-size: var(--cv-i-caption2); }
+.cv-reaction-count:empty { display: none; }
+
+/* A message with a menu (ChatItemMenu.js). */
+@media (pointer: coarse) {
+    /* A long press opens it, and selects no text. */
+    :is(.cv-menu-files .cv-held, .cv-menu-messages .cv-held-message),
+    :is(.cv-menu-files .cv-held, .cv-menu-messages .cv-held-message) * {
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
+    }
+}
+
+/* A file or a voice message (ChatFileCard.js). */
+.cv-side > .cv-held-file { min-width: min(180px, 75%); }
+.cv-sent .cv-file-bubble { align-self: stretch; padding-block: 8px; }
+.cv-file + .cv-sent-caption { margin-top: 6px; }
+.cv-file-head { display: flex; align-items: center; gap: 8px; }
+.cv-file-head > .cv-icon { flex: none; font-size: 20px; stroke-width: 1.7; color: var(--cv-i-secondary); }
+.cv-file-text { min-width: 0; }
+.cv-file-name {
+    display: block;
+    font-size: var(--cv-i-callout);
+    font-weight: 500;
+    line-height: 1.25;
+    text-align: -webkit-match-parent;
+    text-align: match-parent;
+    overflow-wrap: anywhere;
+}
+.cv-file-detail {
+    margin-top: 1px;
+    font-size: var(--cv-i-caption2);
+    line-height: 13px;
+    color: var(--cv-i-secondary);
+    text-align: -webkit-match-parent;
+    text-align: match-parent;
+    overflow-wrap: anywhere;
+}
+.cv-file-transfer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    font-size: var(--cv-i-caption2);
+    line-height: 13px;
+}
+.cv-dual :is(.cv-file-transfer, .cv-file-detail)[hidden] { display: none; }
+.cv-progress {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--cv-i-secondary) 25%, transparent);
+}
+.cv-progress > div { height: 100%; background: var(--cv-i-accent); }
+.cv-file-cancel, .cv-voice-button {
+    flex: none;
+    display: grid;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: none;
+}
+.cv-file-cancel { font-size: 16px; color: var(--cv-i-secondary); }
+.cv-file-cancel > .cv-icon, .cv-voice-button > .cv-icon { stroke-width: 1.7; }
+.cv-list:not(.cv-can-cancel) .cv-file-cancel { display: none; }
+.cv-voice-button { font-size: 26px; color: var(--cv-i-secondary); }
+button.cv-voice-button { color: var(--cv-i-accent); }
+:is(.cv-file-cancel, button.cv-voice-button):focus-visible { outline: none; box-shadow: var(--cv-i-focus-ring); }
+:is(.cv-file-cancel, button.cv-voice-button):disabled { opacity: 0.5; }
+.cv-file-text > .cv-progress { width: 120px; max-width: 100%; margin-block: 3px; }
+
+.cv-photo .rt-document > .cv-picture { border-radius: 12px; }
+
+.cv-sender {
+    margin-bottom: 2px;
+    padding: 0 4px;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    color: var(--cv-i-secondary);
+    overflow-wrap: anywhere;
+}
+.cv-under { display: flex; gap: 4px; margin-top: 2px; padding: 0 4px; }
+.cv-own > .cv-under { justify-content: flex-end; }
+.cv-under-part { display: contents; }
+/* In line with the bubble, and not with the avatar. */
+.cv-has-avatars > :is(.cv-sender, .cv-under) { margin-inline-start: 34px; }
+.cv-delivery-read { color: var(--cv-i-accent); }
+.cv-failed {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    font: inherit;
+    color: var(--cv-i-red);
+    background: none;
+}
+.cv-failed:disabled { opacity: 0.5; }
+button.cv-failed:focus-visible { outline: none; border-radius: 4px; box-shadow: var(--cv-i-focus-ring); }
+.cv-avatar-room { flex: none; width: 28px; }
+.cv-avatar {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    overflow: hidden;
+    font-size: 11.2px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    color: var(--cv-i-tint);
+    background: color-mix(in srgb, var(--cv-i-tint) 25%, transparent);
+}
+.cv-avatar > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+.cv-typing { display: flex; align-items: flex-end; gap: 6px; padding-top: 6px; }
+.cv-typing-dots {
+    flex: none;
+    display: flex;
+    gap: 4px;
+    padding: 9px 12px;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--cv-i-secondary) 14%, transparent);
+}
+.cv-typing-dots > span {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cv-i-secondary);
+    opacity: 0.3;
+    animation: cv-dot 1.05s step-end infinite;
+}
+.cv-typing-dots > :nth-child(2) { animation-delay: 0.35s; }
+.cv-typing-dots > :nth-child(3) { animation-delay: 0.7s; }
+@keyframes cv-dot { 0% { opacity: 1; } 33.3% { opacity: 0.3; } }
+
+/* While older messages are asked for. */
+.cv-earlier {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    font-size: var(--cv-i-caption2);
+    line-height: 13px;
+    color: var(--cv-i-secondary);
+}
+.cv-earlier > .cv-spinner { flex: none; width: 13px; height: 13px; }
+
+/* The find bar (ChatFindBar.js), which is that of RichText. Its menu lies over the transcript. */
+.cv-find { flex: none; position: relative; z-index: 2; }
+.cv-find .rt-find-menu-item { white-space: nowrap; }
+.cv-find-separator { height: 1px; margin: 4px 8px; background: var(--cv-i-separator); }
+
+/* The card of a tool call (ChatToolCard.js). */
+.cv-tool {
+    box-sizing: border-box;
+    padding: 10px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--cv-i-secondary) 8%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cv-i-secondary) 15%, transparent);
+}
+.cv-tool-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    font: inherit;
+    font-size: var(--cv-i-callout);
+    font-weight: 500;
+    line-height: 15px;
+    text-align: start;
+    color: inherit;
+    background: none;
+}
+button.cv-tool-header:focus-visible { outline: none; box-shadow: var(--cv-i-focus-ring); }
+.cv-tool-title {
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+/* What a permission is about is not cut. */
+.cv-tool-large .cv-tool-title.cv-tool-title { display: block; }
+/* Nor one that the find has a hit in: it could be in the part that is cut. */
+.cv-found .cv-tool-title.cv-tool-title { display: block; }
+.cv-tool .cv-icon { flex: none; stroke-width: 1.7; }
+.cv-tool-kind { font-size: 15px; color: var(--cv-i-secondary); }
+.cv-tool .cv-tool-chevron { font-size: 11px; stroke-width: 3; margin-inline-end: 8px; color: var(--cv-i-secondary); transition: transform 0.15s ease-out; }
+[aria-expanded="true"] > .cv-tool-chevron { transform: rotate(90deg); }
+.cv-tool-status { margin-inline-start: auto; }
+.cv-status { flex: none; display: grid; width: 1em; height: 1em; font-size: 14px; color: var(--cv-i-secondary); }
+.cv-status > .cv-icon { stroke-width: 1.7; }
+.cv-status.cv-spinner { width: 14px; height: 14px; }
+/* A disc in the color of the status, with a white sign on it. */
+:is(.cv-status-completed, .cv-status-failed) > .cv-icon { stroke: #fff; stroke-width: 2.2; border-radius: 50%; }
+.cv-status-completed > .cv-icon { background: var(--cv-i-green); }
+.cv-status-failed > .cv-icon { background: var(--cv-i-red); }
+.cv-tool-detail { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.cv-tool-detail > * { min-width: 0; }
+.cv-tool-label {
+    font-size: var(--cv-i-caption2);
+    font-weight: 600;
+    line-height: 13px;
+    color: var(--cv-i-secondary);
+}
+.cv-tool-path, .cv-tool-code {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
+}
+.cv-tool-path { color: var(--cv-i-secondary); }
+.cv-tool-code { padding: 6px; border-radius: 6px; background: color-mix(in srgb, var(--cv-i-secondary) 8%, transparent); }
+.cv-tool-compact { padding: 0; border-radius: 0; background: none; box-shadow: none; }
+.cv-tool-compact > .cv-tool-header {
+    font-size: var(--cv-i-caption);
+    font-weight: 400;
+    line-height: var(--cv-i-caption-line);
+    color: var(--cv-i-secondary);
+}
+.cv-tool-compact .cv-tool-title { -webkit-line-clamp: 1; }
+:where(.cv-compact) .cv-tool {
+    .cv-tool-kind { font-size: 20px; }
+    .cv-tool-status { font-size: 18px; }
+    .cv-tool-code { line-height: 16px; }
+}
+:where(.cv-compact) .cv-tool:not(.cv-tool-compact) > .cv-tool-header { line-height: 20px; }
+
+/* A part that folds under a caption (ChatDisclosure.js). */
+.cv-disclosure-header {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 21px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    font: inherit;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    text-align: start;
+    color: var(--cv-i-secondary);
+    background: none;
+}
+.cv-disclosure-header:focus-visible { outline: none; box-shadow: var(--cv-i-focus-ring); }
+.cv-disclosure-header > .cv-icon { flex: none; font-size: 13px; stroke-width: 1.7; }
+.cv-disclosure-header > .cv-disclosure-chevron {
+    margin-inline: -2px -6px;
+    font-size: 11px;
+    stroke-width: 3;
+    opacity: 0.7;
+    transition: transform 0.15s ease-out;
+}
+.cv-disclosure-chevron:dir(rtl) { transform: rotate(180deg); }
+[aria-expanded="true"] > .cv-disclosure-chevron.cv-disclosure-chevron { transform: rotate(90deg); }
+.cv-disclosure-body { padding-top: 4px; }
+/* On iOS the whole line is a button in the accent color, whose second level the caption has. */
+:where(.cv-compact) .cv-disclosure-header {
+    height: 23.33px;
+    color: color-mix(in srgb, var(--cv-i-accent) 50%, transparent);
+    & > .cv-icon { font-size: 16px; }
+    & > .cv-disclosure-chevron { order: 1; margin-inline: auto -2px; font-size: 16px; opacity: 1; color: CanvasText; }
+}
+.cv-thought > .cv-disclosure-body { opacity: 0.75; }
+
+/* The summary of a condensed session, under the line that tells of it (ChatRows.js). */
+.cv-disclosure-header:has(> .cv-rule) { height: auto; }
+.cv-disclosure-header > .cv-rule { flex: 1 1 0; min-width: 0; color: inherit; }
+.cv-digest {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-inline-start: 4px;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    color: var(--cv-i-secondary);
+    overflow-wrap: anywhere;
+}
+.cv-digest-title { font-size: var(--cv-i-caption2); line-height: 13px; font-weight: 600; }
+.cv-digest ul { margin: 0; padding: 0; padding-inline-start: 1em; list-style-type: "- "; }
+.cv-digest li { margin-top: 2px; }
+.cv-thought .cv-secondary { display: block; text-align: center; }
+
+/* The plan, over the transcript (ChatPlanPanel.js). */
+.cv-plan {
+    flex: 0 1 auto;
+    min-height: 34px;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: 40%;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--cv-i-separator);
+}
+:where(.cv-compact) .cv-plan { border-bottom: 0.5px solid var(--cv-i-separator); }
+.cv-plan[hidden] { display: none; }
+.cv-plan > .cv-disclosure { display: flex; flex-direction: column; min-height: 0; }
+.cv-plan .cv-disclosure-header { flex: none; }
+.cv-plan-list { min-height: 0; overflow: hidden auto; overscroll-behavior-y: contain; }
+.cv-plan-entry {
+    display: flex;
+    gap: 6px;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+}
+.cv-plan-entry + .cv-plan-entry { margin-top: 4px; }
+:where(.cv-compact) .cv-plan-entry { line-height: 16px; }
+.cv-plan-entry > .cv-status { font-size: 12px; margin-top: 0.5px; }
+:where(.cv-compact) .cv-plan-entry > .cv-status { font-size: 14px; margin-top: 1px; }
+.cv-plan-entry > .cv-status > .cv-icon { transform: scale(0.85); }
+.cv-plan-entry > .cv-spinner.cv-spinner { width: 10px; height: 10px; margin: 2px 1px 0; }
+:where(.cv-compact) .cv-plan-entry > .cv-spinner.cv-spinner { width: 14px; height: 14px; margin: 1px 0 0; }
+.cv-plan-text { min-width: 0; overflow-wrap: anywhere; }
+.cv-plan-completed > .cv-plan-text { color: var(--cv-i-secondary); text-decoration: line-through; }
+
+/* The card of a permission request (ChatPermissionCard.js). Without one it has no height, and stays in the page. */
+.cv-permission { flex: none; outline: none; }
+.cv-permission:not(.cv-permission-shown) { position: absolute; height: 0; overflow: hidden; }
+.cv-permission-shown {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    max-height: 50%;
+    padding: 12px;
+    border-top: 1px solid var(--cv-i-separator);
+    background: color-mix(in srgb, var(--cv-i-secondary) 8%, transparent);
+}
+:where(.cv-compact) .cv-permission-shown { border-top: 0.5px solid var(--cv-i-separator); }
+.cv-permission-question {
+    display: flex;
+    gap: 8px;
+    flex: 0 1 auto;
+    min-height: 15px; /* of a long one, a line at least */
+    overflow: hidden auto;
+    font-size: var(--cv-i-callout);
+    font-weight: 500;
+    line-height: 15px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+:where(.cv-compact) .cv-permission-question { min-height: 21px; line-height: 21px; }
+.cv-permission-question > span { min-width: 0; }
+.cv-permission-question > .cv-icon { flex: none; font-size: 15px; stroke-width: 2; }
+:where(.cv-compact) .cv-permission-question > .cv-icon { font-size: 20px; }
+.cv-permission-hint {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    color: var(--cv-i-secondary);
+}
+.cv-permission-hint[hidden], .cv-permission-hint > [hidden] { display: none; }
+.cv-permission-hint > .cv-button { flex: none; min-height: 0; padding-block: 0; }
+.cv-permission-options { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; min-height: 20px; overflow: hidden auto; }
+.cv-permission-options:empty { display: none; }
+
+.cv-latest {
+    position: absolute;
+    inset-block-end: 12px;
+    inset-inline-end: 12px;
+    display: grid;
+    padding: 9px;
+    border: 1px solid var(--cv-i-separator);
+    border-radius: 50%;
+    font-size: var(--cv-i-callout);
+    color: CanvasText;
+    background: color-mix(in srgb, var(--cv-i-background) 70%, transparent);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+    opacity: 0;
+    visibility: hidden;
+}
+/* It fades in only: a transition to the hidden state would run when the stylesheet arrives, and show it on every page. */
+.cv-latest-shown { opacity: 1; visibility: visible; transition: opacity 0.2s ease-in-out; }
+
+.cv-composer {
+    --cv-i-line: 16px;
+    --cv-i-button: 20px;
+    --cv-i-disc: 16.5px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    box-sizing: border-box;
+    max-height: 50%; /* in a chat that is not high the field scrolls sooner */
+    padding: 8px 12px;
+    border-top: 1px solid var(--cv-i-separator);
+}
+:where(.cv-compact) .cv-composer {
+    --cv-i-line: 22px;
+    --cv-i-button: 25.67px;
+    --cv-i-disc: 21.67px;
+    border-top: 0.5px solid var(--cv-i-separator); /* one pixel of the screen */
+}
+.cv-banner {
+    flex: none;
+    font-size: var(--cv-i-caption);
+    line-height: var(--cv-i-caption-line);
+    color: var(--cv-i-secondary);
+    text-align: center;
+}
+/* Out of the flow and not out of the page (ChatComposerView.js): no height, and no gap below it. */
+.cv-banner:empty { position: absolute; }
+/* What the text of the composer is for (ChatReply.js). */
+.cv-replying { flex: none; }
+.cv-replying:empty { position: absolute; }
+.cv-replying-content {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--cv-i-secondary) 10%, transparent);
+}
+.cv-replying .cv-icon { display: block; flex: none; font-size: 16px; stroke-width: 1.7; color: var(--cv-i-secondary); }
+.cv-replying-text { flex: 1 1 0; min-width: 0; }
+.cv-replying-text > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-replying-title { font-size: var(--cv-i-caption); line-height: var(--cv-i-caption-line); font-weight: 500; }
+.cv-replying-excerpt { font-size: var(--cv-i-caption2); line-height: 13px; color: var(--cv-i-secondary); }
+.cv-replying-excerpt:empty { display: none; }
+.cv-replying-cancel { position: relative; margin: 0; padding: 0; border: none; border-radius: 50%; background: none; }
+.cv-replying-cancel:focus-visible { outline: none; box-shadow: var(--cv-i-focus-ring); }
+.cv-replying-cancel::after { content: ""; position: absolute; inset: -10px; } /* a larger area for the pointer */
+.cv-entry {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    min-height: 0;
+}
+
+/* The field lies over a hidden copy of its text (ChatComposerView.js), which has the same font, width and breaks. */
+.cv-grow {
+    flex: 1 1 0;
+    align-self: stretch;
+    display: grid;
+    grid-template: minmax(0, max-content) / minmax(0, 1fr);
+    align-content: end;
+    min-width: 0;
+    min-height: 0;
+}
+.cv-copy, .cv-field {
+    grid-area: 1 / 1;
+    box-sizing: border-box;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+    font: inherit;
+    line-height: var(--cv-i-line);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+}
+.cv-copy {
+    min-height: 0;
+    max-height: calc(8 * var(--cv-i-line));
+    overflow: hidden;
+    visibility: hidden;
+}
+.cv-field {
+    height: 100%;
+    overflow: hidden auto;
+    overscroll-behavior-y: contain;
+    resize: none;
+    outline: none; /* the caret shows where the keyboard is, as on Apple */
+    border-radius: 0;
+    color: inherit;
+    background: none;
+}
+.cv-field::placeholder { color: var(--cv-i-secondary); opacity: 1; }
+:where(.cv-compact) .cv-field::placeholder { color: var(--cv-i-placeholder); }
+:where(.cv-view:not(.cv-compact)) .cv-field:disabled:not(:placeholder-shown) { opacity: 0.5; }
+.cv-field:disabled { -webkit-text-fill-color: currentColor; }
+.cv-field:disabled::placeholder { -webkit-text-fill-color: var(--cv-i-secondary); }
+:where(.cv-compact) .cv-field:disabled::placeholder { -webkit-text-fill-color: var(--cv-i-placeholder); }
+
+/* For prompts, which are often of several lines: a TextEditor on Apple, which has room around its text. */
+.cv-grow-tall > * { padding: 0 5px; }
+.cv-grow-tall > .cv-copy { min-height: calc(3 * var(--cv-i-line)); }
+:where(.cv-compact) .cv-grow-tall > * { padding: 8px 5px; }
+:where(.cv-compact) .cv-grow-tall > .cv-copy {
+    min-height: calc(3 * var(--cv-i-line) + 16px);
+    max-height: calc(8 * var(--cv-i-line) + 16px);
+}
+:where(.cv-compact) .cv-grow-tall > .cv-field::placeholder { color: var(--cv-i-secondary); }
+
+.cv-composer-button {
+    position: relative;
+    flex: none;
+    display: grid;
+    place-items: center;
+    height: var(--cv-i-button);
+    margin: 0;
+    padding: 0 2px;
+    border: none;
+    border-radius: 6px;
+    font-size: var(--cv-i-disc);
+    color: var(--cv-i-secondary);
+    background: none;
+}
+.cv-composer-button[hidden] { display: none; }
+.cv-composer-button:disabled { opacity: 0.5; }
+.cv-composer-button:active:not(:disabled) { opacity: 0.7; }
+.cv-composer-button > .cv-icon { fill: currentColor; fill-rule: evenodd; stroke: none; }
+.cv-attach > .cv-icon { fill: none; stroke: currentColor; stroke-width: 1.7; }
+:where(.cv-compact) :is(.cv-send, .cv-attach):not(:disabled) { color: var(--cv-i-accent); }
+:where(.cv-compact) .cv-stop:not(:disabled) { color: var(--cv-i-red); }
+
+@media (pointer: coarse) {
+    /* Safari on a phone or tablet enlarges the page for a field whose text is smaller than 16. */
+    :where(.cv-view:not(.cv-compact)) .cv-composer { --cv-i-line: 20px; --cv-i-button: 24px; --cv-i-disc: 20px; }
+    :where(.cv-view:not(.cv-compact)) .cv-grow > * { font-size: 16px; }
+    /* A larger area for the finger. */
+    .cv-composer-button::after { content: ""; position: absolute; inset: -8px -12px; }
+}
+
+/* The slash commands, over the composer (ChatCommandMenu.js). */
+.cv-commands {
+    flex: 0 1 auto;
+    box-sizing: border-box;
+    min-height: 34px;
+    max-height: 45%; /* in a chat that is not high it scrolls */
+    padding: 4px 0;
+    overflow: hidden auto;
+    border-top: 1px solid var(--cv-i-separator);
+}
+:where(.cv-compact) .cv-commands { border-top: 0.5px solid var(--cv-i-separator); }
+.cv-commands[hidden] { display: none; }
+.cv-command {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    height: 25px;
+    margin: 0;
+    padding: 5px 12px;
+    border: none;
+    font: inherit;
+    font-size: var(--cv-i-callout);
+    line-height: 15px;
+    text-align: start;
+    color: inherit;
+    background: none;
+}
+:where(.cv-compact) .cv-command { height: 29.33px; line-height: 19.33px; }
+.cv-command:active { opacity: 0.6; }
+.cv-command:focus-visible { outline: none; box-shadow: inset var(--cv-i-focus-ring); }
+.cv-command-name { flex: none; max-width: 100%; overflow: hidden; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+.cv-command-text { min-width: 0; overflow: hidden; line-height: var(--cv-i-caption-line); font-size: var(--cv-i-caption); color: var(--cv-i-secondary); white-space: nowrap; text-overflow: ellipsis; }
+.cv-commands-more {
+    padding: 3px 12px;
+    font-size: var(--cv-i-caption2);
+    font-weight: var(--cv-i-caption2-weight);
+    line-height: 13px;
+    color: var(--cv-i-secondary);
+}
+
+/* The line under the composer (ChatStatusBar.js). */
+.cv-status-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 12px;
+    border-top: 1px solid var(--cv-i-separator);
+    font-size: var(--cv-i-caption2);
+    font-weight: var(--cv-i-caption2-weight);
+    line-height: 13px;
+    color: var(--cv-i-secondary);
+    white-space: nowrap;
+}
+:where(.cv-compact) .cv-status-bar { border-top: 0.5px solid var(--cv-i-separator); }
+.cv-status-bar[hidden], .cv-context[hidden] { display: none; }
+.cv-options { display: contents; }
+.cv-option, .cv-usage, .cv-context { flex: 0 100000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* It becomes narrower once the rest has no room left. */
+.cv-option-menu { flex-shrink: 1; display: flex; overflow: visible; }
+:where(.cv-view:not(.cv-compact)) .cv-option-menu { margin-inline-start: 4px; }
+.cv-usage { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.cv-context::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 4px;
+    border-radius: 50%;
+    background: var(--cv-i-secondary);
+}
+.cv-context-synced::before { background: var(--cv-i-green); }
+.cv-context-pending::before { background: var(--cv-i-orange); }
+/* On a Mac the menu of an option has the text size and the color of a control, and on iOS those of the line. */
+.cv-option-button {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    font: inherit;
+    font-size: var(--cv-i-font-size);
+    font-weight: 400;
+    line-height: 16px;
+    color: CanvasText;
+    background: none;
+}
+.cv-option-button:disabled { opacity: 0.5; }
+.cv-option-button:focus-visible { outline: none; box-shadow: var(--cv-i-focus-ring); }
+.cv-option-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cv-option-button > .cv-icon { flex: none; font-size: 9px; stroke-width: 4; }
+:where(.cv-compact) .cv-option-button {
+    position: relative;
+    font: inherit;
+    color: inherit;
+    & > .cv-icon { display: none; }
+    /* A larger area for the finger. */
+    &::after { content: ""; position: absolute; inset: -4px -6px; }
+}
+
+.cv-spinner {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: conic-gradient(transparent 20%, var(--cv-i-secondary));
+    -webkit-mask: radial-gradient(closest-side, transparent 65%, #000 70%);
+    mask: radial-gradient(closest-side, transparent 65%, #000 70%);
+    animation: cv-spin 1s linear infinite;
+}
+.cv-bubble:has(> .cv-spinner) { width: fit-content; }
+@keyframes cv-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+    .cv-typing-dots > span { animation: none; }
+    .cv-latest-shown, .cv-tool-chevron, .cv-disclosure-chevron { transition: none; }
+}
