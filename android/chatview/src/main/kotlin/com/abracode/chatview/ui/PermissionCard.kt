@@ -175,7 +175,7 @@ internal fun PermissionCard(
                         modifier = Modifier.weight(1f, fill = false).testTag("chat.permissionCard.notice"),
                     )
                     if (shownCall?.canBeShown == true) {
-                        TextButton(onClick = show, modifier = Modifier.testTag("chat.permissionCard.show")) { Text("Show") }
+                        TextButton(onClick = show, enabled = LocalChatEnabled.current, modifier = Modifier.testTag("chat.permissionCard.show")) { Text("Show") }
                     }
                 }
             }
@@ -201,6 +201,7 @@ internal fun PermissionCard(
                         // the "cancelled" outcome of the protocol.
                         OutlinedButton(
                             onClick = { answer(null) },
+                            enabled = LocalChatEnabled.current,
                             modifier = Modifier
                                 .focusProperties { canFocus = isSettled }
                                 .testTag("chat.permissionCard.option.dismiss"),
@@ -223,14 +224,16 @@ private fun OptionButton(option: PermissionRequest.Option, label: String, takesF
         .semantics { onClick(label = option.kind.action, action = null) }
     // Looks like Material's own shape with one line, and does not turn into an oval with more.
     val shape = RoundedCornerShape(20.dp)
+    val isEnabled = LocalChatEnabled.current
     if (option.kind.allows) {
-        Button(onClick = onClick, shape = shape, modifier = modifier) { Text(label) }
+        Button(onClick = onClick, enabled = isEnabled, shape = shape, modifier = modifier) { Text(label) }
     } else {
         OutlinedButton(
             onClick = onClick,
+            enabled = isEnabled,
             shape = shape,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = if (isEnabled) 1f else 0.12f)),
             modifier = modifier,
         ) {
             Text(label)

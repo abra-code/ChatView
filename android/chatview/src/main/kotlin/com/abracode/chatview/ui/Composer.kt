@@ -75,7 +75,7 @@ internal fun Composer(
 ) {
     // Inert until a viable config is live and (for a reportsConnectionState transport) connected; a v1 / agent
     // transport leaves isConnectionReady always true, so its composer is unchanged.
-    val composerEnabled = config.inputEnabled && store.isConfigured && store.isConnectionReady
+    val composerEnabled = LocalChatEnabled.current && config.inputEnabled && store.isConfigured && store.isConnectionReady
     // A pending approval pauses input (and attach / send), but Stop stays live so a hung turn is still cancellable.
     val permissionPending = store.pendingPermissions.isNotEmpty()
     val inputEnabled = composerEnabled && !permissionPending

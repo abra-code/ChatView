@@ -343,7 +343,7 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
                     Modifier
                 },
             )
-            .combinedClickable(onClick = {}, onLongClick = { actions.openMenu(msg.id) })
+            .combinedClickable(enabled = LocalChatEnabled.current, onClick = {}, onLongClick = { actions.openMenu(msg.id) })
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -358,6 +358,7 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
                 highlights = find.body,
                 onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                 remoteImages = actions.config.remoteImages.richText,
+                linksEnabled = LocalChatEnabled.current,
             )
         }
         MessageContextMenu(actions.isMenuOpen(msg.id), onDismiss = { actions.openMenu(null) }, msg, ctx.isSelf, actions)
@@ -413,7 +414,7 @@ private fun DeliveryStatusCaption(status: MessageStatus, id: String, actions: Du
         MessageStatus.DELIVERED -> Text("Delivered", style = caption, color = onVariant)
         MessageStatus.READ -> Text("Read", style = caption, color = MaterialTheme.colorScheme.primary)
         MessageStatus.FAILED -> Row(
-            modifier = Modifier.clickable { actions.resend(id) },
+            modifier = Modifier.clickable(enabled = LocalChatEnabled.current) { actions.resend(id) },
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -441,6 +442,7 @@ private fun MessageContextMenu(
                 text = { Text("Reply") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
                 onClick = { actions.reply(msg.id); onDismiss() },
+                enabled = LocalChatEnabled.current,
             )
         }
         if (actions.canEdit && isSelf) {
@@ -448,18 +450,21 @@ private fun MessageContextMenu(
                 text = { Text("Edit") },
                 leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                 onClick = { actions.edit(msg.id); onDismiss() },
+                enabled = LocalChatEnabled.current,
             )
         }
         DropdownMenuItem(
             text = { Text("Copy") },
             leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
             onClick = { clipboard.setText(AnnotatedString(msg.text)); onDismiss() },
+            enabled = LocalChatEnabled.current,
         )
         if (actions.canDelete && isSelf) {
             DropdownMenuItem(
                 text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                 leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                 onClick = { actions.delete(msg.id); onDismiss() },
+                enabled = LocalChatEnabled.current,
             )
         }
     }
@@ -478,7 +483,7 @@ private fun QuickReactionRow(itemID: String, actions: DualRowActions, onDismiss:
             Text(
                 emoji,
                 fontSize = 20.sp,
-                modifier = Modifier.clickable { actions.toggleReaction(itemID, emoji); onDismiss() },
+                modifier = Modifier.clickable(enabled = LocalChatEnabled.current) { actions.toggleReaction(itemID, emoji); onDismiss() },
             )
         }
     }
@@ -500,7 +505,7 @@ private fun ReactionChips(reactions: List<Reaction>, id: String, actions: DualRo
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(bg)
-                    .clickable { actions.toggleReaction(id, reaction.emoji) }
+                    .clickable(enabled = LocalChatEnabled.current) { actions.toggleReaction(id, reaction.emoji) }
                     .padding(horizontal = 7.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -523,7 +528,7 @@ private fun ReplyQuote(ref: ReplyRef, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(4.dp))
-            .clickable { onClick() },
+            .clickable(enabled = LocalChatEnabled.current) { onClick() },
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
@@ -577,6 +582,7 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
         val intrinsic = photo.image.pixelSize?.let { Size(it.width.toFloat(), it.height.toFloat()) }
         val hasMenu = actions.canReact || actions.canReply
         var menuOpen by remember { mutableStateOf(false) }
+        CloseWhenDisabled { menuOpen = false }
         Column(
             modifier = Modifier
                 .widthIn(max = frameMax)
@@ -584,7 +590,7 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
                 .then(if (caption != null) Modifier.background(dualBubbleColor(ctx.isSelf, actions.config)) else Modifier)
                 .then(
                     if (hasMenu) {
-                        Modifier.combinedClickable(onClick = {}, onLongClick = { menuOpen = true })
+                        Modifier.combinedClickable(enabled = LocalChatEnabled.current, onClick = {}, onLongClick = { menuOpen = true })
                     } else {
                         Modifier
                     },
@@ -607,6 +613,7 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
                         highlights = find.body,
                         onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                         remoteImages = actions.config.remoteImages.richText,
+                        linksEnabled = LocalChatEnabled.current,
                     )
                 }
             }
@@ -638,6 +645,7 @@ private fun DualFileRow(ctx: DualRowContext, actions: DualRowActions, file: Chat
         },
     ) {
         var menuOpen by remember { mutableStateOf(false) }
+        CloseWhenDisabled { menuOpen = false }
         Column(
             modifier = Modifier
                 .widthIn(min = 180.dp)
@@ -645,7 +653,7 @@ private fun DualFileRow(ctx: DualRowContext, actions: DualRowActions, file: Chat
                 .background(dualBubbleColor(ctx.isSelf, actions.config))
                 .then(
                     if (hasMenu) {
-                        Modifier.combinedClickable(onClick = {}, onLongClick = { menuOpen = true })
+                        Modifier.combinedClickable(enabled = LocalChatEnabled.current, onClick = {}, onLongClick = { menuOpen = true })
                     } else {
                         Modifier
                     },
@@ -664,6 +672,7 @@ private fun DualFileRow(ctx: DualRowContext, actions: DualRowActions, file: Chat
                     highlights = find.body,
                     onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                     remoteImages = actions.config.remoteImages.richText,
+                    linksEnabled = LocalChatEnabled.current,
                 )
             }
             if (hasMenu) {
@@ -694,6 +703,7 @@ private fun ItemContextMenu(expanded: Boolean, onDismiss: () -> Unit, itemID: St
                 text = { Text("Reply") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
                 onClick = { actions.reply(itemID); onDismiss() },
+                enabled = LocalChatEnabled.current,
             )
         }
     }
@@ -723,12 +733,12 @@ private fun FileContent(file: ChatFile, actions: DualRowActions, nameFind: Plain
                     progress = { (file.progress ?: 0.0).toFloat() },
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { actions.cancelTransfer(file.id) }) {
+                IconButton(onClick = { actions.cancelTransfer(file.id) }, enabled = LocalChatEnabled.current) {
                     Icon(Icons.Filled.Cancel, contentDescription = "Cancel")
                 }
             }
             FileTransferStatus.FAILED -> Row(
-                modifier = Modifier.clickable { actions.resend(file.id) },
+                modifier = Modifier.clickable(enabled = LocalChatEnabled.current) { actions.resend(file.id) },
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -747,7 +757,7 @@ private fun VoiceContent(file: ChatFile) {
     var playing by remember { mutableStateOf(false) }
     val localProgress = 0f
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { playing = !playing }) {
+        IconButton(onClick = { playing = !playing }, enabled = LocalChatEnabled.current) {
             Icon(
                 if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = if (playing) "Pause" else "Play",
@@ -840,7 +850,7 @@ private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, remoteI
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
-                .clickable { expanded = !expanded }
+                .clickable(enabled = LocalChatEnabled.current) { expanded = !expanded }
                 .padding(vertical = 2.dp)
                 .semantics {
                     role = Role.Button
@@ -873,6 +883,7 @@ private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, remoteI
                         highlights = find.body,
                         onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                         remoteImages = remoteImages,
+                        linksEnabled = LocalChatEnabled.current,
                     )
                 }
             }
@@ -930,7 +941,7 @@ private fun ToolCallRow(
                     .then(
                         if (hasDetail) {
                             Modifier
-                                .clickable { expanded = !expanded }
+                                .clickable(enabled = LocalChatEnabled.current) { expanded = !expanded }
                                 .semantics {
                                     role = Role.Button
                                     stateDescription = if (expanded) "Expanded" else "Collapsed"
@@ -1009,6 +1020,7 @@ private fun ToolCallDetail(
                 highlights = find.body,
                 onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                 remoteImages = remoteImages,
+                linksEnabled = LocalChatEnabled.current,
             )
         }
         val diff = call.diff

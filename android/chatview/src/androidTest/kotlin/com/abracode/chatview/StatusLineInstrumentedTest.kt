@@ -159,7 +159,7 @@ class StatusLineInstrumentedTest {
 
     @Test
     fun withRoomItIsOneLineWithTheContextAtTheEnd() {
-        val transport = mount()
+        val transport = mount(fontScale = 0.6f)   // so that there is room on a small screen too
         transport.emit(ChatEvent.SessionReady("s", options("build")))
         transport.emit(ChatEvent.Usage(UsageInfo(used = 2350, size = 200_000)))
         val line = rule.onNodeWithTag("chat.statusLine").getUnclippedBoundsInRoot()

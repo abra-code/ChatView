@@ -107,10 +107,11 @@ private fun OptionEntry(option: SessionConfigOption, select: (String) -> Unit) {
         return
     }
     var isOpen by remember { mutableStateOf(false) }
+    CloseWhenDisabled { isOpen = false }
     Box {
         Row(
             modifier = Modifier
-                .clickable(role = Role.DropdownList) { isOpen = true }
+                .clickable(enabled = LocalChatEnabled.current, role = Role.DropdownList) { isOpen = true }
                 .testTag("chat.statusLine.option.${option.id}"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -132,6 +133,7 @@ private fun OptionEntry(option: SessionConfigOption, select: (String) -> Unit) {
                         select(choice.value)
                     },
                     modifier = Modifier.semantics { selected = isCurrent },
+                    enabled = LocalChatEnabled.current,
                     leadingIcon = { if (isCurrent) Icon(Icons.Filled.Check, contentDescription = null) },
                 )
             }

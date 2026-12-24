@@ -137,7 +137,9 @@ internal fun ChatHighlightedText(
 internal fun ChatFindBar(store: ChatStore, modifier: Modifier = Modifier) {
     val find = store.find
     val focusRequester = remember { FocusRequester() }
+    val isEnabled = LocalChatEnabled.current
     var menuOpen by remember { mutableStateOf(false) }
+    CloseWhenDisabled { menuOpen = false }
     // Focus when the reader's own gesture asked for it and no bar has honored that request yet; a bar presented by
     // the host's search channel leaves focus where the reader is typing.
     LaunchedEffect(find.focusRequests) {
@@ -157,6 +159,7 @@ internal fun ChatFindBar(store: ChatStore, modifier: Modifier = Modifier) {
             BasicTextField(
                 value = find.query,
                 onValueChange = { store.setFindQuery(it, debounce = ChatStore.findTypingDebounce) },
+                enabled = isEnabled,
                 singleLine = true,
                 textStyle = textStyle,
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -177,13 +180,13 @@ internal fun ChatFindBar(store: ChatStore, modifier: Modifier = Modifier) {
                 maxLines = 1,
                 modifier = Modifier.testTag("chat.findSummary"),
             )
-            IconButton(onClick = { store.findPrevious() }, enabled = find.hits.isNotEmpty()) {
+            IconButton(onClick = { store.findPrevious() }, enabled = isEnabled && find.hits.isNotEmpty()) {
                 Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
             }
-            IconButton(onClick = { store.findNext() }, enabled = find.hits.isNotEmpty()) {
+            IconButton(onClick = { store.findNext() }, enabled = isEnabled && find.hits.isNotEmpty()) {
                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
             }
-            IconButton(onClick = { menuOpen = true }) {
+            IconButton(onClick = { menuOpen = true }, enabled = isEnabled) {
                 Icon(Icons.Filled.MoreVert, contentDescription = "Find options")
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     FindOption("Match case", find.options.caseSensitive) {
@@ -206,7 +209,7 @@ internal fun ChatFindBar(store: ChatStore, modifier: Modifier = Modifier) {
                     }
                 }
             }
-            IconButton(onClick = { store.dismissFind() }) {
+            IconButton(onClick = { store.dismissFind() }, enabled = isEnabled) {
                 Icon(Icons.Filled.Close, contentDescription = "Close find")
             }
         }
@@ -219,5 +222,6 @@ private fun FindOption(label: String, checked: Boolean, onChange: (Boolean) -> U
         text = { Text(label) },
         leadingIcon = { Checkbox(checked = checked, onCheckedChange = null) },
         onClick = { onChange(!checked) },
+        enabled = LocalChatEnabled.current,
     )
 }

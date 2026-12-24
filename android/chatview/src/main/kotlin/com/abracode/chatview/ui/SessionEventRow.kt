@@ -55,7 +55,7 @@ internal fun SessionEventRow(event: SessionEvent, find: PlainFind?) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
+                .clickable(enabled = LocalChatEnabled.current) { expanded = !expanded }
                 .semantics {
                     role = Role.Button
                     stateDescription = if (expanded) "Expanded" else "Collapsed"
