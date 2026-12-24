@@ -87,6 +87,35 @@ test("a sent message has the time of sending, until the server gives it another 
     assert.equal(time(), "2026-07-10T14:59:58Z");
 });
 
+test("the time of sending stays when the server has delivered the message before its id", () => {
+    for (const timestamp of [undefined, "2026-07-10T14:59:58Z"]) {
+        const chat = attached();
+        chat.store.send("yes");
+        chat.route(received("s1", { role: "local", timestamp }), received("a", { replyTo: { itemID: "user-1", excerpt: "yes" } }));
+        const told = chat.entries.length;
+        chat.route(confirmed("user-1", "s1"));
+        assert.deepEqual([ids(chat), chat.store.items[0].message.timestamp], [["s1", "a"], timestamp ?? "2026-07-10T15:00:00Z"]);
+        const expected = ["messageIdConfirmed s1", ...(timestamp ? [] : ["message s1"]), "message a"];
+        assert.deepEqual(chat.entryTypes().slice(told), expected);
+        assert.ok(chat.entries.slice(told + 1).every(({ updated }) => updated === true));
+    }
+});
+
+test("a sent message is not earlier than the newest time, up to an hour ahead of the clock", () => {
+    const newest = "2026-07-10T15:00:00Z";
+    for (const [clock, expected] of [
+        ["2026-07-10T14:59:58Z", newest], ["2026-07-10T15:00:05Z", "2026-07-10T15:00:05Z"],
+        ["2026-07-10T14:00:00Z", newest], ["2026-07-10T13:59:59Z", "2026-07-10T13:59:59Z"],
+    ]) {
+        const chat = attached();
+        chat.scheduler.setClock(Date.parse(clock));
+        const old = received("b", { timestamp: "2026-07-08T10:00:00Z" });
+        chat.route(imageAdded("i", { timestamp: newest }), old, fileAdded("f"), received("c", { timestamp: "later" }));
+        chat.store.send("yes");
+        assert.equal(chat.store.items.at(-1).message.timestamp, expected, clock);
+    }
+});
+
 test("another conversation shown from inside an entry ends what was going on in the first", () => {
     const shown = { items: ["a", "b", "u"].map((id) => ({ type: "message", message: { id, role: "local", text: id, status: "sent" } })) };
     const load = (chat) => chat.onNext("entry", () => chat.store.restore(shown, {}));
@@ -116,10 +145,16 @@ test("another conversation shown from inside an entry ends what was going on in 
     finalized.onNext("messageFinalized", () => finalized.store.restore(shown, {}));
     finalized.route(received("x"));
     assert.deepEqual([ids(finalized), finalized.entries], [["a", "b", "u"], []]);
-    const switched = attached();
-    switched.onNext("messageFinalized", () => switched.store.attach(new TestTransport(...ALL)));
-    switched.route(received("x"));
-    assert.deepEqual(switched.entryTypes(), ["message x"], "another transport keeps the conversation");
+    const sent = attached();
+    sent.onNext("send", () => sent.store.restore(shown, {}));
+    sent.store.send("yes");
+    assert.deepEqual([ids(sent), sent.entries], [["a", "b", "u"], []]);
+    for (const act of [(chat) => chat.route(received("user-1")), (chat) => chat.store.send("yes")]) {
+        const switched = attached();
+        switched.onNext("messageFinalized", () => switched.store.attach(new TestTransport(...ALL)));
+        act(switched);
+        assert.deepEqual(switched.entryTypes(), ["message user-1"], "another transport keeps the conversation");
+    }
 });
 
 test("the text that had arrived of a streaming message does not come back over the whole one", () => {
@@ -227,8 +262,10 @@ test("when the server's copy came first, the local one goes, and the host is tol
     chat.route(own("srv-1", "sent"));
     chat.changes.length = 0;
     chat.route(confirmed("user-1", "srv-1"), confirmed("user-1", "srv-1"), confirmed("srv-1", "srv-1"));
-    assert.deepEqual([ids(chat), chat.changes], [["srv-1"], [{ kind: "renamed", from: "user-1", to: "srv-1" }, { kind: "removed", index: 0 }]]);
-    assert.deepEqual(chat.entryTypes(), ["message user-1", "message srv-1", "messageIdConfirmed srv-1"]);
+    assert.deepEqual([ids(chat), chat.changes], [["srv-1"], [
+        { kind: "renamed", from: "user-1", to: "srv-1" }, { kind: "updated", index: 1 }, { kind: "removed", index: 0 },
+    ]]);
+    assert.deepEqual(chat.entryTypes(), ["message user-1", "message srv-1", "messageIdConfirmed srv-1", "message srv-1"]);
 });
 
 test("the replies to a message follow it to the id of the server, and the host is told of each", () => {
@@ -245,8 +282,10 @@ test("the replies to a message follow it to the id of the server, and the host i
         chat.onNext("entry", () => quotesAtFirstEntry.push(...quotes()));
         chat.route(confirmed("user-1", "srv-1"));
         assert.deepEqual([quotes(), quotesAtFirstEntry], [["srv-1", "user-2", "srv-1"], ["srv-1", "user-2", "srv-1"]]);
-        assert.deepEqual(chat.entryTypes(), ["messageIdConfirmed srv-1", "message user-2", "message user-4"]);
-        const [, reply] = chat.entries;
+        // The copy of the server has no time, and gets the one of sending.
+        const dated = isThere ? ["message srv-1"] : [];
+        assert.deepEqual(chat.entryTypes(), ["messageIdConfirmed srv-1", ...dated, "message user-2", "message user-4"]);
+        const reply = chat.entries.at(-2);
         assert.deepEqual([reply.updated, reply.data.message.replyTo], [true, { itemID: "srv-1", excerpt: "one" }]);
     }
 });

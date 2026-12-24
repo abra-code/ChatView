@@ -328,35 +328,44 @@ export class ChatPeople {
         }
         const isSamePlace = this.#store.markPlace();
         this.#state.rename(localID, serverID);
-        if (this.#indexOf(serverID) < 0) {
+        const changed = [];
+        const delivered = this.#indexOf(serverID);
+        if (delivered < 0) {
             this.#turns.moveText(localID, serverID);
             const renamed = { type: "message", message: { ...item.message, id: serverID } };
             this.#store.reserveNumbers([renamed]); // a server may count "user-2" too
             this.#state.update(index, renamed);
         } else {
             this.#turns.dropText(localID);
-            this.#state.remove(index); // the server has delivered it as an item of its own already
+            // The server has delivered it as an item of its own already. That one keeps the time of sending, if it has none.
+            const kept = this.#state.items[delivered];
+            const { timestamp } = item.message;
+            if (kept.message && kept.message.timestamp === undefined && timestamp !== undefined) {
+                this.#state.update(delivered, stamped(kept, timestamp));
+                changed.push(serverID);
+            }
+            this.#state.remove(index);
         }
-        const replies = this.#answerTo(localID, serverID);
+        changed.push(...this.#answerTo(localID, serverID));
         // In both cases, for a host that has saved it under the first id.
         this.#store.host.entry("messageIdConfirmed", serverID, { localID, serverID });
-        for (const reply of replies) {
+        for (const id of new Set(changed)) {
             if (!isSamePlace()) return; // the host has switched the transport or the transcript
-            this.#store.host.entry("message", itemID(reply), encodeItem(reply), { updated: true });
+            this.#store.host.entry("message", id, encodeItem(this.#state.items[this.#indexOf(id)]), { updated: true });
         }
     }
 
-    // The replies to a message with a new id quote it by that one. All of them are changed before the host hears of any.
+    // The replies to a message with a new id quote it by that one. Returns their ids. All of them are changed before the host hears of any.
     #answerTo(from, to) {
-        const replies = [];
+        const ids = [];
         this.#state.items.forEach((item, index) => {
             const { replyTo } = item.message ?? {};
             if (replyTo?.itemID !== from) return;
             const changed = withFields(item, { replyTo: { ...replyTo, itemID: to } });
             this.#state.update(index, changed);
-            replies.push(changed);
+            ids.push(itemID(changed));
         });
-        return replies;
+        return ids;
     }
 
     /** The user's messages up to an item have come as far as `status`. */

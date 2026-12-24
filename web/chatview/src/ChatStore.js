@@ -17,13 +17,15 @@ import { AgentContext } from "./AgentContext.js";
 import { ChatChannels } from "./ChatChannels.js";
 import { ChatFind } from "./ChatFind.js";
 import { ChatHostEvents } from "./ChatHostEvents.js";
-import { encodeItem, itemID, wellFormed } from "./ChatModel.js";
+import { encodeItem, itemContent, itemID, wellFormed } from "./ChatModel.js";
 import { ChatPeople } from "./ChatPeople.js";
 import { ChatScheduler } from "./ChatScheduler.js";
 import { ChatState } from "./ChatState.js";
-import { formatTimestamp } from "./ChatTimestamp.js";
+import { formatTimestamp, parseTimestamp } from "./ChatTimestamp.js";
 import { TransportSession } from "./ChatTransport.js";
 import { ChatTurns } from "./ChatTurns.js";
+
+const HOUR = 3_600_000;
 
 export class ChatStore {
     #session = null;
@@ -205,28 +207,46 @@ export class ChatStore {
 
     // MARK: - What the user does
 
-    /** Adds the user's message, with the time of now, and sends it. `replyTo` is the id of the item it answers, where replies are possible. */
+    /** Adds the user's message, with the time of sending, and sends it. `replyTo` is the id of the item it answers, where replies are possible. */
     send(given, replyTo) {
         const text = wellFormed(given);
-        const lead = this.channels.placeLead(); // first, so that the agent is told of a message among them
+        const timestamp = this.#momentOfSending();
+        const lead = this.channels.placeLead(timestamp); // first, so that the agent is told of a message among them
         if (this.#session && !this.#isLeaving) this.context.sync(this.#session);
         const id = this.nextID("user");
-        const item = { type: "message", message: { id, role: "local", text, timestamp: formatTimestamp(this.scheduler.now()) } };
+        const item = { type: "message", message: { id, role: "local", text, timestamp } };
         if (this.status.capabilities.readReceipts) item.message.status = "sending";
         const quote = replyTo !== undefined && this.people.canReply ? this.people.replyReference(replyTo) : undefined;
         if (quote) item.message.replyTo = quote;
         this.state.append(item);
         const isSamePlace = this.markPlace();
+        const restore = this.#restoreNumber;
         this.context.sending(item.message);
         this.host.emit({ event: "send" });
         this.host.emit({ event: "messageFinalized" });
-        this.host.entry("message", id, encodeItem(item), lead.length > 0 ? { lead: lead.map(encodeItem) } : undefined);
+        // The host may have shown another conversation, which does not have the message, and must not save it there.
+        if (restore === this.#restoreNumber) {
+            this.host.entry("message", id, encodeItem(item), lead.length > 0 ? { lead: lead.map(encodeItem) } : undefined);
+        }
         this.whenSettled(() => {
             // Another transport or transcript that waits for the next message to tell the agent: this is the one.
             if (!isSamePlace() && this.#session) this.context.sync(this.#session);
             this.context.sent(item.message);
             this.#transmit(item, quote && replyTo);
         });
+    }
+
+    // The time of now, but not earlier than the newest one in the transcript that is at most an hour ahead: a clock that is a
+    // little off must not put the message on the day before. A time further ahead does not count, or one item dated far in the
+    // future would date every message after it.
+    #momentOfSending() {
+        const now = this.scheduler.now();
+        let moment = now;
+        for (const item of [...this.items, ...this.channels.waitingItems]) {
+            const time = parseTimestamp(itemContent(item).timestamp);
+            if (time !== null && time <= now + HOUR) moment = Math.max(moment, time);
+        }
+        return formatTimestamp(moment);
     }
 
     #transmit(item, replyTo) {

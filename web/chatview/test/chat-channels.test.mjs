@@ -529,6 +529,20 @@ test("waiting items are placed in front of the next message and are in its entry
     assert.equal(Object.hasOwn(entries[1], "lead"), false);
 });
 
+test("a message and what waits for it share one moment, which is not earlier than a time that waits", () => {
+    const { store, give, scheduler } = started();
+    const { now } = scheduler;
+    scheduler.now = () => { scheduler.advance(1_000); return now.call(scheduler); }; // time goes on between two looks at the clock
+    const times = () => store.items.slice(-3).map(({ message, sessionEvent }) => (message ?? sessionEvent).timestamp);
+    give("lead", lines(marker("s1"), marker("s2", { timestamp: "2026-07-10T15:20:00Z" })));
+    store.send("a");
+    assert.deepEqual(times(), Array(3).fill("2026-07-10T15:20:00Z"));
+    scheduler.setClock(1_783_695_600_000 + 7_200_000);
+    give("lead", lines(marker("s3"), marker("s4")));
+    store.send("b");
+    assert.deepEqual(times(), Array(3).fill("2026-07-10T17:00:01Z"));
+});
+
 test("the channel has the whole list, and an empty value withdraws it", () => {
     for (const [value, expected] of [
         [[marker("s2"), JSON.stringify(marker("s3"))], ["s2", "s3"]], [marker("s2"), ["s2"]], [bytes(marker("s2")), ["s2"]],

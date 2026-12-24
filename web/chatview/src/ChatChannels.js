@@ -26,7 +26,6 @@
 import {
     decodeItem, decodeTranscript, encodeItem, encodeTranscript, isBytes, isObject, itemID, ownValue, readObject, readText, sortedJSON, stamped,
 } from "./ChatModel.js";
-import { formatTimestamp } from "./ChatTimestamp.js";
 import { transportRegistry } from "./ChatTransportRegistry.js";
 
 // In this order at the start: a transport that comes after the transcript is given it once.
@@ -87,18 +86,24 @@ export class ChatChannels {
         if (read) this.#apply[name](read);
     }
 
-    /** Adds the waiting items to the transcript, for the message that comes next, and returns them as they are there. */
-    placeLead() {
+    /** The items that wait for the next message. */
+    get waitingItems() {
+        return this.#waiting;
+    }
+
+    /**
+     * Adds the waiting items to the transcript, for the message that comes next, and returns them as they are there.
+     * `moment` is the timestamp of that message. The host gave them when it learned of them, but they belong to this moment.
+     */
+    placeLead(moment) {
         const waiting = this.#waiting;
         this.#waiting = [];
-        // The host gave them when it learned of them. They belong to this moment, which only the chat knows.
-        const now = formatTimestamp(this.#store.scheduler.now());
         const placed = [];
         for (const item of waiting) {
             const id = itemID(item);
             this.#placed.add(id);
             if (this.#hasItem(id)) continue;
-            const dated = stamped(item, now);
+            const dated = stamped(item, moment);
             this.#store.addFromHost(dated);
             placed.push(dated);
         }
