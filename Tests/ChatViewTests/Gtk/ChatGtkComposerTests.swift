@@ -225,6 +225,60 @@ final class ChatGtkComposerTests: XCTestCase {
         XCTAssertEqual(prompts, ["prompt ka"])
     }
 
+    func testSendEndsACompositionAndSendsItsText() async throws {
+        let (view, composer) = try present()
+        func end() {
+            view.store.route(.messageEnd(itemID: "x", stopReason: "end_turn"))
+            pump()
+        }
+        // The input method drops it, and it is the whole message.
+        emitPreedit("ni", composer)
+        XCTAssertTrue(isEnabled(composer.sendButton))
+        click(composer.sendButton)
+        emitPreedit("", composer)
+        XCTAssertTrue(isEnabled(composer.sendButton))
+        XCTAssertEqual(text(composer), "")
+        pump(300)
+        try await settle()
+        XCTAssertEqual(prompts, ["prompt ni"])
+        XCTAssertEqual(text(composer), "")
+        end()
+
+        // It puts it there a little later, in its own form.
+        type("one ", composer)
+        emitPreedit("ka", composer)
+        click(composer.sendButton)
+        pump(30)
+        emitPreedit("", composer)
+        type("KA", composer)
+        pump(300)
+        try await settle()
+        XCTAssertEqual(prompts, ["prompt ni", "prompt one KA"])
+        XCTAssertEqual(text(composer), "")
+        end()
+
+        // Return or a second click does not wait, and nothing is sent twice.
+        for again in 0..<2 {
+            emitPreedit("x\(again)", composer)
+            click(composer.sendButton)
+            emitPreedit("", composer)
+            again == 0 ? click(composer.sendButton) : composer.returnPressed(plain, event: nil)
+            XCTAssertEqual(view.store.items.count, 3 + again)
+            pump(300)
+            XCTAssertEqual(view.store.items.count, 3 + again)
+            end()
+        }
+
+        // When it cannot go out any more, it stays as a draft.
+        emitPreedit("y", composer)
+        click(composer.sendButton)
+        emitPreedit("", composer)
+        ask(view)
+        pump(300)
+        XCTAssertEqual(text(composer), "y")
+        XCTAssertEqual(view.store.items.count, 4)
+    }
+
     func testThePlaceholderMakesRoomForAComposition() throws {
         let (_, composer) = try present(["input": ["placeholder": "Ask"]])
         XCTAssertEqual(String(cString: gtk_label_get_text(OpaquePointer(composer.placeholder))), "Ask")
@@ -255,6 +309,17 @@ final class ChatGtkComposerTests: XCTestCase {
         XCTAssertFalse(isShown(composer.stopButton))
         XCTAssertTrue(isShown(composer.sendButton))
         XCTAssertTrue(hasFocus(composer.field), "the keyboard does not go with the button")
+    }
+
+    func testAClickOnStopAfterTheAnswerDoesNothing() async throws {
+        let (view, composer) = try present()
+        view.store.route(.messageStart(itemID: "a", role: .agent))
+        pump()
+        view.store.route(.messageEnd(itemID: "a", stopReason: "end_turn"))
+        XCTAssertTrue(isShown(composer.stopButton), "until the next turn")
+        click(composer.stopButton)
+        try await settle()
+        XCTAssertEqual(RecordingTransport.commands, [])
     }
 
     func testEscapeStopsOnceAndIsTheWindowsOtherwise() async throws {
@@ -439,6 +504,16 @@ final class ChatGtkComposerTests: XCTestCase {
         XCTAssertEqual(gtk_adjustment_get_upper(adjustment) - gtk_adjustment_get_page_size(adjustment) - gtk_adjustment_get_value(adjustment), 0, accuracy: 1)
     }
 
+    func testAClickAnywhereInTheFieldIsTheFields() throws {
+        let (_, composer) = try present(["input": ["placeholder": "Ask anything"]])
+        let overlay = try XCTUnwrap(gtk_widget_get_parent(composer.placeholder))
+        let (width, height) = (gtk_widget_get_width(overlay), gtk_widget_get_height(overlay))
+        for x in [5, 15, width / 2, width - 5] {
+            let hit = gtk_widget_pick(overlay, Double(x), Double(height / 2), GTK_PICK_DEFAULT)
+            XCTAssertEqual(hit, composer.field, "at \(x): \(hit.map { String(cString: gtk_widget_get_name($0)) } ?? "nothing")")
+        }
+    }
+
     func testAPromptHasThreeLines() throws {
         let one = try present().composer
         let three = try present(["input": ["submitOn": "modifier-return"]]).composer
@@ -448,6 +523,46 @@ final class ChatGtkComposerTests: XCTestCase {
         three.configuration = configuration()
         pump(200)
         XCTAssertEqual(height(three), height(one), accuracy: 1)
+    }
+
+    func testTheFieldFollowsTheFont() throws {
+        let (_, composer) = try present()
+        type("1\n2\n3\n4\n5\n6\n7\n8\n9\n10", composer)
+        pump(200)
+        func height() -> Int32 { gtk_widget_get_height(gtk_widget_get_parent(composer.field)) }
+        let before = height()
+
+        // The scale of the text, as GNOME's setting changes it.
+        let settings = UnsafeMutableRawPointer(gtk_settings_get_default()!).assumingMemoryBound(to: GObject.self)
+        var dpi = GValue()
+        g_value_init(&dpi, GType(6 << G_TYPE_FUNDAMENTAL_SHIFT))   // G_TYPE_INT
+        g_object_get_property(settings, "gtk-xft-dpi", &dpi)
+        let normal = g_value_get_int(&dpi)
+        defer {
+            g_value_set_int(&dpi, normal)
+            g_object_set_property(settings, "gtk-xft-dpi", &dpi)
+            g_value_unset(&dpi)
+        }
+        g_value_set_int(&dpi, normal * 3 / 2)
+        g_object_set_property(settings, "gtk-xft-dpi", &dpi)
+        pump(300)
+        XCTAssertGreaterThan(Double(height() - 16), Double(before - 16) * 1.3)
+        g_value_set_int(&dpi, normal)
+        g_object_set_property(settings, "gtk-xft-dpi", &dpi)
+        pump(300)
+        XCTAssertEqual(height(), before, accuracy: 1)
+
+        // A font of the program's.
+        let provider = gtk_css_provider_new()!
+        gtk_css_provider_load_from_string(provider, ".chatview-composer { font-size: 200%; }")
+        let display = gdk_display_get_default()!
+        gtk_style_context_add_provider_for_display(display, OpaquePointer(provider), 700)
+        pump(300)
+        XCTAssertGreaterThan(Double(height() - 16), Double(before - 16) * 1.7)
+        gtk_style_context_remove_provider_for_display(display, OpaquePointer(provider))
+        g_object_unref(UnsafeMutableRawPointer(provider))
+        pump(300)
+        XCTAssertEqual(height(), before, accuracy: 1)
     }
 
     // MARK: - Signals
