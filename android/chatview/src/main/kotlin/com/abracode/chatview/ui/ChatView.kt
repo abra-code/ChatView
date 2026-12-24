@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,9 +45,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -59,16 +64,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.abracode.chatview.AskedPermission
 import com.abracode.chatview.ChatConfiguration
 import com.abracode.chatview.ChatContentSource
 import com.abracode.chatview.ChatHostEventSink
 import com.abracode.chatview.ChatItem
 import com.abracode.chatview.ChatItemExcerpt
 import com.abracode.chatview.ChatLogger
+import com.abracode.chatview.ChatPermissionText
 import com.abracode.chatview.ChatSearchHit
 import com.abracode.chatview.ChatStore
 import com.abracode.chatview.ChatTranscriptLayout
 import com.abracode.chatview.ConsoleChatLogger
+import com.abracode.chatview.ToolCallModel
+import com.abracode.chatview.ToolDetailLimits
+import com.abracode.chatview.hasDetail
+import com.abracode.chatview.isShownWhole
+import com.abracode.chatview.withoutOutput
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -141,6 +153,10 @@ fun ChatView(
     // editTargetID @State.
     var replyTarget by remember { mutableStateOf<ReplyTarget?>(null) }
     var editTargetID by remember { mutableStateOf<String?>(null) }
+
+    // The calls that permission requests are about.
+    val askedCalls = remember { AskedCalls(store) }
+    var chatHeight by remember { mutableStateOf(0) }
 
     // Dual alignment has bubbles on two sides, paging and a typing indicator; single (the default) has none of them.
     val isDual = configuration.alignment == ChatConfiguration.Alignment.DUAL
@@ -289,6 +305,27 @@ fun ChatView(
         }
     }
 
+    // "Show" on the permission card: from the beginning of the call. The row is as high as it will be only after it has
+    // been built and has unfolded.
+    LaunchedEffect(askedCalls.showCount) {
+        if (askedCalls.showCount == 0) return@LaunchedEffect
+        scrollOffLatest {
+            repeat(3) {
+                val index = askedCalls.current()?.let { lazyIndexOfItem(it.id) } ?: -1
+                if (index >= 0) listState.scrollToItem(index)
+                withFrameNanos { }
+            }
+        }
+    }
+    val isAskedCallInView by remember {
+        derivedStateOf {
+            val id = store.pendingPermissions.firstOrNull()?.toolCallID
+            val info = listState.layoutInfo
+            val row = info.visibleItemsInfo.firstOrNull { it.key == id }
+            row != null && row.offset >= info.viewportStartOffset && row.offset + row.size <= info.viewportEndOffset
+        }
+    }
+
     // Composer reply / edit entry points (invoked from the row context menu). A reply quotes the message (one-line
     // excerpt, capped); an edit prefills the draft with the message text. Each clears the other, mirroring
     // ChatView.swift beginReply / beginEdit.
@@ -344,7 +381,7 @@ fun ChatView(
 
     // --- Render. ---
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize().onSizeChanged { chatHeight = it.height }) {
       if (store.find.isPresented) {
           ChatFindBar(store)
       }
@@ -363,6 +400,7 @@ fun ChatView(
             ) {
                 DualRowActions(
                     config = configuration,
+                    askedCalls = askedCalls,
                     showsSenderNames = showsSenderNames,
                     maxBubbleWidth = maxBubbleWidth,
                     canReact = store.canReact,
@@ -501,8 +539,26 @@ fun ChatView(
       // input pauses while it is up. Shown even in readOnly: a restored transcript never carries one, and a live
       // session that asks must be answerable - an unanswered request stalls the agent, not just this view.
       store.pendingPermissions.firstOrNull()?.let { request ->
-          PermissionCard(request = request) { optionID ->
-              store.respondToPermission(request.id, optionID)
+          val call = askedCalls.current()
+          val asked = AskedPermission(request, call)
+          val showsDiff = configuration.surfaces.diffs != ChatConfiguration.SurfaceMode.HIDDEN
+          val isWhole = remember(call?.withoutOutput(), showsDiff) { call?.isShownWhole(showsDiff) ?: false }
+          // Another node for another request, so that neither a press nor the focus goes on to it.
+          key(request.id) {
+              PermissionCard(
+                  asked = asked,
+                  shownCall = call?.takeIf { it.hasDetail(showsDiff) }?.let {
+                      ChatPermissionText.Call(isOpen = it.id in askedCalls.openCards, isWhole = isWhole, isInView = isAskedCallInView)
+                  },
+                  maxPartHeight = with(density) { maxOf(60.dp, (chatHeight * 0.2f).toDp()) },
+                  show = { askedCalls.showCount += 1 },
+              ) { optionID ->
+                  // A press can end before the card is drawn anew after a change. It was meant for what was on screen.
+                  val current = store.pendingPermissions.firstOrNull()
+                  if (current != null && AskedPermission(current, askedCalls.current()) == asked) {
+                      store.respondToPermission(request.id, optionID)
+                  }
+              }
           }
       }
 
@@ -521,6 +577,27 @@ fun ChatView(
           )
       }
     }
+}
+
+/** The calls that permission requests are about: what their rows need to know, and what the permission card does. */
+@Stable
+internal class AskedCalls(private val store: ChatStore) {
+    /** Counts the presses of "Show" on the permission card. */
+    var showCount by mutableIntStateOf(0)
+
+    /** The calls with a waiting request whose cards are built and unfolded. */
+    val openCards = mutableStateSetOf<String>()
+
+    /** The call of the oldest request, when the transcript shows one. */
+    fun current(): ToolCallModel? {
+        val id = store.pendingPermissions.firstOrNull()?.toolCallID ?: return null
+        return (store.items.lastOrNull { it is ChatItem.ToolCall && it.id == id } as? ChatItem.ToolCall)?.call
+    }
+
+    fun isAwaiting(id: String): Boolean = store.pendingPermissions.any { it.toolCallID == id }
+
+    fun limits(id: String): ToolDetailLimits =
+        if (id in store.askedToolCalls) ToolDetailLimits.ASKED else ToolDetailLimits.PREVIEW
 }
 
 /** The bounds of a find hit, relative to its row, so they hold while the list scrolls. */

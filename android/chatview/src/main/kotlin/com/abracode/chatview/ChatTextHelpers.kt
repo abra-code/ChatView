@@ -35,13 +35,13 @@ object ToolDetailText {
      */
     fun body(call: ToolCallModel): String = if (call.contentText == call.rawOutput) "" else call.contentText
 
-    fun capped(text: String): String {
-        if (text.length <= cap) {
+    fun capped(text: String, limit: Int = cap): String {
+        if (text.length <= limit) {
             return text
         }
         // Back off one unit rather than splitting a surrogate pair, which would render as a replacement glyph. The
         // Swift twin counts grapheme clusters and cannot hit this at all.
-        val end = if (text[cap - 1].isHighSurrogate()) cap - 1 else cap
+        val end = if (text[limit - 1].isHighSurrogate()) limit - 1 else limit
         // U+2026 (horizontal ellipsis), built from its code point to keep this source ASCII-only.
         val ellipsis = String(Character.toChars(0x2026))
         return text.take(end) + "\n$ellipsis (truncated, ${text.length - end} more characters)"

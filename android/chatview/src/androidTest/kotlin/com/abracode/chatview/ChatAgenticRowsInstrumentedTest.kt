@@ -90,6 +90,12 @@ class ChatAgenticRowsInstrumentedTest {
         rule.waitUntil(5_000) { rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    /** The options do nothing in the first moment. */
+    private fun awaitOptions() {
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(700)
+    }
+
     private fun permission(id: String = "p1") = PermissionRequest(
         id = id,
         toolCallID = "call-1",
@@ -108,6 +114,7 @@ class ChatAgenticRowsInstrumentedTest {
         awaitTag("chat.permissionCard")
         rule.onNodeWithText("Allow editing main.kt?", substring = true).assertIsDisplayed()
 
+        awaitOptions()
         rule.onNodeWithTag("chat.permissionCard.option.allow").performClick()
 
         // Answering pops the gate AND sends the answer: the agent is blocked until it arrives.
@@ -135,6 +142,7 @@ class ChatAgenticRowsInstrumentedTest {
         rule.onNodeWithText("Allow editing main.kt?", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Allow running the tests?", substring = true).assertDoesNotExist()
 
+        awaitOptions()
         rule.onNodeWithTag("chat.permissionCard.option.allow").performClick()
 
         rule.waitUntil(5_000) {

@@ -392,6 +392,7 @@ internal data class DualRowContext(
 /** The display gates, layout width, and user-intent callbacks the rows dispatch to the store. */
 internal class DualRowActions(
     val config: ChatConfiguration,
+    val askedCalls: AskedCalls,
     val showsSenderNames: Boolean,
     val maxBubbleWidth: Dp,
     val canReact: Boolean,

@@ -133,6 +133,10 @@ internal class ChatStore(
     var isConfigured by mutableStateOf(false); private set        // a viable transport was built from states["config"]; the composer gates on this
     private val _pendingPermissions = mutableStateListOf<PermissionRequest>()
     val pendingPermissions: List<PermissionRequest> get() = _pendingPermissions   // FIFO; the card shows the head
+
+    /** The calls that were asked about. Their cards stay long: what is read does not get shorter with the answer. */
+    internal var askedToolCalls by mutableStateOf<Set<String>>(emptySet())
+        private set
     var plan by mutableStateOf<List<PlanEntry>>(emptyList()); private set         // the agent's current plan (whole-list replace)
     var usage by mutableStateOf<UsageInfo?>(null); private set                    // latest token/cost status, when reported
     var configOptions by mutableStateOf<List<SessionConfigOption>>(emptyList()); private set   // model/mode/... advertised at session start
@@ -997,7 +1001,7 @@ internal class ChatStore(
     private fun recomputeFind() {
         findItemsSnapshot = _items.toList()
         findTextCache.retain(findItemsSnapshot.mapTo(HashSet()) { it.id })
-        val hits = ChatSearch.matches(findItemsSnapshot, find.query, find.options, find.scope, findTextCache)
+        val hits = ChatSearch.matches(findItemsSnapshot, find.query, find.options, find.scope, findTextCache, askedToolCalls)
         find = find.withHits(hits)
     }
 
@@ -1023,7 +1027,10 @@ internal class ChatStore(
             // A re-keyed item (the server confirming an optimistic message's id) keeps its text and loses its
             // hits, which are stored by id.
             if (before.id != after.id) return true
-            if (ChatSearch.searchableFields(before, find.scope) != ChatSearch.searchableFields(after, find.scope)) return true
+            val limits = ChatSearch.limits(after, askedToolCalls)
+            if (ChatSearch.searchableFields(before, find.scope, limits) != ChatSearch.searchableFields(after, find.scope, limits)) {
+                return true
+            }
         }
         return false
     }
@@ -1162,6 +1169,7 @@ internal class ChatStore(
                 finalizeOpenThoughts()
                 if (generation != transportGeneration) return
                 val shown = event.request.copy(toolCallID = event.request.toolCallID?.let { toolCallCards[it] ?: it })
+                shown.toolCallID?.let { askedToolCalls = askedToolCalls + it }
                 // One with an id that waits is asked anew, in the place of the first: an answer names only the id.
                 val index = _pendingPermissions.indexOfFirst { it.id == shown.id }
                 if (index < 0) _pendingPermissions.add(shown) else _pendingPermissions[index] = shown
@@ -1520,6 +1528,7 @@ internal class ChatStore(
         val turnWasInFlight = isStreaming || awaitingReply
         // A conversation replaced wholesale: rendered bodies of the old one are dead weight.
         findTextCache.removeAll()
+        askedToolCalls = emptySet()
         _items.clear()
         _items.addAll(transcript.items)
         transcriptGeneration += 1

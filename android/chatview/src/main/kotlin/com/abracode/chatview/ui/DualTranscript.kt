@@ -60,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,12 +98,15 @@ import com.abracode.chatview.ChatFile
 import com.abracode.chatview.ChatItem
 import com.abracode.chatview.ChatMessage
 import com.abracode.chatview.ChatRole
+import com.abracode.chatview.ChatVisibleText
 import com.abracode.chatview.FileTransferStatus
 import com.abracode.chatview.MessageStatus
 import com.abracode.chatview.Reaction
 import com.abracode.chatview.ReplyRef
 import com.abracode.chatview.ToolCallModel
+import com.abracode.chatview.ToolDetailLimits
 import com.abracode.chatview.ToolDetailText
+import com.abracode.chatview.hasDetail
 import com.abracode.diffview.DiffView
 import com.abracode.richtext.RichTextRemoteImages
 import com.abracode.richtext.rendering.RichText
@@ -168,6 +172,7 @@ internal fun SharedItemRow(item: ChatItem, actions: DualRowActions, find: RowFin
             compact = actions.config.surfaces.toolCalls == ChatConfiguration.SurfaceMode.COLLAPSED,
             showsDiff = actions.config.surfaces.diffs != ChatConfiguration.SurfaceMode.HIDDEN,
             remoteImages = actions.config.remoteImages.richText,
+            asked = actions.askedCalls,
             find = find,
             actions = actions,
         )
@@ -869,14 +874,35 @@ private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, remoteI
  * The detail ALWAYS starts folded, whatever surfaces.toolCalls says: tool content is bulk material (a whole file
  * read, a long command output) and auto-expanding it floods the transcript. `compact` (surfaces.toolCalls =
  * "collapsed") additionally shrinks the card to a caption row.
+ *
+ * A call that a permission request is about is the exception: it unfolds, and shows its title in full and its detail at
+ * length. Characters without a look of their own are shown by their number (ChatVisibleText).
  */
 @Composable
-private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolean, remoteImages: RichTextRemoteImages, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
+private fun ToolCallRow(
+    call: ToolCallModel,
+    compact: Boolean,
+    showsDiff: Boolean,
+    remoteImages: RichTextRemoteImages,
+    asked: AskedCalls,
+    find: RowFind = RowFind.None,
+    actions: DualRowActions? = null,
+) {
     // rememberSaveable for the same reason as the thought fold: scrolling past an expanded card and back must not
     // re-collapse the output the reader was in the middle of.
     var expanded by rememberSaveable(call.id) { mutableStateOf(false) }
-    val hasDetail = call.contentText.isNotEmpty() || (showsDiff && call.diff != null) ||
-        call.rawInput != null || call.rawOutput != null
+    val hasDetail = call.hasDetail(showsDiff)
+    val limits = asked.limits(call.id)
+    // Also when the detail comes after the request, and with "Show". It stays open after the answer.
+    val awaitsPermission = asked.isAwaiting(call.id)
+    LaunchedEffect(awaitsPermission, hasDetail, asked.showCount) { if (awaitsPermission && hasDetail) expanded = true }
+    val isOpen = expanded && hasDetail
+    if (awaitsPermission && isOpen) {
+        DisposableEffect(asked, call.id) {
+            asked.openCards.add(call.id)
+            onDispose { asked.openCards.remove(call.id) }
+        }
+    }
     // The current find hit is in the folded detail: open the card so the reader lands on it (see ThoughtRow).
     LaunchedEffect(find.isCurrent) { if (find.isCurrent && hasDetail && find.body?.currentRange != null) expanded = true }
 
@@ -911,11 +937,11 @@ private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolea
                     modifier = Modifier.size(18.dp),
                 )
                 ChatHighlightedText(
-                    call.title,
+                    ChatVisibleText.visible(call.title),
                     find.title,
                     style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                     color = if (compact) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (compact) 1 else 2,
+                    maxLines = if (limits == ToolDetailLimits.ASKED) Int.MAX_VALUE else if (compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                     // The one weighted child, so a long title ellipsizes instead of squeezing the status out of
                     // the row, and the status pins to the trailing edge (Swift's Spacer(minLength: 8)).
@@ -926,8 +952,8 @@ private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolea
                 }
                 ToolStatusIndicator(call.status)
             }
-            if (expanded && hasDetail) {
-                ToolCallDetail(call, showsDiff, remoteImages, find, actions)
+            if (isOpen) {
+                ToolCallDetail(call, showsDiff, limits, remoteImages, find, actions)
             }
         }
     }
@@ -949,7 +975,16 @@ private fun ToolCallRow(call: ToolCallModel, compact: Boolean, showsDiff: Boolea
 }
 
 @Composable
-private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, remoteImages: RichTextRemoteImages, find: RowFind = RowFind.None, actions: DualRowActions? = null) {
+private fun ToolCallDetail(
+    call: ToolCallModel,
+    showsDiff: Boolean,
+    limits: ToolDetailLimits,
+    remoteImages: RichTextRemoteImages,
+    find: RowFind = RowFind.None,
+    actions: DualRowActions? = null,
+) {
+    fun shown(text: String) = ChatVisibleText.visible(ToolDetailText.capped(text, limits.text))
+
     Column(
         modifier = Modifier.fillMaxWidth().testTag("chat.toolCall.detail"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -957,7 +992,7 @@ private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, remoteImages
         val content = ToolDetailText.body(call)
         if (content.isNotEmpty()) {
             RichText(
-                markdown = ToolDetailText.capped(content),
+                document = remember(content, limits) { ChatVisibleText.document(ToolDetailText.capped(content, limits.text)) },
                 highlights = find.body,
                 onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                 remoteImages = remoteImages,
@@ -966,14 +1001,18 @@ private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, remoteImages
         val diff = call.diff
         if (showsDiff && diff != null) {
             Text(
-                diff.path,
+                ChatVisibleText.visible(diff.path),
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            DiffView(oldText = diff.oldText ?: "", newText = diff.newText)
+            DiffView(
+                oldText = remember(diff) { ChatVisibleText.visible(diff.oldText ?: "") },
+                newText = remember(diff) { ChatVisibleText.visible(diff.newText) },
+                maxRenderedLines = limits.diffLines,
+            )
         }
-        call.rawInput?.let { LabeledCode("Input", ToolDetailText.capped(it)) }
-        call.rawOutput?.let { LabeledCode("Output", ToolDetailText.capped(it)) }
+        call.rawInput?.let { LabeledCode("Input", shown(it)) }
+        call.rawOutput?.let { LabeledCode("Output", shown(it)) }
     }
 }
 
@@ -1044,7 +1083,6 @@ private fun ToolStatusIndicator(status: ToolCallModel.Status) {
     }
 }
 
-/** Port of ToolDetailText.capped: a megabyte of tool output stays a card, not a scroll marathon. */
 // --- Avatar. --------------------------------------------------------------------------------------------------
 
 @Composable

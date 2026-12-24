@@ -78,13 +78,15 @@ object ChatSearch {
         options: RichTextSearchOptions,
         scope: Set<ChatSearchScope>,
         cache: ChatSearchTextCache?,
+        askedToolCalls: Set<String> = emptySet(),
     ): List<ChatSearchHit> {
         if (query.isBlank()) return emptyList()
         val hits = mutableListOf<ChatSearchHit>()
         for (item in items) {
-            for ((field, text) in searchableFields(item, scope)) {
+            val isToolCall = item is ChatItem.ToolCall
+            for ((field, text) in searchableFields(item, scope, limits(item, askedToolCalls))) {
                 val rendered = if (field == ChatSearchField.BODY) {
-                    cache?.renderedText(item.id, text) ?: renderedText(text)
+                    cache?.renderedText(item.id, text, isToolCall) ?: renderedText(text, isToolCall)
                 } else {
                     text
                 }
@@ -97,14 +99,22 @@ object ChatSearch {
     }
 
     /** The Markdown body as the message's composables draw it: the text the row's highlight ranges refer to. */
-    internal fun renderedText(markdown: String): String =
-        RichTextRenderedText.layout(RichTextDocument.parse(markdown)).text
+    internal fun renderedText(markdown: String, isToolCall: Boolean = false): String =
+        RichTextRenderedText.layout(if (isToolCall) ChatVisibleText.document(markdown) else RichTextDocument.parse(markdown)).text
+
+    /** The card of a call that was asked about shows more than the usual preview. */
+    internal fun limits(item: ChatItem, askedToolCalls: Set<String>): ToolDetailLimits =
+        if (item.id in askedToolCalls) ToolDetailLimits.ASKED else ToolDetailLimits.PREVIEW
 
     /**
      * The (field, displayed text) pairs [scope] covers for [item], in display order; empty text skipped. The ONE
      * place that knows which item kinds show which text, shared by the per-query search and [searchableText].
      */
-    internal fun searchableFields(item: ChatItem, scope: Set<ChatSearchScope>): List<Pair<ChatSearchField, String>> {
+    internal fun searchableFields(
+        item: ChatItem,
+        scope: Set<ChatSearchScope>,
+        limits: ToolDetailLimits = ToolDetailLimits.PREVIEW,
+    ): List<Pair<ChatSearchField, String>> {
         val fields = mutableListOf<Pair<ChatSearchField, String>>()
         when (item) {
             is ChatItem.Message -> {
@@ -121,9 +131,9 @@ object ChatSearch {
                 val call = item.call
                 val running = call.status == ToolCallModel.Status.PENDING || call.status == ToolCallModel.Status.IN_PROGRESS
                 if (ChatSearchScope.TOOL_CALLS !in scope || running) return emptyList()
-                fields.add(ChatSearchField.TITLE to call.title)
+                fields.add(ChatSearchField.TITLE to ChatVisibleText.visible(call.title))
                 // The card renders the detail through the same cap the search must honor.
-                fields.add(ChatSearchField.BODY to ToolDetailText.capped(ToolDetailText.body(call)))
+                fields.add(ChatSearchField.BODY to ToolDetailText.capped(ToolDetailText.body(call), limits.text))
             }
             is ChatItem.Image -> {
                 // A photo's caption is a body like a message's; a photo without one shows no text.
@@ -186,9 +196,9 @@ fun ChatTranscript.searchableText(scope: Set<ChatSearchScope> = ChatSearchScope.
 internal class ChatSearchTextCache {
     private val entries = HashMap<String, Pair<String, String>>()   // id -> (source, rendered)
 
-    fun renderedText(itemID: String, markdown: String): String {
+    fun renderedText(itemID: String, markdown: String, isToolCall: Boolean = false): String {
         entries[itemID]?.let { (source, rendered) -> if (source == markdown) return rendered }
-        val rendered = ChatSearch.renderedText(markdown)
+        val rendered = ChatSearch.renderedText(markdown, isToolCall)
         entries[itemID] = markdown to rendered
         return rendered
     }
