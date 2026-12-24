@@ -185,6 +185,37 @@ final class LocalP2PTransportTests: XCTestCase {
         XCTAssertTrue(events.contains { if case .messageDeleted(let id) = $0 { return id == "seed-3" }; return false })
     }
 
+    func testAReactionLeavesThoseOfTheOthers() async {
+        let transport = makeTransport(scenario: "people")
+        let sink = consume(transport)
+        await transport.start()
+        await settle()
+        sink.clear()
+        let (heart, thumb) = ("\u{2764}\u{FE0F}", "\u{1F44D}")
+        // Alex has put a heart on the voice message, and the user a thumb on seed-2.
+        for (id, emoji, add) in [("voice-1", thumb, true), ("voice-1", heart, true), ("voice-1", heart, true),
+                                 ("voice-1", heart, false), ("voice-1", thumb, false), ("seed-2", thumb, false),
+                                 ("photo-1", thumb, true)] {
+            await transport.send(.toggleReaction(itemID: id, emoji: emoji, add: add))
+        }
+        await settle()
+        let results = sink.all().compactMap { event -> [Reaction]? in
+            if case .reactionsChanged(_, let reactions) = event { reactions } else { nil }
+        }
+        await transport.stop()
+
+        func one(_ emoji: String, _ count: Int, _ mine: Bool) -> Reaction { Reaction(emoji: emoji, count: count, mine: mine) }
+        XCTAssertEqual(results, [
+            [one(heart, 1, false), one(thumb, 1, true)],
+            [one(heart, 2, true), one(thumb, 1, true)],
+            [one(heart, 2, true), one(thumb, 1, true)],
+            [one(heart, 1, false), one(thumb, 1, true)],
+            [one(heart, 1, false)],
+            [],
+            [one(heart, 1, true), one(thumb, 1, true)],
+        ])
+    }
+
     func testPagingServesFiftyPerPageAndTerminates() async {
         let transport = makeTransport(scenario: "people")
         let sink = consume(transport)

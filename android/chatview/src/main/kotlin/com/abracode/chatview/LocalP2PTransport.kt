@@ -51,6 +51,7 @@ class LocalP2PTransport(
 
     // Synthetic older history for paging: OLDEST first. `.loadEarlier` serves pages from the tail.
     private var history: List<ChatItem> = emptyList()
+    private val reactions = mutableMapOf<String, List<Reaction>>()   // by the id of the item
     private var historyCursor = 0                       // how many of `history` (from the end) have been served
 
     private val peerID = "alex"
@@ -71,6 +72,7 @@ class LocalP2PTransport(
         emit(ChatEvent.ConnectionStateChanged(ChatConnectionState.CONNECTED))
         buildHistory()
         for (event in seedConversation()) {
+            remember(event)
             emit(event)
         }
         // A little life after load: the peer types, then sends one more line. Paced (interactive demo) mode only - at
@@ -105,8 +107,8 @@ class LocalP2PTransport(
 
             is ChatCommand.ToggleReaction -> {
                 // Reflect the toggle authoritatively (the store sent optimistic intent; we echo the result).
-                val reactions = if (command.add) listOf(Reaction(emoji = command.emoji, count = 1, mine = true)) else emptyList()
-                emit(ChatEvent.ReactionsChanged(itemID = command.itemID, reactions = reactions))
+                val changed = react(command.itemID, command.emoji, command.add)
+                emit(ChatEvent.ReactionsChanged(itemID = command.itemID, reactions = changed))
             }
 
             is ChatCommand.EditMessage ->
@@ -129,6 +131,31 @@ class LocalP2PTransport(
             is ChatCommand.MarkRead, is ChatCommand.SetTyping, is ChatCommand.Cancel,
             is ChatCommand.PermissionResponse, is ChatCommand.SetConfigOption -> Unit
         }
+    }
+
+    // MARK: - Reactions
+
+    private fun remember(event: ChatEvent) {
+        val (id, seeded) = when (event) {
+            is ChatEvent.MessageReceived -> event.message.id to event.message.reactions
+            is ChatEvent.ImageAdded -> event.item.id to event.item.reactions
+            is ChatEvent.FileAdded -> event.file.id to event.file.reactions
+            else -> return
+        }
+        if (seeded != null) {
+            synchronized(lock) { reactions[id] = seeded }
+        }
+    }
+
+    /** The reactions of an item after the user has added or taken away their own. Those of the others stay. */
+    private fun react(itemID: String, emoji: String, add: Boolean): List<Reaction> = synchronized(lock) {
+        val all = reactions[itemID].orEmpty()
+        val before = all.firstOrNull { it.emoji == emoji }
+        val others = (before?.count ?: 0) - (if (before?.mine == true) 1 else 0)
+        val after = Reaction(emoji = emoji, count = others + (if (add) 1 else 0), mine = add)
+        val changed = (if (before == null) all + after else all.map { if (it == before) after else it }).filter { it.count > 0 }
+        reactions[itemID] = changed
+        changed
     }
 
     // MARK: - User send -> scripted reply

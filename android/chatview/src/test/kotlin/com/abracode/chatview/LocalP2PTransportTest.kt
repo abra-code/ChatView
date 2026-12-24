@@ -186,6 +186,39 @@ class LocalP2PTransportTest {
         assertTrue(events.any { it is ChatEvent.MessageDeleted && it.itemID == "seed-3" })
     }
 
+    @Test
+    fun aReactionLeavesThoseOfTheOthers() = runTest {
+        val transport = makeTransport("people")
+        transport.start()
+        advanceUntilIdle()
+        transport.events.drain() // discard the seed
+        val heart = "\u2764\uFE0F"
+        // Alex has put a heart on the voice message, and the user a thumb on seed-2.
+        for ((id, emoji, add) in listOf(
+            Triple("voice-1", thumbsUp, true), Triple("voice-1", heart, true), Triple("voice-1", heart, true),
+            Triple("voice-1", heart, false), Triple("voice-1", thumbsUp, false), Triple("seed-2", thumbsUp, false),
+            Triple("photo-1", thumbsUp, true),
+        )) {
+            transport.send(ChatCommand.ToggleReaction(itemID = id, emoji = emoji, add = add))
+        }
+        advanceUntilIdle()
+        val results = transport.events.drain().filterIsInstance<ChatEvent.ReactionsChanged>().map { it.reactions }
+        transport.stop()
+
+        assertEquals(
+            listOf(
+                listOf(Reaction(heart, 1, false), Reaction(thumbsUp, 1, true)),
+                listOf(Reaction(heart, 2, true), Reaction(thumbsUp, 1, true)),
+                listOf(Reaction(heart, 2, true), Reaction(thumbsUp, 1, true)),
+                listOf(Reaction(heart, 1, false), Reaction(thumbsUp, 1, true)),
+                listOf(Reaction(heart, 1, false)),
+                emptyList(),
+                listOf(Reaction(heart, 1, true), Reaction(thumbsUp, 1, true)),
+            ),
+            results,
+        )
+    }
+
     // Not a Swift port: the A4 acceptance is "LocalP2P at stepMs 0 is byte-deterministic across runs". Two fresh
     // transports must emit an identical seed (same events, same order, same timestamps) for both scenarios.
     @Test

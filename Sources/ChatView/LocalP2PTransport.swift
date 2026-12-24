@@ -38,6 +38,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
     // Synthetic older history for paging: OLDEST first. `.loadEarlier` serves pages from the tail.
     private var history: [ChatItem] = []
+    private var reactions: [String: [Reaction]] = [:]   // by the id of the item
     private var historyCursor = 0           // how many of `history` (from the end) have been served
 
     // The other party in the 1:1 chat / the primary correspondent in the group.
@@ -68,6 +69,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
         continuation.yield(.connectionStateChanged(.connected))
         buildHistory()
         for event in seedConversation() {
+            remember(event)
             continuation.yield(event)
         }
         // A little life after load: the peer types, then sends one more line. Only in the paced
@@ -103,8 +105,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
         case .toggleReaction(let itemID, let emoji, let add):
             // Reflect the toggle authoritatively (the store sent optimistic intent; we echo the result).
-            let reactions = add ? [Reaction(emoji: emoji, count: 1, mine: true)] : []
-            continuation.yield(.reactionsChanged(itemID: itemID, reactions: reactions))
+            continuation.yield(.reactionsChanged(itemID: itemID, reactions: react(to: itemID, with: emoji, add: add)))
 
         case .editMessage(let itemID, let newText):
             continuation.yield(.messageEdited(itemID: itemID, newText: newText, editedAt: timeNow()))
@@ -128,6 +129,36 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
         case .markRead, .setTyping, .cancel, .permissionResponse, .setConfigOption:
             break
+        }
+    }
+
+    // MARK: - Reactions
+
+    private func remember(_ event: ChatEvent) {
+        let (id, seeded): (String, [Reaction]?) = switch event {
+        case .messageReceived(let message): (message.id, message.reactions)
+        case .imageAdded(let image): (image.id, image.reactions)
+        case .fileAdded(let file): (file.id, file.reactions)
+        default: ("", nil)
+        }
+        if let seeded {
+            lock.withLock { reactions[id] = seeded }
+        }
+    }
+
+    /// The reactions of an item after the user has added or taken away their own. Those of the others stay.
+    private func react(to itemID: String, with emoji: String, add: Bool) -> [Reaction] {
+        lock.withLock {
+            var all = reactions[itemID] ?? []
+            let index = all.firstIndex { $0.emoji == emoji } ?? all.endIndex
+            if index == all.endIndex {
+                all.append(Reaction(emoji: emoji, count: 0, mine: false))
+            }
+            let others = all[index].count - (all[index].mine ? 1 : 0)
+            all[index] = Reaction(emoji: emoji, count: others + (add ? 1 : 0), mine: add)
+            all.removeAll { $0.count == 0 }
+            reactions[itemID] = all
+            return all
         }
     }
 
