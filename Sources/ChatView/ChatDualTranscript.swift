@@ -403,23 +403,28 @@ private struct DualImageRow: View {
 // MARK: - File / voice row
 
 /// One shared audio slot per chat: starting one voice message stops any other. Only local (or already
-/// downloaded) file URLs play directly; a remote URL that has not been fetched simply does not start.
+/// downloaded) file URLs play directly; a remote URL that has not been fetched does not start, nor does a file that the
+/// host refuses. The row then says so.
 @MainActor
 final class ChatAudioController: ObservableObject {
     @Published private(set) var playingID: String?
     @Published private(set) var progress: Double = 0     // 0...1
+    /// The message whose sound did not start at the last click.
+    @Published private(set) var failedID: String?
 
     private var player: AVAudioPlayer?
     private var delegate: PlayerDelegate?
     private var ticker: Timer?
 
-    func toggle(id: String, url: URL?) {
+    /// `allows` is asked before a file is opened. Without it none is refused.
+    func toggle(id: String, url: URL?, allows: (@MainActor (URL) -> Bool)? = nil) {
         if playingID == id {
             stop()
             return
         }
         stop()
-        guard let url, url.isFileURL, let player = try? AVAudioPlayer(contentsOf: url) else {
+        guard let url, url.isFileURL, allows?(url) ?? true, let player = try? AVAudioPlayer(contentsOf: url) else {
+            failedID = id
             return
         }
         let delegate = PlayerDelegate()
@@ -445,6 +450,7 @@ final class ChatAudioController: ObservableObject {
         player = nil
         delegate = nil
         playingID = nil
+        failedID = nil
         progress = 0
     }
 
@@ -461,6 +467,7 @@ final class ChatAudioController: ObservableObject {
 /// failure); a voice message shows a play/pause button + a progress bar + the elapsed/total time.
 private struct DualFileRow: View {
     @Environment(\.chatPictures) private var pictures
+    @Environment(\.chatAllowsLocalAudio) private var allowsLocalAudio
     let ctx: DualRowContext
     let file: ChatFile
     let config: ChatConfiguration
@@ -542,7 +549,7 @@ private struct DualFileRow: View {
     private var voiceContent: some View {
         HStack(spacing: 10) {
             Button {
-                audio.toggle(id: file.id, url: file.url)
+                audio.toggle(id: file.id, url: file.url, allows: allowsLocalAudio)
             } label: {
                 Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.title2)
@@ -552,7 +559,8 @@ private struct DualFileRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 ProgressView(value: isPlaying ? audio.progress : 0)
                     .frame(width: 120)
-                Text(durationLabel).font(.caption2).foregroundStyle(.secondary)
+                Text(audio.failedID == file.id ? "\(durationLabel) \u{00B7} Cannot be played" : durationLabel)
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

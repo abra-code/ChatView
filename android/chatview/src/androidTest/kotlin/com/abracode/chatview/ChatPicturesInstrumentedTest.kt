@@ -17,13 +17,17 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
+import com.abracode.asyncimagecache.ImageRequest
+import com.abracode.asyncimagecache.ImageStore
 import com.abracode.chatview.ui.ChatView
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -89,6 +93,17 @@ class ChatPicturesInstrumentedTest {
         rule.onNodeWithText("Own\nNot loaded: a local file").assertExists()
         assertEquals(0, rule.onAllNodes(hasText("Not loaded", substring = true) and hasClickAction()).fetchSemanticsNodes().size)
         assertEquals(1, rule.onAllNodesWithContentDescription("Inner").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aRefusedFileDoesNotShowFromTheCache() {
+        val urls = listOf(picture("own"), picture("inner"))
+        val store = ImageStore.shared(InstrumentationRegistry.getInstrumentation().targetContext)
+        runBlocking { urls.forEach { store.loadAsync(ImageRequest(it)) } }
+        assertTrue(urls.all { store.cachedOriginalBytes(it) != null })
+        mount(remoteImages = null, allowsLocalImage = { false })
+        rule.onNodeWithText("Own\nNot loaded: a local file").assertExists()
+        rule.onNodeWithText("Inner\nNot loaded: a local file").assertExists()
     }
 
     @Test

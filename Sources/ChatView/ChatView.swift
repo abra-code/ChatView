@@ -81,19 +81,24 @@ public struct ChatView: View {
     }
 
     private var allowsLocalImage: (@MainActor (URL) -> Bool)?
+    private var allowsLocalAudio: (@MainActor (URL) -> Bool)?
 
     /// `allowsLocalImage` is asked before a picture from a local file is shown, wherever the conversation names one. Without
     /// it none is refused. Either way such a picture loads when the configuration's `remoteImages` says so.
     /// Its answer for a file should not change while the chat is on the screen: rows already drawn need not ask again.
+    /// `allowsLocalAudio` is asked, at each click, before the local file of a voice message is played. Without it none is
+    /// refused.
     public init(configuration: ChatConfiguration,
                 logger: any ChatLogger = ConsoleChatLogger(),
                 contentSource: (any ChatContentSource)? = nil,
                 hostEvents: ChatHostEventSink? = nil,
-                allowsLocalImage: (@MainActor (URL) -> Bool)? = nil) {
+                allowsLocalImage: (@MainActor (URL) -> Bool)? = nil,
+                allowsLocalAudio: (@MainActor (URL) -> Bool)? = nil) {
         self.init(configuration: configuration,
                   store: ChatStore(config: configuration, logger: logger, contentSource: contentSource,
                                    hostEvents: hostEvents))
         self.allowsLocalImage = allowsLocalImage
+        self.allowsLocalAudio = allowsLocalAudio
     }
 
     /// For tests, which drive the store of a hosted view themselves.
@@ -114,6 +119,7 @@ public struct ChatView: View {
             }
             transcript
                 .environment(\.chatPictures, ChatPicturePolicy(remoteImages: config.remoteImages, allowsLocalImage: allowsLocalImage))
+                .environment(\.chatAllowsLocalAudio, allowsLocalAudio)
             if let request = store.pendingPermissions.first {
                 Divider()
                 let call = askedCall

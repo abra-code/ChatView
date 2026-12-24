@@ -50,9 +50,15 @@ internal data class ChatPicturePolicy(
         else -> RichTextRemoteImages.AUTOMATIC
     }
 
-    /** Whether the picture shows without a tap: it may load, or it is in the cache, which sends nothing. */
-    fun showsAtOnce(url: String, store: ImageStore): Boolean =
-        mode(url) == RichTextRemoteImages.AUTOMATIC || store.cachedOriginalBytes(url) != null
+    /**
+     * Whether the picture shows without a tap: it may load, or it is in the cache, which sends nothing. One on this device
+     * under NEVER does not show from the cache either, as in RichText.
+     */
+    fun showsAtOnce(url: String, store: ImageStore): Boolean = when (mode(url)) {
+        RichTextRemoteImages.AUTOMATIC -> true
+        RichTextRemoteImages.NEVER -> RichTextURLPolicy.isRemoteImage(url) && store.cachedOriginalBytes(url) != null
+        RichTextRemoteImages.ON_CLICK -> store.cachedOriginalBytes(url) != null
+    }
 }
 
 /** The policy of the chat around, as nearly every row has pictures. */

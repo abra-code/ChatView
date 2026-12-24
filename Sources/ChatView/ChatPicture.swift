@@ -10,6 +10,8 @@ import RichText
 extension EnvironmentValues {
     /// When the pictures of the chat load. In the environment, as nearly every row has some.
     @Entry var chatPictures = ChatPicturePolicy()
+    /// The host's say before the local file of a voice message is played.
+    @Entry var chatAllowsLocalAudio: (@MainActor (URL) -> Bool)?
 }
 
 extension RichText {
@@ -22,10 +24,15 @@ extension RichText {
 }
 
 extension ChatPicturePolicy {
-    /// Whether the picture shows without a click: it may load, or it is in the cache, which sends nothing.
+    /// Whether the picture shows without a click: it may load, or it is in the cache, which sends nothing. A local file
+    /// under `.never` does not show from the cache either, as in RichText.
     @MainActor
     func showsAtOnce(_ url: URL) -> Bool {
-        mode(for: url) == .automatic || ImageStore.shared.cachedOriginalBytes(for: url) != nil
+        switch mode(for: url) {
+        case .automatic: true
+        case .never where RichTextURLPolicy.isLocalImage(url): false
+        case .onClick, .never: ImageStore.shared.cachedOriginalBytes(for: url) != nil
+        }
     }
 }
 
