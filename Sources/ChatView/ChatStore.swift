@@ -832,9 +832,11 @@ final class ChatStore: ObservableObject {
         contextState = .synced
     }
 
-    /// Requests cancellation of the in-flight turn.
+    /// Requests cancellation of the in-flight turn. The waiting permission requests go at once, as no option may
+    /// allow something in a turn that the user has ended. The transport ends them on its side (see ChatCommand.cancel).
     func stop() {
         let generation = transportGeneration
+        pendingPermissions.removeAll()
         emit(.stop)
         guard generation == transportGeneration else { return }   // the turn ended with its transport
         commands?.send(.cancel)
@@ -1185,9 +1187,15 @@ final class ChatStore: ObservableObject {
         case .permissionRequest(let request):
             finalizeOpenThoughts()
             guard generation == transportGeneration else { return }
-            pendingPermissions.append(PermissionRequest(
+            let shown = PermissionRequest(
                 id: request.id, toolCallID: request.toolCallID.map { toolCallCards[$0] ?? $0 },
-                title: request.title, options: request.options))
+                title: request.title, options: request.options)
+            // One with an id that waits is asked anew, in the place of the first: an answer names only the id.
+            if let index = pendingPermissions.firstIndex(where: { $0.id == shown.id }) {
+                pendingPermissions[index] = shown
+            } else {
+                pendingPermissions.append(shown)
+            }
             isStreaming = true
             emit(.toolApprovalRequested)
 

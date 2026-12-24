@@ -894,6 +894,11 @@ sealed interface ChatEvent {
     data class ThoughtDelta(val itemID: String, val text: String) : ChatEvent
     data class ToolCall(val call: ToolCallModel) : ChatEvent
     data class ToolCallUpdateEvent(val update: ToolCallUpdate) : ChatEvent
+
+    /**
+     * Blocks the gated call until it is answered, or ended by a cancel. With the id of one that waits it takes the place
+     * of that one.
+     */
     data class PermissionRequestEvent(val request: PermissionRequest) : ChatEvent
 
     /**
@@ -960,6 +965,12 @@ sealed interface ChatEvent {
  */
 sealed interface ChatCommand {
     data class Prompt(val text: String) : ChatCommand
+
+    /**
+     * The turn is to end now: send its `messageEnd` with the stopReason "cancelled". The chat has dropped the permission
+     * requests that were open and answers none of them: the transport ends them itself, as cancelled or rejected, where
+     * the other end waits for an answer.
+     */
     data object Cancel : ChatCommand
     data class PermissionResponse(val requestID: String, val optionID: String?) : ChatCommand
     data class SetConfigOption(val optionID: String, val value: String) : ChatCommand

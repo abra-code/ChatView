@@ -71,6 +71,7 @@ final class ChatPeopleTests: XCTestCase {
     /// Each entry as "type id", with "updated" when the host has it already.
     private var entries: [String] = []
     private var onEntry: ((String) -> Void)?
+    private var onStop: (() -> Void)?
     /// For the transports after the first, when they are to be different from it.
     private var capabilitiesOfTheNext: ChatTransportCapabilities?
 
@@ -91,6 +92,7 @@ final class ChatPeopleTests: XCTestCase {
         configuration.emitsEntryEvents = true
         source.config = ["protocol": protocolName]
         let store = ChatStore(config: configuration, logger: logger, contentSource: source, hostEvents: { [weak self] event in
+            if case .stop = event { self?.onStop?() }
             guard case .entry(let json) = event, let self,
                   let entry = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
             let updated = entry["updated"] as? Bool == true ? " updated" : ""
@@ -593,6 +595,42 @@ final class ChatPeopleTests: XCTestCase {
         store.route(.toolCall(call("t", "new", .completed)))
         XCTAssertEqual(store.items, [.toolCall(call("t", "restored", .completed)), .toolCall(call("t-2", "new", .completed))])
     }
+
+    // MARK: - Permission requests
+
+    private func request(_ id: String, _ title: String) -> ChatEvent {
+        .permissionRequest(PermissionRequest(id: id, toolCallID: nil, title: title, options: []))
+    }
+
+    /// An answer names only the id, so with two of one id the answer to the first would count for the second too.
+    func testARequestWithAWaitingIDTakesThePlaceOfTheFirst() {
+        let store = makeStore()
+        store.route(request("p", "List the files?"))
+        store.route(request("q", "Read a file?"))
+        store.route(request("p", "Delete the files?"))
+        XCTAssertEqual(store.pendingPermissions.map(\.title), ["Delete the files?", "Read a file?"])
+        store.respondToPermission("p", optionID: nil)
+        XCTAssertEqual(store.pendingPermissions.map(\.id), ["q"])
+    }
+
+    func testStopDropsTheRequestsBeforeTheHostHearsOfIt() {
+        let store = makeStore()
+        store.route(request("p", "Allow?"))
+        store.route(request("q", "Allow?"))
+        var waiting: [Int] = []
+        onStop = { [weak store] in waiting.append(store?.pendingPermissions.count ?? -1) }
+        store.stop()
+        XCTAssertEqual(waiting, [0])
+        XCTAssertTrue(store.isStreaming, "the turn goes on until its transport ends it")
+
+        // The agent waits for this one, and it can be stopped again.
+        store.route(request("late", "Allow?"))
+        XCTAssertEqual(store.pendingPermissions.map(\.id), ["late"])
+        store.stop()
+        XCTAssertEqual(waiting, [0, 0])
+    }
+
+    // MARK: - Ids of another kind
 
     func testAToolCallWithTheIDOfAnotherKindIsDropped() {
         let store = makeStore()

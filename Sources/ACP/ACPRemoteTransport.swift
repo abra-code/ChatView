@@ -89,9 +89,9 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     /// re-issue is its own JSON-RPC request needing its own response. Overwriting a single
     /// continuation here leaked it (a hard runtime error) and answered only the newest request.
     private var permissionWaiters: [String: [CheckedContinuation<String?, Never>]] = [:]
-    /// requestKeys whose gate the store is already showing. The store appends gates without
-    /// deduping, so a re-issue after a reconnect must not emit a second `.permissionRequest`
-    /// for a prompt the user is already looking at.
+    /// requestKeys whose gate the store has been given. A re-issue after a reconnect must not
+    /// emit a second `.permissionRequest` for a prompt the user is already looking at: the
+    /// card would begin anew.
     private var shownPermissionKeys: Set<String> = []
     private static let permissionAnswerMemory = 64
 
@@ -601,9 +601,23 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         guard let connection, !connection.isClosed else {
             // Latch it: the turn is still running bridge-side and Stop must still stop it.
             lock.withLock { pendingCancel = turn }
+            endOpenPermissions()
             return
         }
         connection.notify("session/cancel", ["sessionId": session])
+        endOpenPermissions()
+    }
+
+    /// Answers each request that the bridge has not settled as cancelled, as the chat has dropped
+    /// them all. Also one with an answer that waits for a reconnect: the bridge asks again as soon
+    /// as the client is back, which is before it hears of the cancel, and an "allow" would run the
+    /// call in a turn that the user has ended.
+    /// The event is for a request that reached the chat only after the Stop: its card has to go too.
+    private func endOpenPermissions() {
+        for requestKey in lock.withLock({ shownPermissionKeys }) {
+            answerPermission(requestKey: requestKey, optionID: nil, replacingAnAnswer: true)
+            eventSink.yield(.permissionResolved(requestID: requestKey))
+        }
     }
 
     private func setConfigOption(optionID: String, value: String) async {
@@ -628,7 +642,10 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
     }
 
-    private func answerPermission(requestKey: String, optionID: String?) {
+    /// `replacingAnAnswer` is for a cancel only. The user's answer does not replace one that is
+    /// recorded, as the bridge takes the first: an "allow" from a card that reached the chat after
+    /// the Stop would otherwise undo the cancel, and go out after a reconnect.
+    private func answerPermission(requestKey: String, optionID: String?, replacingAnAnswer: Bool = false) {
         // ALWAYS record the answer, even when a waiter exists. The bad case is precisely the one
         // where it exists: the request arrived, the socket then dropped, and the user taps
         // Allow. Resuming the waiter writes the result into a dead connection, which the send
@@ -636,6 +653,9 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // asked again after reattach. The record is cleared when the bridge confirms the
         // resolution, which is the only authoritative "this is settled" signal there is.
         let waiters: [CheckedContinuation<String?, Never>] = lock.withLock {
+            if !replacingAnAnswer, permissionAnswers[requestKey] != nil {
+                return []   // a recorded answer has no waiters left
+            }
             permissionAnswers[requestKey] = optionID
             if permissionAnswers.count > Self.permissionAnswerMemory, let oldest = permissionAnswers.keys.first {
                 permissionAnswers.removeValue(forKey: oldest)
@@ -677,8 +697,8 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
 
         // Show the gate only the first time this key is seen. The bridge re-issues the same key
-        // to every connection that attaches while it is unanswered, and the store appends gates
-        // without deduping, so emitting again would stack a second prompt on the same question.
+        // to every connection that attaches while it is unanswered, and emitting again would
+        // make the card of the same question begin anew.
         let alreadyShowing: Bool = lock.withLock {
             let seen = shownPermissionKeys.contains(requestKey)
             shownPermissionKeys.insert(requestKey)

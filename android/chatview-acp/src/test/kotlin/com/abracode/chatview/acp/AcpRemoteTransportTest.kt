@@ -794,6 +794,73 @@ class AcpRemoteTransportTest {
         h.transport.stop()
     }
 
+    /** The chat has dropped its card by then and answers nothing. */
+    @Test
+    fun permission_aCancelEndsTheOpenRequests() = runBlocking {
+        val h = makeTransport(bridge = ScriptedBridge())
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        val socket = h.factory.socket(0)!!
+        for ((id, key) in listOf(900 to "perm-1", 901 to "perm-2")) {
+            socket.deliver(permissionRequestFrame(id, key))
+            h.collector.waitFor("the gate") { h.collector.log().contains("perm:$key") }
+        }
+
+        h.transport.send(ChatCommand.Cancel)
+        h.collector.waitFor("both answers") { socket.results().size == 2 }
+        for (frame in socket.results()) {
+            assertEquals("cancelled", frame["result"]!!.jsonObject["outcome"]!!.jsonObject.str("outcome"))
+        }
+        assertEquals(1, socket.frames("session/cancel").size)
+        h.transport.stop()
+    }
+
+    /** The bridge asks again as soon as the client is back, which is before it hears of the cancel. */
+    @Test
+    fun permission_anAnswerHeldWhileDisconnectedDoesNotSurviveACancel() = runBlocking {
+        val h = makeTransport(bridge = ScriptedBridge())
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        val first = h.factory.socket(0)!!
+        first.deliver(permissionRequestFrame(900))
+        h.collector.waitFor("the gate") { h.collector.log().contains("perm:perm-1") }
+        first.dropConnection()
+        h.transport.send(ChatCommand.PermissionResponse("perm-1", "allow"))
+        h.transport.send(ChatCommand.Cancel)
+
+        h.collector.waitFor("the reconnect", timeoutMs = 10_000) { h.factory.sockets().size > 1 }
+        val second = h.factory.socket(1)!!
+        second.deliver(permissionRequestFrame(901))
+        h.collector.waitFor("the answer", timeoutMs = 10_000) { second.results().isNotEmpty() }
+        assertEquals("cancelled", second.results().first()["result"]!!.jsonObject["outcome"]!!.jsonObject.str("outcome"))
+        h.transport.stop()
+    }
+
+    /**
+     * A card whose request reached the chat only after the Stop: the transport has ended that request already, so the
+     * card goes, and an answer from it does not undo the cancel.
+     */
+    @Test
+    fun permission_anAnswerAfterACancelDoesNotReplaceIt() = runBlocking {
+        val h = makeTransport(bridge = ScriptedBridge())
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        val first = h.factory.socket(0)!!
+        first.deliver(permissionRequestFrame(900))
+        h.collector.waitFor("the gate") { h.collector.log().contains("perm:perm-1") }
+        first.dropConnection()
+        h.transport.send(ChatCommand.Cancel)
+        h.collector.waitFor("the card to go") { h.collector.log().contains("permresolved:perm-1") }
+        h.transport.send(ChatCommand.PermissionResponse("perm-1", "allow"))
+
+        h.collector.waitFor("the reconnect", timeoutMs = 10_000) { h.factory.sockets().size > 1 }
+        val second = h.factory.socket(1)!!
+        second.deliver(permissionRequestFrame(901))
+        h.collector.waitFor("the answer", timeoutMs = 10_000) { second.results().isNotEmpty() }
+        assertEquals("cancelled", second.results().first()["result"]!!.jsonObject["outcome"]!!.jsonObject.str("outcome"))
+        h.transport.stop()
+    }
+
     @Test
     fun permission_reissuedDoesNotStackASecondGate() = runBlocking {
         val h = makeTransport(bridge = ScriptedBridge())
@@ -808,7 +875,7 @@ class AcpRemoteTransportTest {
         delay(200)
 
         assertEquals(
-            "the store appends gates without deduping, so a re-issue must not emit again",
+            "a re-issue must not emit again: the card would begin anew under the user's hand",
             1,
             h.collector.log().count { it == "perm:perm-1" },
         )

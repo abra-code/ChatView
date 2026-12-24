@@ -532,6 +532,19 @@ final class ACPPermissionTests: XCTestCase {
         XCTAssertEqual(response, "cancelled:-")
     }
 
+    /// The chat has dropped its card by then and answers nothing, so the agent would wait for good.
+    func testACancelEndsEachRequest() async throws {
+        let transport = try ACPChatTransport(config: ChatTransportConfig(settings: ["command": ["true"]]), logger: ACPTestLogger())
+        for round in 1...200 {
+            let responseTask = spawnPermissionRequest(on: transport)
+            let observed = await awaitPermissionEvent(from: transport)
+            XCTAssertEqual(observed?.id, "acp-permission-\(round)")
+            await transport.send(.cancel)   // at once: the request has to be waiting by then
+            let response = await responseTask.value
+            XCTAssertEqual(response, "cancelled:-")
+        }
+    }
+
     func testUnsupportedAgentRequestAnswersMethodNotFound() async throws {
         let transport = try ACPChatTransport(config: ChatTransportConfig(settings: ["command": ["true"]]), logger: ACPTestLogger())
         let task = Task { () -> Bool in

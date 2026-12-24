@@ -1045,6 +1045,94 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.stop()
     }
 
+    /// The chat has dropped its card by then and answers nothing.
+    func testACancelEndsTheOpenRequests() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, factory, collector) = try makeTransport(bridge: bridge)
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        guard let socket = factory.socket(0) else {
+            return XCTFail("no socket")
+        }
+        for (id, key) in [(900, "perm-1"), (901, "perm-2")] {
+            socket.deliver(["jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": [
+                "sessionId": "sess-1", "requestKey": key, "toolCall": ["toolCallId": "c", "title": "t"],
+                "options": [["optionId": "allow", "name": "Allow", "kind": "allow_once"]],
+            ]])
+            collector.waitFor("the gate") { collector.log.contains("perm:\(key)") }
+        }
+        await transport.send(.cancel)
+        collector.waitFor("both answers") { socket.sentFrames.filter { $0["result"] != nil }.count == 2 }
+        let frames = socket.sentFrames.suffix(3)
+        XCTAssertEqual(frames.first?["method"] as? String, "session/cancel", "the cancel goes first")
+        for frame in frames.dropFirst() {
+            XCTAssertEqual(((frame["result"] as? [String: Any])?["outcome"] as? [String: Any])?["outcome"] as? String, "cancelled")
+        }
+        await transport.stop()
+    }
+
+    /// The bridge asks again as soon as the client is back, which is before it hears of the cancel.
+    func testAnAnswerHeldWhileDisconnectedDoesNotSurviveACancel() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, factory, collector) = try makeTransport(bridge: bridge)
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        guard let first = factory.socket(0) else {
+            return XCTFail("no socket")
+        }
+        let request: [String: Any] = [
+            "sessionId": "sess-1", "requestKey": "perm-1", "toolCall": ["toolCallId": "c", "title": "t"],
+            "options": [["optionId": "allow", "name": "Allow", "kind": "allow_once"]],
+        ]
+        first.deliver(["jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": request])
+        collector.waitFor("the gate") { collector.log.contains("perm:perm-1") }
+        first.dropConnection()
+        await transport.send(.permissionResponse(requestID: "perm-1", optionID: "allow"))
+        await transport.send(.cancel)
+
+        collector.waitFor("the reconnect", timeout: 10) { factory.sockets.count > 1 }
+        guard let second = factory.socket(1) else {
+            return XCTFail("no second socket")
+        }
+        second.deliver(["jsonrpc": "2.0", "id": 901, "method": "session/request_permission", "params": request])
+        collector.waitFor("the answer", timeout: 10) { second.sentFrames.contains { $0["result"] != nil } }
+        let answer = second.sentFrames.first { $0["result"] != nil }
+        XCTAssertEqual(((answer?["result"] as? [String: Any])?["outcome"] as? [String: Any])?["outcome"] as? String, "cancelled")
+        await transport.stop()
+    }
+
+    /// A card whose request reached the chat only after the Stop: the transport has ended that request already, so
+    /// the card goes, and an answer from it does not undo the cancel.
+    func testAnAnswerAfterACancelDoesNotReplaceIt() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, factory, collector) = try makeTransport(bridge: bridge)
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        guard let first = factory.socket(0) else {
+            return XCTFail("no socket")
+        }
+        let request: [String: Any] = [
+            "sessionId": "sess-1", "requestKey": "perm-1", "toolCall": ["toolCallId": "c", "title": "t"],
+            "options": [["optionId": "allow", "name": "Allow", "kind": "allow_once"]],
+        ]
+        first.deliver(["jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": request])
+        collector.waitFor("the gate") { collector.log.contains("perm:perm-1") }
+        first.dropConnection()
+        await transport.send(.cancel)
+        collector.waitFor("the card to go") { collector.log.contains("permresolved:perm-1") }
+        await transport.send(.permissionResponse(requestID: "perm-1", optionID: "allow"))
+
+        collector.waitFor("the reconnect", timeout: 10) { factory.sockets.count > 1 }
+        guard let second = factory.socket(1) else {
+            return XCTFail("no second socket")
+        }
+        second.deliver(["jsonrpc": "2.0", "id": 901, "method": "session/request_permission", "params": request])
+        collector.waitFor("the answer", timeout: 10) { second.sentFrames.contains { $0["result"] != nil } }
+        let answer = second.sentFrames.first { $0["result"] != nil }
+        XCTAssertEqual(((answer?["result"] as? [String: Any])?["outcome"] as? [String: Any])?["outcome"] as? String, "cancelled")
+        await transport.stop()
+    }
+
     func testReissuedPermissionDoesNotStackASecondGate() async throws {
         let bridge = ScriptedBridge()
         let (transport, factory, collector) = try makeTransport(bridge: bridge)
@@ -1066,7 +1154,7 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 200_000_000)
 
         XCTAssertEqual(collector.log.filter { $0 == "perm:perm-1" }.count, 1,
-                       "the store appends gates without deduping, so a re-issue must not emit again")
+                       "a re-issue must not emit again: the card would begin anew under the user's hand")
 
         // Both parked requests must be answered - and neither continuation may leak, which
         // would be a hard runtime error.

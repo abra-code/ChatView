@@ -188,8 +188,8 @@ class AcpRemoteTransport(
     private val permissionWaiters = mutableMapOf<String, MutableList<CancellableContinuation<String?>>>()
 
     /**
-     * requestKeys whose gate the store is already showing. The store appends gates without deduping, so a re-issue
-     * after a reconnect must not stack a second prompt on a question the user is already looking at.
+     * requestKeys whose gate the store has been given. A re-issue after a reconnect must not emit a second request for
+     * a question the user is already looking at: the card would begin anew.
      */
     private val shownPermissionKeys = mutableSetOf<String>()
 
@@ -685,9 +685,24 @@ class AcpRemoteTransport(
         if (connection == null || connection.isClosed) {
             // Latch it: the turn is still running bridge-side and Stop must still stop it.
             synchronized(lock) { pendingCancel = turn }
+            endOpenPermissions()
             return
         }
         connection.notify("session/cancel", buildJsonObject { put("sessionId", session) })
+        endOpenPermissions()
+    }
+
+    /**
+     * Answers each request that the bridge has not settled as cancelled, as the chat has dropped them all. Also one with
+     * an answer that waits for a reconnect: the bridge asks again as soon as the client is back, which is before it hears
+     * of the cancel, and an "allow" would run the call in a turn that the user has ended. The event is for a request that
+     * reached the chat only after the Stop: its card has to go too.
+     */
+    private fun endOpenPermissions() {
+        for (requestKey in synchronized(lock) { shownPermissionKeys.toList() }) {
+            answerPermission(requestKey, null, replacingAnAnswer = true)
+            emit(ChatEvent.PermissionResolved(requestKey))
+        }
     }
 
     private suspend fun setConfigOption(optionID: String, value: String) {
@@ -715,13 +730,21 @@ class AcpRemoteTransport(
         }
     }
 
-    private fun answerPermission(requestKey: String, optionID: String?) {
+    /**
+     * [replacingAnAnswer] is for a cancel only. The user's answer does not replace one that is recorded, as the bridge takes
+     * the first: an "allow" from a card that reached the chat after the Stop would otherwise undo the cancel, and go out
+     * after a reconnect.
+     */
+    private fun answerPermission(requestKey: String, optionID: String?, replacingAnAnswer: Boolean = false) {
         // ALWAYS record the answer, even when a waiter exists. The bad case is precisely the one where it exists:
         // the request arrived, the socket then dropped, and the user taps Allow. Resuming the waiter writes the
         // result into a dead connection, which the send path silently discards - so without the record the answer
         // is lost and the user is asked again after reattach. The record is cleared when the bridge confirms the
         // resolution, which is the only authoritative "this is settled" signal there is.
         val waiters = synchronized(lock) {
+            if (!replacingAnAnswer && permissionAnswers.containsKey(requestKey)) {
+                return   // a recorded answer has no waiters left
+            }
             permissionAnswers[requestKey] = optionID
             while (permissionAnswers.size > PERMISSION_ANSWER_MEMORY) {
                 val oldest = permissionAnswers.keys.first()
@@ -765,7 +788,7 @@ class AcpRemoteTransport(
         }
 
         // Show the gate only the first time this key is seen. The bridge re-issues the same key to every
-        // connection that attaches while it is unanswered, and the store appends gates without deduping.
+        // connection that attaches while it is unanswered, and emitting again would make the card begin anew.
         val alreadyShowing = synchronized(lock) {
             val seen = shownPermissionKeys.contains(requestKey)
             shownPermissionKeys.add(requestKey)

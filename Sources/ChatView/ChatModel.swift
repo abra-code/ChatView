@@ -1260,7 +1260,9 @@ public enum ChatEvent: Sendable {
                                                            // a thought closes when another item begins
     case toolCall(ToolCallModel)                           // a new tool invocation
     case toolCallUpdate(ToolCallUpdate)                    // mutate that card in place
-    case permissionRequest(PermissionRequest)              // blocks the gated call until answered
+    case permissionRequest(PermissionRequest)              // blocks the gated call until answered, or ended by a
+                                                           // cancel. With the id of one that waits it takes the
+                                                           // place of that one
     case permissionResolved(requestID: String)             // an out-of-band resolution of a pending request:
                                                            // another device answered it, or a remote bridge
                                                            // timed it out. The store clears the matching gate;
@@ -1324,6 +1326,9 @@ public enum ChatEvent: Sendable {
 /// Attachments (ContentBlock[]) arrive with later milestones.
 public enum ChatCommand: Sendable {
     case prompt(text: String)
+    /// The turn is to end now: send its `messageEnd` with the stopReason "cancelled". The chat has dropped the
+    /// permission requests that were open and answers none of them: the transport ends them itself, as cancelled or
+    /// rejected, where the other end waits for an answer.
     case cancel
     case permissionResponse(requestID: String, optionID: String?)
     case setConfigOption(optionID: String, value: String)

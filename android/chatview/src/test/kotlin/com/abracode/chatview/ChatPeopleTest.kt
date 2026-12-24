@@ -33,6 +33,7 @@ class ChatPeopleTest {
     /** Each entry as "type id", with "updated" when the host has it already. */
     private val entries = mutableListOf<String>()
     private var onEntry: (() -> Unit)? = null
+    private var onStop: (() -> Unit)? = null
 
     /** For the transports after the first, when they are to be different from it. */
     private var capabilitiesOfTheNext: ChatTransportCapabilities? = null
@@ -92,6 +93,7 @@ class ChatPeopleTest {
             logger = noopLogger(),
             contentSource = source,
             hostEvents = { event ->
+                if (event is ChatHostEvent.Stop) onStop?.invoke()
                 if (event is ChatHostEvent.Entry) {
                     val entry = chatJson.parseToJsonElement(event.json).jsonObject
                     fun text(key: String) = (entry[key] as? JsonPrimitive)?.content
@@ -580,6 +582,41 @@ class ChatPeopleTest {
         transports[0].events.trySend(openCall)
         transports[0].events.trySend(ChatEvent.ToolCallUpdateEvent(ToolCallUpdate(id = "t", status = ToolCallModel.Status.COMPLETED)))
         assertEquals(listOf("start", "prompt", "stop", "answer p"), commands(0))
+    }
+
+    // --- Permission requests. ---
+
+    private fun request(id: String, title: String) =
+        ChatEvent.PermissionRequestEvent(PermissionRequest(id = id, toolCallID = null, title = title, options = emptyList()))
+
+    /** An answer names only the id, so with two of one id the answer to the first would count for the second too. */
+    @Test
+    fun aRequestWithAWaitingIDTakesThePlaceOfTheFirst() {
+        val store = makeStore()
+        store.route(request("p", "List the files?"))
+        store.route(request("q", "Read a file?"))
+        store.route(request("p", "Delete the files?"))
+        assertEquals(listOf("Delete the files?", "Read a file?"), store.pendingPermissions.map { it.title })
+        store.respondToPermission("p", null)
+        assertEquals(listOf("q"), store.pendingPermissions.map { it.id })
+    }
+
+    @Test
+    fun stopDropsTheRequestsBeforeTheHostHearsOfIt() {
+        val store = makeStore()
+        store.route(request("p", "Allow?"))
+        store.route(request("q", "Allow?"))
+        val waiting = mutableListOf<Int>()
+        onStop = { waiting.add(store.pendingPermissions.size) }
+        store.stop()
+        assertEquals(listOf(0), waiting)
+        assertTrue("the turn goes on until its transport ends it", store.isStreaming)
+
+        // The agent waits for this one, and it can be stopped again.
+        store.route(request("late", "Allow?"))
+        assertEquals(listOf("late"), store.pendingPermissions.map { it.id })
+        store.stop()
+        assertEquals(listOf(0, 0), waiting)
     }
 
     // --- Tool calls. ---

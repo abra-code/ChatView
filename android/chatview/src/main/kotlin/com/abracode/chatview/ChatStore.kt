@@ -674,9 +674,13 @@ internal class ChatStore(
         contextState = ChatContextState.SYNCED
     }
 
-    /** Requests cancellation of the in-flight turn. */
+    /**
+     * Requests cancellation of the in-flight turn. The waiting permission requests go at once, as no option may allow
+     * something in a turn that the user has ended. The transport ends them on its side (see ChatCommand.Cancel).
+     */
     fun stop() {
         val generation = transportGeneration
+        _pendingPermissions.clear()
         emit(ChatHostEvent.Stop)
         if (generation != transportGeneration) {
             return   // the turn ended with its transport
@@ -1157,7 +1161,10 @@ internal class ChatStore(
             is ChatEvent.PermissionRequestEvent -> {
                 finalizeOpenThoughts()
                 if (generation != transportGeneration) return
-                _pendingPermissions.add(event.request.copy(toolCallID = event.request.toolCallID?.let { toolCallCards[it] ?: it }))
+                val shown = event.request.copy(toolCallID = event.request.toolCallID?.let { toolCallCards[it] ?: it })
+                // One with an id that waits is asked anew, in the place of the first: an answer names only the id.
+                val index = _pendingPermissions.indexOfFirst { it.id == shown.id }
+                if (index < 0) _pendingPermissions.add(shown) else _pendingPermissions[index] = shown
                 isStreaming = true
                 emit(ChatHostEvent.ToolApprovalRequested)
             }

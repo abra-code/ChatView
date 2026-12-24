@@ -353,16 +353,16 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
                 // suppression below ends it); with no turn at all, notify exactly as before.
                 return (connection, sessionID, promptTask == nil || promptDispatched)
             }
-            guard let target else {
-                return
-            }
-            if target.notifyAgent {
+            if let target, target.notifyAgent {
                 target.connection.notify("session/cancel", ["sessionId": target.sessionID])
             }
             // Per ACP, a cancelled turn must also resolve any pending permission
             // requests with the cancelled outcome; the prompt then returns
-            // stopReason "cancelled", which ends the turn.
-            resolveAllPermissions(with: nil)
+            // stopReason "cancelled", which ends the turn. The chat has dropped the
+            // requests it shows; the event is for one that has not reached it yet.
+            for requestID in resolveAllPermissions(with: nil) {
+                eventSink.yield(.permissionResolved(requestID: requestID))
+            }
 
         case .permissionResponse(let requestID, let optionID):
             let continuation = lock.withLock { pendingPermissions.removeValue(forKey: requestID) }
@@ -991,10 +991,10 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
         if let update = ACPWire.permissionToolCallUpdate(toolCall) {
             eventSink.yield(.toolCallUpdate(update))
         }
-        eventSink.yield(.permissionRequest(request))
-
         let chosen = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
             lock.withLock { pendingPermissions[requestID] = continuation }
+            // Only now: an answer or a cancel that comes at once has to find the request waiting.
+            eventSink.yield(.permissionRequest(request))
         }
         if let chosen {
             return ["outcome": ["outcome": "selected", "optionId": chosen]]
@@ -1002,15 +1002,18 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
         return ["outcome": ["outcome": "cancelled"]]
     }
 
-    private func resolveAllPermissions(with optionID: String?) {
-        let continuations = lock.withLock { () -> [CheckedContinuation<String?, Never>] in
-            let waiting = Array(pendingPermissions.values)
+    /// Returns the ids of the requests that were waiting.
+    @discardableResult
+    private func resolveAllPermissions(with optionID: String?) -> [String] {
+        let waiting = lock.withLock { () -> [String: CheckedContinuation<String?, Never>] in
+            let waiting = pendingPermissions
             pendingPermissions.removeAll()
             return waiting
         }
-        for continuation in continuations {
+        for continuation in waiting.values {
             continuation.resume(returning: optionID)
         }
+        return Array(waiting.keys)
     }
 
     private func handleAgentClosed(exitStatus: Int32?) {
