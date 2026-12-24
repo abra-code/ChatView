@@ -79,6 +79,8 @@ final class ChatGtkRow {
         gtk_widget_set_halign(widget, GTK_ALIGN_CENTER)
         gtk_widget_add_css_class(widget, ChatGtkStyle.error)
         let icon = gtk_image_new_from_icon_name("dialog-warning-symbolic")!
+        // The icon and the color tell an error from a notice. This says it to those who see neither.
+        icon.setAccessibleLabel("Error")
         gtk_box_append(widget.cast(to: GtkBox.self), icon)
         gtk_box_append(widget.cast(to: GtkBox.self), label)
     }
@@ -150,6 +152,8 @@ final class ChatGtkMessageCard {
         let label = look.labels[role] ?? ""
         if look.showsRoleLabels, !label.isEmpty {
             let title = gtk_label_new(label)!
+            // The message has it as its name, and it would be read twice.
+            title.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
             gtk_label_set_xalign(OpaquePointer(title), 0)
             gtk_widget_add_css_class(title, ChatGtkStyle.caption)
             gtk_widget_add_css_class(title, ChatGtkStyle.secondary)

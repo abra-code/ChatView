@@ -66,7 +66,7 @@ final class ChatGtkTranscript {
         columnWidget.setRole(GTK_ACCESSIBLE_ROLE_LOG)
 
         scrolled = gtk_scrolled_window_new()!
-        // The arrow and page keys scroll while it has the focus.
+        // While it has the focus, Page Up, Page Down, Home, End, and Control with an arrow scroll.
         gtk_widget_set_focusable(scrolled, 1)
         gtk_scrolled_window_set_policy(OpaquePointer(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
         gtk_scrolled_window_set_min_content_height(OpaquePointer(scrolled), 96)

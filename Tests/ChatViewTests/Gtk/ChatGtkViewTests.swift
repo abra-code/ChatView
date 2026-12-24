@@ -5,6 +5,7 @@
 
 import CChatViewGtk
 import FoundationEssentials
+import Glibc
 import RichText
 import XCTest
 @testable import ChatView
@@ -269,6 +270,80 @@ final class ChatGtkViewTests: XCTestCase {
         let body = try XCTUnwrap(card.body)
         body.openLink(URL(string: "https://example.com/x")!, body)
         XCTAssertEqual(asked, ["https://example.com/x"])
+    }
+
+    func testWhatAScreenReaderIsTold() throws {
+        let transcript = ChatGtkTranscript(look: ChatGtkRowLook(configuration(["appearance": ["showRoleLabels": true]])))
+        g_object_ref_sink(UnsafeMutableRawPointer(transcript.widget))
+        defer { g_object_unref(UnsafeMutableRawPointer(transcript.widget)) }
+        transcript.show([message("1", "Hello"), .error(id: "2", text: "It failed")])
+        let message = transcript.rows[0].widget
+        XCTAssertEqual(gtk_accessible_get_accessible_role(OpaquePointer(message)), GTK_ACCESSIBLE_ROLE_ARTICLE)
+        XCTAssertNotEqual(gtk_test_accessible_has_property(OpaquePointer(message), GTK_ACCESSIBLE_PROPERTY_LABEL), 0)
+        let title = try XCTUnwrap(gtk_widget_get_first_child(message))
+        XCTAssertEqual(gtk_accessible_get_accessible_role(OpaquePointer(title)), GTK_ACCESSIBLE_ROLE_PRESENTATION, "the role is said once")
+        let icon = try XCTUnwrap(gtk_widget_get_first_child(transcript.rows[1].widget))
+        XCTAssertEqual(gtk_accessible_get_accessible_role(OpaquePointer(icon)), GTK_ACCESSIBLE_ROLE_IMG)
+        XCTAssertNotEqual(gtk_test_accessible_has_property(OpaquePointer(icon), GTK_ACCESSIBLE_PROPERTY_LABEL), 0)
+    }
+
+    /// Without libadwaita, on the window's color of GTK's own theme, light and dark.
+    func testAnErrorCanBeRead() throws {
+        let settings = UnsafeMutableRawPointer(gtk_settings_get_default()!).assumingMemoryBound(to: GObject.self)
+        func setDark(_ dark: Bool) {
+            var value = GValue()
+            g_value_init(&value, GType(5 << G_TYPE_FUNDAMENTAL_SHIFT))   // G_TYPE_BOOLEAN
+            g_value_set_boolean(&value, dark ? 1 : 0)
+            g_object_set_property(settings, "gtk-application-prefer-dark-theme", &value)
+            g_value_unset(&value)
+        }
+        func luminance(_ color: GdkRGBA) -> Double {
+            func linear(_ value: Float) -> Double {
+                let value = Double(value)
+                return value <= 0.04045 ? value / 12.92 : exp(log((value + 0.055) / 1.055) * 2.4)
+            }
+            return 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+        }
+        defer { setDark(false) }
+        let host = Host()
+        host.transcript = try json([.error(id: "1", text: "It failed")])
+        let view = view(host)
+        let window = present(view)
+        var plainTexts: [Double] = []
+        for dark in [false, true] {
+            setDark(dark)
+            pump(300)
+            // The windows' colors in GTK's theme, #353535 and #f6f5f4.
+            let gray: Float = dark ? 0.208 : 0.961
+            var text = GdkRGBA()
+            gtk_widget_get_color(view.transcript.rows[0].widget, &text)
+            var plain = GdkRGBA()
+            gtk_widget_get_color(window, &plain)
+            plainTexts.append(luminance(plain))
+            let (a, b) = (luminance(GdkRGBA(red: gray, green: gray, blue: gray, alpha: 1)), luminance(text))
+            XCTAssertGreaterThan((max(a, b) + 0.05) / (min(a, b) + 0.05), 4.5, dark ? "dark" : "light")
+            XCTAssertGreaterThan(text.red, text.green + 0.2, "still red")
+        }
+        XCTAssertGreaterThan(plainTexts[1], plainTexts[0] * 4, "the theme did change")
+    }
+
+    func testDualIsSaidToBeMissing() {
+        final class Log: ChatLogger, @unchecked Sendable {
+            var warnings: [String] = []
+            func log(_ message: String, _ level: ChatLogLevel) {
+                if level == .warning { warnings.append(message) }
+            }
+        }
+        let dual = configuration(["appearance": ["alignment": "dual"]])
+        let first = Log()
+        _ = ChatGtkView(configuration: dual, logger: first)
+        XCTAssertEqual(first.warnings.count, 1)
+        let log = Log()
+        let view = ChatGtkView(configuration: configuration(), logger: log)
+        XCTAssertEqual(log.warnings.count, 0)
+        view.configuration = dual
+        view.configuration = dual
+        XCTAssertEqual(log.warnings.count, 1, "once, when it is set")
     }
 
     func testTheTextHasNoSpaceBelowIt() throws {

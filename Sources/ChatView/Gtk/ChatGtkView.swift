@@ -31,6 +31,9 @@ public final class ChatGtkView {
     public var configuration: ChatConfiguration {
         didSet {
             transcript.look = ChatGtkRowLook(configuration)
+            if configuration.alignment != oldValue.alignment {
+                warnOfDual()
+            }
         }
     }
 
@@ -42,6 +45,8 @@ public final class ChatGtkView {
 
     let store: ChatStore
     let transcript: ChatGtkTranscript
+
+    private let logger: any ChatLogger
 
     private enum Part: Hashable {
         case items
@@ -57,15 +62,13 @@ public final class ChatGtkView {
                             contentSource: (any ChatContentSource)? = nil, hostEvents: ChatHostEventSink? = nil) {
         self.init(configuration: configuration,
                   store: ChatStore(config: configuration, logger: logger, contentSource: contentSource,
-                                   hostEvents: hostEvents))
-        if configuration.alignment == .dual {
-            logger.log("Chat: alignment \"dual\" is not drawn on Linux yet; showing the conversation as \"single\"", .warning)
-        }
+                                   hostEvents: hostEvents), logger: logger)
     }
 
-    init(configuration: ChatConfiguration, store: ChatStore) {
+    init(configuration: ChatConfiguration, store: ChatStore, logger: any ChatLogger) {
         self.configuration = configuration
         self.store = store
+        self.logger = logger
         transcript = ChatGtkTranscript(look: ChatGtkRowLook(configuration))
         widget = OpaquePointer(transcript.widget)
         g_object_ref_sink(UnsafeMutableRawPointer(widget))
@@ -82,6 +85,13 @@ public final class ChatGtkView {
                 // The view was released first.
                 store.teardown()
             }
+        }
+        warnOfDual()
+    }
+
+    private func warnOfDual() {
+        if configuration.alignment == .dual {
+            logger.log("Chat: alignment \"dual\" is not drawn on Linux yet; showing the conversation as \"single\"", .warning)
         }
     }
 

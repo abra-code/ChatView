@@ -1,7 +1,8 @@
 // Sources/ChatView/Gtk/ChatGtkStyle.swift
 //
 // The view's CSS classes, and the one provider that draws them. Colors are libadwaita's variables, each with a value
-// for a program that uses GTK alone. The hues libadwaita has no variable for are ActionUI's variables, with the same
+// for a program that uses GTK alone. A text's color is mixed with the text color around it, which makes it darker in a
+// light window and lighter in a dark one. The hues libadwaita has no variable for are ActionUI's variables, with the same
 // kind of value.
 
 import CChatViewGtk
@@ -56,7 +57,7 @@ enum ChatGtkStyle {
             .\(card) textview, .\(card) textview > text { background: none; }
             .\(caption) { font-size: 82%; }
             .\(secondary) { color: \(quiet); }
-            .\(error) { color: var(--error-color, #c30000); }
+            .\(error) { color: var(--error-color, color-mix(in srgb, #e01b24 50%, currentColor)); }
             \(cards.joined(separator: "\n"))
             """)
         gtk_style_context_add_provider_for_display(display, OpaquePointer(provider),
