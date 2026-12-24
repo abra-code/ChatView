@@ -59,9 +59,6 @@ public struct ChatView: View {
     @State private var deleteTarget: ChatMessage?
     @State private var highlightedItemID: String?
     @State private var scrollRequest: String?
-    // Paging: the id of the former top item, captured when a page is requested, so the scroll position
-    // can be restored to it after older items prepend (no visual jump).
-    @State private var pagingAnchorID: String?
     @State private var isTopInReach = false
     // Find: the hit index the last in-row alignment served, so each hit is re-aligned at most once.
     @State private var findAlignedIndex: Int?
@@ -77,10 +74,15 @@ public struct ChatView: View {
                 logger: any ChatLogger = ConsoleChatLogger(),
                 contentSource: (any ChatContentSource)? = nil,
                 hostEvents: ChatHostEventSink? = nil) {
+        self.init(configuration: configuration,
+                  store: ChatStore(config: configuration, logger: logger, contentSource: contentSource,
+                                   hostEvents: hostEvents))
+    }
+
+    /// For tests, which drive the store of a hosted view themselves.
+    init(configuration: ChatConfiguration, store: @autoclosure @escaping () -> ChatStore) {
         self.config = configuration
-        _store = StateObject(wrappedValue: ChatStore(config: configuration, logger: logger,
-                                                     contentSource: contentSource,
-                                                     hostEvents: hostEvents))
+        _store = StateObject(wrappedValue: store())
     }
 
     public var body: some View {
@@ -250,12 +252,13 @@ public struct ChatView: View {
                     .allowsHitTesting(false)
                 }
                 .onChange(of: store.items) { old, new in
-                    // A prepended history page: restore the scroll to the anchored former-top item so the
-                    // view does not jump (non-animated, same layout pass). Takes precedence over the pin.
-                    if let anchor = pagingAnchorID, new.count > old.count, new.first?.id != old.first?.id {
+                    // A prepended history page: restore the scroll to the item that was the first, so the view
+                    // does not jump (non-animated, same layout pass). A reader who has gone to the end since
+                    // the page was asked for stays there.
+                    if !isPinnedToBottom, let asked = store.itemEarlierWasAskedWith, old.first?.id == asked,
+                       new.first?.id != asked, new.contains(where: { $0.id == asked }) {
                         pinTracker.noteProgrammaticScroll()
-                        proxy.scrollTo(anchor, anchor: .top)
-                        pagingAnchorID = nil
+                        proxy.scrollTo(asked, anchor: .top)
                         return
                     }
                     // Otherwise follow new content ONLY while pinned; reading back must not fight streaming.
@@ -285,10 +288,6 @@ public struct ChatView: View {
                 }
                 .onChange(of: isNearTop) { _, isNearTop in
                     store.setNearTop(isNearTop)
-                }
-                .onChange(of: store.isLoadingEarlier) { _, isLoading in
-                    // A page is on its way: anchor the top item, so that the prepend does not jump the view.
-                    if isLoading { pagingAnchorID = store.items.first?.id }
                 }
                 .onAppear {
                     // Loaded/restored transcripts start pinned at the latest entry.

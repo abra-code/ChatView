@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -236,6 +237,22 @@ fun ChatView(
         }
     }
     LaunchedEffect(nearTop) { store.setNearTop(isDual && nearTop) }
+
+    // When older items arrive, the list keeps its place by the first thing in view. At the top that is the sentinel or the
+    // header, which are still the first then, and the rows would move down by a page. So the item that was the first is
+    // put back where it is on the screen, before the list is laid out anew.
+    val firstRowID = rowItems.firstOrNull()?.id
+    val firstRowBefore = remember { arrayOfNulls<String>(1) }
+    SideEffect {
+        val before = firstRowBefore[0]
+        firstRowBefore[0] = firstRowID
+        if (before != null && before != firstRowID) {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val row = visible.firstOrNull { it.key == before }
+            val index = lazyIndexOfItem(before)
+            if (row != null && row != visible.first() && index >= 0) listState.requestScrollToItem(index, -row.offset)
+        }
+    }
 
     // Reply-jump highlight fades after 1s.
     LaunchedEffect(highlightedItemID) {

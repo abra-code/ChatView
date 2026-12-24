@@ -316,6 +316,9 @@ final class ChatStore: ObservableObject {
     // typing-expiry / read-mark-debounce / typing-throttle logic is tested with a virtual clock.
     private let scheduler: any ChatScheduler
     private var pinnedToBottom = true            // the view reports scroll pinning (drives read marks)
+    /// The item that older ones were last asked for with, the first at the time. It stays set when they arrive:
+    /// the view may hear of the request and of the answer in one update.
+    private(set) var itemEarlierWasAskedWith: String?
     private var isNearTop = false                // the view reports a reader near the top (drives paging)
     private var sceneActive = true               // the view reports foreground/active (drives read marks)
     private var lastReadMarkItemID: String?      // the last id we emitted markRead up to (advance-only)
@@ -967,6 +970,7 @@ final class ChatStore: ObservableObject {
             return
         }
         isLoadingEarlier = true
+        itemEarlierWasAskedWith = topID
         let transport = self.transport
         Task { await transport?.send(.loadEarlier(beforeItemID: topID, limit: 50)) }
     }
@@ -1687,6 +1691,7 @@ final class ChatStore: ObservableObject {
         // What was asked and learned about earlier history belongs to the replaced conversation.
         isLoadingEarlier = false
         hasEarlier = true
+        itemEarlierWasAskedWith = nil
         isNearTop = false   // the view shows the end of the new one
         // A restored session supersedes any read-mark / typing state.
         lastReadMarkItemID = nil
