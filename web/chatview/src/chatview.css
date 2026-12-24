@@ -131,3 +131,123 @@
     overflow: hidden;
     clip-path: inset(50%);
 }
+
+/* The menus (ChatMenu.js). The layer covers the window and takes every press. The rules of the page for buttons and
+   popovers stop here, as for the controls above. */
+:is(.cv-layer, .cv-menu-row, .cv-menu-short) { all: revert; }
+.cv-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647; /* where a browser has no popover */
+    box-sizing: border-box;
+    width: auto;
+    height: auto;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: none;
+    background: none;
+    color: CanvasText;
+    font-size: var(--cv-i-font-size);
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+/* As NSMenu on macOS 27: rows 24 high, 5 above and below them. */
+.cv-menu {
+    position: absolute;
+    box-sizing: border-box;
+    width: max-content;
+    padding: 5px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: 13px;
+    outline: none;
+    background: var(--cv-i-surface);
+    -webkit-backdrop-filter: blur(30px) saturate(1.6);
+    backdrop-filter: blur(30px) saturate(1.6);
+    box-shadow: var(--cv-i-shadow);
+    font-weight: 400;
+    text-align: start;
+    touch-action: pan-y;
+}
+.cv-menu-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    margin: 0;
+    padding: 4px 11px;
+    border: none;
+    border-radius: 8px;
+    outline: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    line-height: 1.2308;
+    text-align: start;
+    cursor: default;
+    -webkit-appearance: none;
+    appearance: none;
+    -webkit-tap-highlight-color: transparent;
+}
+.cv-menu-title { min-width: 0; max-width: 320px; overflow-wrap: anywhere; }
+.cv-menu-row > .cv-menu-title { flex: 1; text-align: -webkit-match-parent; text-align: match-parent; }
+:is(.cv-menu-check, .cv-menu-icon, .cv-menu-chevron) { flex: none; display: flex; justify-content: center; width: 16px; }
+:is(.cv-menu-check, .cv-menu-icon, .cv-menu-chevron) > svg {
+    display: block;
+    width: 1em; /* also where the page sizes its own pictures */
+    height: 1em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.cv-menu-check { margin-inline-start: -6px; font-size: 13px; }
+.cv-menu-check > svg { stroke-width: 2.6; }
+.cv-menu-icon { font-size: 16px; }
+.cv-menu-chevron { width: auto; margin-inline: 10px -3px; font-size: 11px; opacity: 0.6; }
+.cv-menu-chevron > svg { stroke-width: 3; }
+.cv-layer-rtl .cv-menu-chevron > svg { transform: scaleX(-1); }
+.cv-menu-destructive { color: var(--cv-i-red); }
+.cv-menu-current { background: var(--cv-i-selection); color: #ffffff; }
+.cv-menu-destructive.cv-menu-current { background: var(--cv-i-red); }
+
+/* As UIMenu: rows 42 high, with their icons in a column of 32, in a window that is a little darker. */
+.cv-layer-compact { background: rgba(0, 0, 0, 0.2); }
+.cv-layer-compact .cv-menu { min-width: min(250px, 100% - 12px); padding: 10px; border-radius: 26px; }
+.cv-layer-compact .cv-menu-row { gap: 8px; min-height: 42px; padding: 8px 12px; border-radius: 18px; }
+.cv-layer-compact .cv-menu-icon { width: 32px; font-size: 20px; }
+.cv-layer-compact .cv-menu-row:active { background: var(--cv-i-fill); color: inherit; }
+.cv-layer-compact .cv-menu-destructive:active { color: var(--cv-i-red); }
+.cv-menu-group { display: flex; justify-content: space-between; gap: 2px; }
+.cv-menu-short {
+    flex: 1;
+    min-width: 32px;
+    height: 42px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 21px;
+    outline: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 24px;
+    line-height: 1;
+    -webkit-appearance: none;
+    appearance: none;
+    -webkit-tap-highlight-color: transparent;
+}
+.cv-menu-short:active { background: var(--cv-i-fill); }
+.cv-menu-short.cv-menu-current { background: var(--cv-i-fill); box-shadow: inset 0 0 0 3px var(--cv-i-focus); }
+
+/* High contrast on Windows takes the backgrounds away. */
+@media (forced-colors: active) {
+    :is(.cv-menu, .cv-question, .cv-button) { border: 1px solid; }
+    .cv-menu-current { outline: 2px solid Highlight; outline-offset: -2px; }
+}
