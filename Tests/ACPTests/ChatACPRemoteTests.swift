@@ -1446,7 +1446,8 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.stop()
     }
 
-    /// The Stop of the turn that runs is followed by one for a prompt, which the bridge then refuses.
+    /// The Stop of the turn that runs is followed by one for a prompt, which the bridge then refuses. The bridge has heard
+    /// the first cancel.
     func testTheStopBeforeCountsAgain() async throws {
         let (transport, socket, collector) = try await connectWithoutAnswers()
         transport.longestStopWait = 0.1
@@ -1457,8 +1458,44 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.send(.cancel)
         await pause()
         XCTAssertEqual(socket.frames(method: "session/cancel").count, 1)
+        ask(socket)
+        await pause()
+        XCTAssertTrue(socket.sentFrames.allSatisfy { $0["result"] == nil })
         answerPrompt(socket, turn: nil)
-        collector.waitFor("the cancel of turn 3") { socket.frames(method: "session/cancel").count == 2 }
+        collector.waitFor("the answer") { socket.sentFrames.contains { $0["result"] != nil } }
+        let result = socket.sentFrames.last?["result"] as? [String: Any]
+        XCTAssertEqual((result?["outcome"] as? [String: Any])?["outcome"] as? String, "cancelled", "turn 3 is still stopped")
+        XCTAssertFalse(collector.log.contains("perm:perm-1"))
+        _ = try sendPrompt(transport, socket, collector)   // waits, and not without a limit
+        XCTAssertEqual(socket.frames(method: "session/cancel").count, 1, "a second one can end the next turn")
+        await transport.stop()
+    }
+
+    /// Both Stops are lost with the connection, and the second prompt too.
+    func testTheStopBeforeIsSentAgainOnANewConnection() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, factory, collector) = try makeTransport(bridge: bridge, configure: { _, socket in
+            let answer = socket.onSend
+            socket.onSend = { socket, message in
+                if message["method"] as? String != "session/prompt" {
+                    answer?(socket, message)
+                }
+            }
+        })
+        transport.longestStopWait = 0.1
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        let first = try XCTUnwrap(factory.socket(0))
+        deliver(userMessage("another device", turn: 3, seq: 1), to: first)
+        await transport.send(.cancel)
+        _ = try sendPrompt(transport, first, collector)
+        await transport.send(.cancel)
+        bridge.activeTurnAtAttach = 3
+        bridge.latestSeqAtAttach = 1
+        first.dropConnection()
+        collector.waitFor("the cancel", timeout: 5) { factory.socket(1)?.frames(method: "session/cancel").count == 1 }
+        await pause()
+        XCTAssertEqual(factory.socket(1)?.frames(method: "session/cancel").count, 1)
         await transport.stop()
     }
 
@@ -1802,6 +1839,7 @@ final class ChatACPRemoteTransportTests: XCTestCase {
             (["acpr-m-7", "acpr-m-1-sess-1", "acpr-t-3-sess-1-r1"], "-sess-1-r1"),
             (["acpr-m-7", "acpr-m-1-sess-10"], ""),
             (["acpr-m-7", "acpr-m-2-r1", "acpr-m-1-sess-2"], "-r1"),
+            (["acpr-m-2-r1", "acpr-m-2-r2", "acpr-m-2-r1"], "-r1"),   // the same id again, now in a later place
         ] {
             let result = try await ids(after: seen, session: "sess-1")
             XCTAssertEqual(result, ["acpr-m-1\(mark)", "acpr-t-2\(mark)", "acpr-turn-3\(mark)"], "after \(seen)")

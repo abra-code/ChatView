@@ -1148,7 +1148,10 @@ class AcpRemoteTransportTest {
         h.transport.stop()
     }
 
-    /** The Stop of the turn that runs is followed by one for a prompt, which the bridge then refuses. */
+    /**
+     * The Stop of the turn that runs is followed by one for a prompt, which the bridge then refuses. The bridge has heard
+     * the first cancel.
+     */
     @Test
     fun stop_theOneBeforeCountsAgain() = runBlocking {
         val (h, socket) = connectWithoutAnswers()
@@ -1160,8 +1163,47 @@ class AcpRemoteTransportTest {
         h.transport.send(ChatCommand.Cancel)
         delay(100)
         assertEquals(1, socket.frames("session/cancel").size)
+        socket.deliver(permissionRequestFrame(900))
+        delay(100)
+        assertTrue(socket.results().isEmpty())
         answerPrompt(socket, turn = null)
-        h.collector.waitFor("the cancel of turn 3") { socket.frames("session/cancel").size == 2 }
+        h.collector.waitFor("the answer") { socket.results().isNotEmpty() }
+        assertEquals("turn 3 is still stopped", "cancelled", outcome(socket).str("outcome"))
+        assertFalse(h.collector.log().contains("perm:perm-1"))
+        sendPrompt(h, socket)   // waits, and not without a limit
+        assertEquals("a second one can end the next turn", 1, socket.frames("session/cancel").size)
+        h.transport.stop()
+    }
+
+    /** Both Stops are lost with the connection, and the second prompt too. */
+    @Test
+    fun stop_theOneBeforeIsSentAgainOnANewConnection() = runBlocking {
+        val bridge = ScriptedBridge()
+        val h = makeTransport(
+            bridge = bridge,
+            configure = { _, socket ->
+                val answer = socket.onSend
+                socket.onSend = { sending, message ->
+                    if (message.str("method") != "session/prompt") {
+                        answer?.invoke(sending, message)
+                    }
+                }
+            },
+        )
+        h.transport.longestStopWait = 100
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        val first = h.factory.socket(0)!!
+        first.deliver(userMessage("another device", turn = 3, seq = 1))
+        h.transport.send(ChatCommand.Cancel)
+        sendPrompt(h, first)
+        h.transport.send(ChatCommand.Cancel)
+        bridge.activeTurnAtAttach = 3
+        bridge.latestSeqAtAttach = 1
+        first.dropConnection()
+        h.collector.waitFor("the cancel", timeoutMs = 5_000) { h.factory.socket(1)?.frames("session/cancel")?.size == 1 }
+        delay(100)
+        assertEquals(1, h.factory.socket(1)!!.frames("session/cancel").size)
         h.transport.stop()
     }
 
@@ -1484,6 +1526,7 @@ class AcpRemoteTransportTest {
             listOf("acpr-m-7", "acpr-m-1-sess-1", "acpr-t-3-sess-1-r1") to "-sess-1-r1",
             listOf("acpr-m-7", "acpr-m-1-sess-10") to "",
             listOf("acpr-m-7", "acpr-m-2-r1", "acpr-m-1-sess-2") to "-r1",
+            listOf("acpr-m-2-r1", "acpr-m-2-r2", "acpr-m-2-r1") to "-r1",   // the same id again, now in a later place
         )) {
             val expected = listOf("acpr-m-1$mark", "acpr-t-2$mark", "acpr-turn-3$mark")
             assertEquals("after $seen", expected, ids(after = seen, session = "sess-1"))

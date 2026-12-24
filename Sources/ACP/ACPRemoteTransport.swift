@@ -59,8 +59,9 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private var openMessageRole: ChatRole = .agent
     private var openThoughtID: String?
 
-    /// The ids in the transcript, in its order.
-    private var knownIDs: [String] = []
+    /// The ids in the transcript. A higher number is a later place.
+    private var knownIDs: [String: Int] = [:]
+    private var lastPlace = 0
     /// Ends the ids of the items of this session. Every session counts from 1, so without it they could be those of another
     /// session in the same transcript.
     private var idMark = ""
@@ -80,6 +81,8 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         var isStopped = false
         /// The prompt has waited for the end of a stopped turn as long as it is to wait.
         var hasWaited = false
+        /// The connection the cancel went out on. On another one it is to go out again, as it was perhaps not heard.
+        var cancelSentOn: Int?
         /// An earlier Stop, for a turn that has not ended yet.
         var before: StopTarget?
 
@@ -102,7 +105,9 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     /// What Stop was pressed for, until it is over.
     private var stopTarget: StopTarget?
     /// Whether the cancel is out, on this connection.
-    private var isStopSent = false
+    private var isStopSent: Bool {
+        isAttached && stopTarget?.cancelSentOn == connectionNumber
+    }
     /// What is to go out after the lock is released, as a socket may call back at once.
     private var cancelToSend: (connection: ACPRemoteConnection, sessionID: String)?
     private var answersToGive: [(asker: CheckedContinuation<String?, Never>, optionID: String?)] = []
@@ -408,7 +413,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         let options = ACPWire.parseConfigOptions(result)
         lock.withLock {
             isOwnSession = true
-            idMark = knownIDs.contains { Self.mark(of: $0) != nil } ? "-\(newID)" : ""
+            idMark = knownIDs.keys.contains { Self.mark(of: $0) != nil } ? "-\(newID)" : ""
             markedSession = newID
             sessionID = newID
             sessionOptions = options
@@ -513,7 +518,6 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             }
             connection = nil
             isAttached = false
-            isStopSent = false   // perhaps it was not heard
             wakePrompts()
             // The bridge asks again what nobody has seen, unless it is settled by then.
             for asker in askers where !shownPermissionKeys.contains(asker.request.id) {
@@ -689,7 +693,6 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 target.before = stopTarget
             }
             stopTarget = target
-            isStopSent = false
             settleStop()
         }
     }
@@ -731,7 +734,11 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             return
         }
         cancelToSend = (connection, sessionID)
-        isStopSent = true
+        target.cancelSentOn = connectionNumber
+        stopIsSent()
+    }
+
+    private func stopIsSent() {
         wakePrompts()   // from now on they wait for a limited time
         for asker in askers {
             decidePermission(asker.request.id)
@@ -741,10 +748,13 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private func forgetStop() {
         let before = stopTarget?.before
         stopTarget?.before = nil
-        isStopSent = false
         if let before, before.turn != nil, before.turn == activeTurn {   // that one is to end still
             stopTarget = before
-            settleStop()
+            if isStopSent {
+                stopIsSent()   // another cancel could end the turn that begins after this one
+            } else {
+                settleStop()
+            }
             return
         }
         stopTarget = nil
@@ -1220,14 +1230,19 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
 
     /// The ids of the transcript, before it is known which session follows, and those of items the host adds.
     func reserveIDs(seen ids: [String]) {
-        lock.withLock { knownIDs += ids }
+        lock.withLock {
+            for id in ids {
+                lastPlace += 1
+                knownIDs[id] = lastPlace
+            }
+        }
     }
 
     /// To be called with the lock. In a session that was begun here no number comes twice: an id that is there is from
     /// another one, in a transcript that the host has given meanwhile.
     private func itemID(_ kind: String, _ seq: Int) -> String {
         let id = "acpr-\(kind)-\(seq)\(idMark)"
-        if isOwnSession, let sessionID, knownIDs.contains(id) {
+        if isOwnSession, let sessionID, knownIDs[id] != nil {
             return "\(id)-\(sessionID)"
         }
         return id
@@ -1237,7 +1252,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     /// one, they go on. Otherwise those without the name of a session are taken as from this one: the host has given both.
     /// "-r1" comes from the web, for a session that has begun anew.
     private func markInTranscript(of sessionID: String) -> String {
-        let marks = knownIDs.reversed().compactMap(Self.mark(of:))
+        let marks = knownIDs.sorted { $0.value > $1.value }.compactMap { Self.mark(of: $0.key) }
         let own = "-\(sessionID)"
         return marks.first { $0 == own || ($0.hasPrefix(own) && Self.isRestart($0.dropFirst(own.count))) }
             ?? marks.first { $0.isEmpty || Self.isRestart($0[...]) } ?? ""

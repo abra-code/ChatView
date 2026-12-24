@@ -169,6 +169,9 @@ class AcpRemoteTransport(
         /** The prompt has waited for the end of a stopped turn as long as it is to wait. */
         var hasWaited = false
 
+        /** The connection the cancel went out on. On another one it is to go out again, as it was perhaps not heard. */
+        var cancelSentOn: Int? = null
+
         /** An earlier Stop, for a turn that has not ended yet. */
         var before: StopTarget? = null
     }
@@ -189,7 +192,8 @@ class AcpRemoteTransport(
     private var stopTarget: StopTarget? = null
 
     /** Whether the cancel is out, on this connection. */
-    private var isStopSent = false
+    private val isStopSent: Boolean
+        get() = isAttached && stopTarget?.cancelSentOn == connectionNumber
 
     /** What is to go out after the lock is released, as a socket may call back at once. */
     private val afterUpdate = mutableListOf<() -> Unit>()
@@ -677,7 +681,6 @@ class AcpRemoteTransport(
             }
             connection = null
             isAttached = false
-            isStopSent = false   // perhaps it was not heard
             wakePrompts()
             // The bridge asks again what nobody has seen, unless it is settled by then.
             askers.keys.filter { it !in shownPermissionKeys }.forEach { release(it, null) }
@@ -870,7 +873,6 @@ class AcpRemoteTransport(
             target.before = stopTarget
         }
         stopTarget = target
-        isStopSent = false
         settleStop()
     }
 
@@ -916,7 +918,11 @@ class AcpRemoteTransport(
         }
         // Before the answers to the questions, which the agent would otherwise go on with.
         afterUpdate.add(0) { connection.notify("session/cancel", buildJsonObject { put("sessionId", session) }) }
-        isStopSent = true
+        target.cancelSentOn = connectionNumber
+        stopIsSent()
+    }
+
+    private fun stopIsSent() {
         wakePrompts()   // from now on they wait for a limited time
         askers.keys.toList().forEach { decidePermission(it) }
     }
@@ -924,10 +930,13 @@ class AcpRemoteTransport(
     private fun forgetStop() {
         val before = stopTarget?.before
         stopTarget?.before = null
-        isStopSent = false
         if (before?.turn != null && before.turn == activeTurn) {   // that one is to end still
             stopTarget = before
-            settleStop()
+            if (isStopSent) {
+                stopIsSent()   // another cancel could end the turn that begins after this one
+            } else {
+                settleStop()
+            }
             return
         }
         stopTarget = null
