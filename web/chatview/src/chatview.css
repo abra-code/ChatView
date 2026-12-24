@@ -1,0 +1,133 @@
+/* The look of a chat: that of ChatView on a Mac, and in the compact size class that of an iPhone (ChatSizeClass.js).
+
+   A host sets any --cv-* variable on the chat or an ancestor:
+     --cv-font-size    the size of the body text (13px, compact 17px); the font family is the page's
+     --cv-accent       buttons and links               --cv-red         what refuses or removes, and errors
+     --cv-secondary    text of less weight             --cv-separator   lines and borders
+     --cv-fill         buttons without a color         --cv-focus       the ring around what has the keyboard
+     --cv-selection    the row chosen in a menu        --cv-surface     menus and questions
+   The defaults are the system colors of macOS 27 and iOS 27. The rules read private copies (--cv-i-*), so the defaults can
+   follow dark mode and the size class while a value of the host wins in all of them. */
+
+.cv-view {
+    --cv-i-font-size: var(--cv-font-size, 13px);
+    --cv-i-accent: var(--cv-accent, rgb(0, 122, 255));
+    --cv-i-red: var(--cv-red, rgb(255, 56, 60));
+    --cv-i-secondary: var(--cv-secondary, rgba(0, 0, 0, 0.5));
+    --cv-i-separator: var(--cv-separator, rgba(0, 0, 0, 0.1));
+    --cv-i-fill: var(--cv-fill, rgba(0, 0, 0, 0.07));
+    --cv-i-focus: var(--cv-focus, rgba(0, 103, 244, 0.5));
+    --cv-i-selection: var(--cv-selection, rgb(0, 100, 225));
+    --cv-i-surface: var(--cv-surface, rgba(250, 250, 250, 0.94));
+    --cv-i-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 8px 24px rgba(0, 0, 0, 0.2);
+    color-scheme: light dark;
+    font-size: var(--cv-i-font-size);
+}
+.cv-view.cv-compact {
+    --cv-i-font-size: var(--cv-font-size, 17px);
+    --cv-i-secondary: var(--cv-secondary, rgba(60, 60, 67, 0.6));
+    --cv-i-separator: var(--cv-separator, rgba(60, 60, 67, 0.12));
+    --cv-i-fill: var(--cv-fill, rgba(120, 120, 128, 0.16));
+}
+@media (prefers-color-scheme: dark) {
+    .cv-view {
+        --cv-i-accent: var(--cv-accent, rgb(0, 122, 255));
+        --cv-i-red: var(--cv-red, rgb(255, 66, 69));
+        --cv-i-secondary: var(--cv-secondary, rgba(255, 255, 255, 0.55));
+        --cv-i-separator: var(--cv-separator, rgba(255, 255, 255, 0.12));
+        --cv-i-fill: var(--cv-fill, rgba(255, 255, 255, 0.12));
+        --cv-i-focus: var(--cv-focus, rgba(26, 169, 255, 0.5));
+        --cv-i-selection: var(--cv-selection, rgb(0, 89, 209));
+        --cv-i-surface: var(--cv-surface, rgba(44, 44, 46, 0.94));
+        --cv-i-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.2), 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+    .cv-view.cv-compact {
+        --cv-i-secondary: var(--cv-secondary, rgba(235, 235, 245, 0.6));
+        --cv-i-separator: var(--cv-separator, rgba(84, 84, 88, 0.5));
+        --cv-i-fill: var(--cv-fill, rgba(120, 120, 128, 0.32));
+    }
+}
+
+/* What the browser gives a fieldset (ChatEnabled.js) goes away again. */
+.cv-enabled { display: contents; min-width: 0; margin: 0; padding: 0; border: none; }
+
+/* The rules of the page for its own buttons, dialogs and headings (a reset, or "button { ... }") stop here: the controls of
+   the chat begin from the look of the browser, and the rules below give them theirs. */
+:is(.cv-button, .cv-question, .cv-question-title) { all: revert; }
+
+/* A link looks the same when it does not open anything, as on Apple. Visited or not, whatever the page says of its links. */
+.cv-link, .cv-link:is(:link, :visited, :hover, :active) { color: var(--cv-i-accent); text-decoration: none; }
+.cv-link[href] { cursor: pointer; }
+.cv-link:focus-visible { outline: 3px solid var(--cv-i-focus); outline-offset: 1px; border-radius: 3px; }
+
+/* The buttons of the cards: small push buttons, 20 high around a text of 11. */
+.cv-button {
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 20px;
+    margin: 0;
+    padding: 3px 10px;
+    border: none;
+    border-radius: 10px;
+    background: var(--cv-i-fill);
+    color: inherit;
+    font: inherit;
+    font-size: 11px;
+    line-height: 14px;
+    text-align: center;
+    cursor: default;
+    -webkit-appearance: none;
+    appearance: none;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+}
+.cv-button-title { overflow-wrap: anywhere; }
+.cv-button-prominent { background: var(--cv-i-accent); color: #ffffff; }
+.cv-button-destructive { color: var(--cv-i-red); }
+.cv-button-plain { padding-inline: 0; background: none; color: var(--cv-i-accent); }
+.cv-button:active { filter: brightness(0.88); }
+.cv-button-plain:active { opacity: 0.5; filter: none; }
+.cv-button:disabled { opacity: 0.4; filter: none; }
+.cv-button:focus-visible, .cv-question-keys .cv-button:focus { outline: 3px solid var(--cv-i-focus); outline-offset: 0; }
+.cv-compact .cv-button { min-height: 28px; padding: 4px 10px; border-radius: 14px; font-size: 15px; line-height: 20px; }
+.cv-compact .cv-button-plain { padding-inline: 0; }
+
+/* A question (ChatQuestion.js): the alert of macOS 27, 260 wide, its buttons 28 high and as wide as each other. */
+.cv-question {
+    box-sizing: border-box;
+    width: 260px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    margin: auto;
+    padding: 20px 16px 16px;
+    overflow: auto;
+    border: none;
+    border-radius: 26px;
+    background: var(--cv-i-surface);
+    -webkit-backdrop-filter: blur(30px) saturate(1.6);
+    backdrop-filter: blur(30px) saturate(1.6);
+    box-shadow: var(--cv-i-shadow);
+    color: CanvasText;
+    font-size: var(--cv-i-font-size);
+    text-align: center;
+}
+.cv-question::backdrop { background: rgba(0, 0, 0, 0.15); }
+.cv-question-title { margin: 0 4px 16px; font-size: 1em; font-weight: 700; line-height: 1.2308; overflow-wrap: anywhere; }
+.cv-question-buttons { display: flex; gap: 8px; }
+.cv-question .cv-button { flex: 1 1 0; min-height: 28px; padding: 5px 12px; border-radius: 14px; font-size: 1em; line-height: 1.2308; }
+/* The card of an iPhone. */
+.cv-compact .cv-question { width: 240px; padding: 16px; border-radius: 34px; }
+.cv-compact .cv-question::backdrop { background: none; }
+.cv-compact .cv-question-title { margin-bottom: 9px; line-height: 22px; font-weight: 600; }
+.cv-compact .cv-question-buttons { flex-direction: column; }
+.cv-compact .cv-question .cv-button { flex: none; min-height: 48px; border-radius: 24px; line-height: 22px; }
+.cv-compact .cv-question:not(.cv-question-keys) .cv-button-bordered {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
