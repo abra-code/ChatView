@@ -30,6 +30,7 @@ import com.abracode.chatview.ChatTransportConfig
 import com.abracode.chatview.PermissionRequest
 import com.abracode.chatview.SessionConfigOption
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -150,10 +151,32 @@ class AcpRemoteTransport(
     private val mintedEchoKeys = mutableListOf<String>()
 
     /**
-     * Stop pressed while the socket was down. There is no turn to cancel locally - it is running bridge-side - so
-     * the intent is latched and sent after the next attach, but only if that same turn is still live.
+     * The last Stop, until its turn has ended. The turn runs bridge-side, so a Stop that was pressed while the socket
+     * was down, or that was lost with it, is sent after the next attach, but only if that same turn is still live.
+     *
+     * @property echoKey The prompt whose turn is meant, while nobody has told us its number.
+     * @property isSent On this connection.
      */
-    private var pendingCancel: Int? = null
+    private class Stop(var turn: Int?, var echoKey: String?, var isSent: Boolean)
+
+    private var pendingStop: Stop? = null
+
+    /**
+     * The echoKey of the last prompt while its turn is not known. The bridge may have it all the same: a socket can die
+     * between the prompt and the reply.
+     */
+    private var unansweredPrompt: String? = null
+
+    /**
+     * The bridge has told this connection what runs, up to `attachedSeq`; what comes with a higher seq is new, and the
+     * rest is replayed.
+     */
+    private var isAttached = false
+    private var attachedSeq = 0
+    private val promptWaiters = mutableListOf<CompletableDeferred<Unit>>()
+
+    /** Counts the Stops, so that a prompt that waited can tell that one was given for it meanwhile. */
+    private var stopCount = 0
 
     /**
      * The highest turn the bridge has told us ended. `session/prompt` learns its turn number only from the reply,
@@ -284,6 +307,7 @@ class AcpRemoteTransport(
         job?.cancel()
         existing?.close()
         drainPermissionWaiters()
+        releasePrompts()
         channel.close()
         scope.cancel()
         // Only a client this transport built: an injected factory belongs to whoever injected it, and the store
@@ -466,6 +490,7 @@ class AcpRemoteTransport(
         synchronized(lock) {
             sessionID = newID
             sessionOptions = options
+            isAttached = true
         }
         emit(ChatEvent.SessionReady(newID, options))
         emit(ChatEvent.SessionInfo(makeSessionInfo(newID, resumed = false)))
@@ -508,8 +533,11 @@ class AcpRemoteTransport(
             AcpWireParsing.parseConfigOptions(buildJsonObject { put("configOptions", rawOptions) })
         }
         val turn = result.number("activeTurn")
+        val latest = result.number("latestSeq") ?: 0
         synchronized(lock) {
             sessionID = target
+            isAttached = true
+            attachedSeq = latest
             if (options.isNotEmpty()) {
                 sessionOptions = options
             }
@@ -526,22 +554,12 @@ class AcpRemoteTransport(
             emit(ChatEvent.Error("The remote agent session has ended ($reason)", recoverable = false))
         }
 
-        // Stop pressed while disconnected: send it now, but only if that same turn is still the live one -
-        // otherwise we would cancel somebody else's turn.
-        val latched = synchronized(lock) {
-            val value = pendingCancel
-            pendingCancel = null
-            value
-        }
-        if (latched != null && latched == turn) {
-            connection.notify("session/cancel", buildJsonObject { put("sessionId", target) })
-        }
+        settleStop()
 
         // A quiet attach is a checkpoint moment - but only ONCE THE REPLAY HAS ARRIVED. The attach result returns
         // before its replayed notifications, so checkpointing here would hand the host a cursor describing the
         // state before the catch-up it is about to render. Arm a target instead, and fire when lastSeq reaches the
         // tail the bridge just told us about.
-        val latest = result.number("latestSeq") ?: 0
         if (turn == null) {
             val reached = synchronized(lock) {
                 if (lastSeq >= latest) {
@@ -563,8 +581,11 @@ class AcpRemoteTransport(
     private fun handleSocketClosed(error: Throwable?) {
         val shouldReconnect = synchronized(lock) {
             connection = null
+            isAttached = false
+            pendingStop?.isSent = false
             !stopped && !abandoned
         }
+        releasePrompts()
         if (!shouldReconnect) {
             return
         }
@@ -634,6 +655,11 @@ class AcpRemoteTransport(
     }
 
     private suspend fun sendPrompt(text: String) {
+        if (!waitForStop()) {
+            // The user stopped it while it waited: sent now, it would begin a turn after the cancel.
+            emit(ChatEvent.Error("Stopped before it was sent; message not sent", recoverable = true))
+            return
+        }
         val (connection, session) = synchronized(lock) { this.connection to this.sessionID }
         if (connection == null || session == null || connection.isClosed) {
             // Never queue a prompt: one firing after minutes of reconnect surprises the user, and the composer is
@@ -647,6 +673,7 @@ class AcpRemoteTransport(
             while (mintedEchoKeys.size > ECHO_KEY_MEMORY) {
                 mintedEchoKeys.removeAt(0)
             }
+            unansweredPrompt = echoKey
         }
         try {
             val result = connection.request(
@@ -666,30 +693,118 @@ class AcpRemoteTransport(
             )
             synchronized(lock) {
                 val turn = result.number("turn")
-                if (turn != null && turn > lastEndedTurn) {
-                    activeTurn = turn
+                if (turn != null) {
+                    learnTurn(turn, echoKey)
+                    if (turn > lastEndedTurn) {
+                        activeTurn = turn
+                    }
                 }
             }
+            settleStop()
         } catch (error: Throwable) {
+            if ((error as? AcpRemoteError)?.code != null) {
+                synchronized(lock) { learnTurn(null, echoKey) }   // refused: there is no turn
+                releasePrompts()
+            }
             emit(ChatEvent.Error((error as? AcpRemoteError)?.message ?: error.toString(), recoverable = true))
         }
     }
 
     private fun sendCancel() {
-        val (connection, session, turn) = synchronized(lock) {
-            Triple(this.connection, this.sessionID, this.activeTurn)
+        val (connection, session) = synchronized(lock) {
+            val connection = this.connection?.takeIf { !it.isClosed && isAttached }
+            stopCount += 1
+            if (activeTurn != null || unansweredPrompt != null) {
+                pendingStop = Stop(activeTurn, unansweredPrompt, isSent = connection != null)
+            }
+            connection to this.sessionID
         }
         if (session == null) {
             return
         }
-        if (connection == null || connection.isClosed) {
-            // Latch it: the turn is still running bridge-side and Stop must still stop it.
-            synchronized(lock) { pendingCancel = turn }
-            endOpenPermissions()
+        // Without a connection it is latched: the turn is still running bridge-side and Stop must still stop it.
+        connection?.notify("session/cancel", buildJsonObject { put("sessionId", session) })
+        endOpenPermissions()
+        releasePrompts()
+    }
+
+    /** To be called with the lock. Null when the bridge has refused the prompt. */
+    private fun learnTurn(turn: Int?, echoKey: String) {
+        if (unansweredPrompt == echoKey) {
+            unansweredPrompt = null
+        }
+        val stop = pendingStop
+        if (stop == null || stop.echoKey != echoKey) {
             return
         }
-        connection.notify("session/cancel", buildJsonObject { put("sessionId", session) })
-        endOpenPermissions()
+        stop.echoKey = null
+        if (turn != null) {
+            stop.turn = turn
+        } else if (stop.turn == null) {
+            pendingStop = null
+        }
+    }
+
+    /**
+     * Sends the Stop that waits, if it is known that its turn is the one that runs. "session/cancel" ends whatever runs,
+     * so in doubt it is not sent. A Stop whose turn is over is dropped.
+     */
+    private fun settleStop() {
+        val (connection, session) = synchronized(lock) {
+            val stop = pendingStop
+            val turn = stop?.turn
+            if (!isAttached || stop == null || stop.isSent || turn == null) {
+                null to null
+            } else if (turn != activeTurn || turn <= lastEndedTurn) {
+                stop.turn = null
+                if (stop.echoKey == null) {
+                    pendingStop = null
+                }
+                null to null
+            } else {
+                stop.isSent = true
+                this.connection to this.sessionID
+            }
+        }
+        if (connection != null && session != null) {
+            connection.notify("session/cancel", buildJsonObject { put("sessionId", session) })
+        }
+        releasePrompts()
+    }
+
+    /**
+     * To be called with the lock. A Stop is still to be sent, or it is not known yet whether it is about the turn that
+     * runs, which the replay will tell. A prompt sent now could begin a turn that the cancel then ends.
+     */
+    private fun isStopInDoubt(): Boolean {
+        val stop = pendingStop
+        if (connection == null || stop == null || stop.isSent) {
+            return false
+        }
+        return !isAttached || (activeTurn != null && stop.echoKey != null && lastSeq < attachedSeq)
+    }
+
+    /** False when a Stop was given while the prompt waited: that Stop is for this prompt too. */
+    private suspend fun waitForStop(): Boolean {
+        val (waiter, stops) = synchronized(lock) {
+            if (isStopInDoubt()) CompletableDeferred<Unit>().also { promptWaiters.add(it) } to stopCount else null to 0
+        }
+        if (waiter == null) {
+            return true
+        }
+        waiter.await()
+        return synchronized(lock) { stopCount == stops }
+    }
+
+    private fun releasePrompts() {
+        val waiters = synchronized(lock) {
+            if (isStopInDoubt()) {
+                emptyList()
+            } else {
+                promptWaiters.toList().also { promptWaiters.clear() }
+            }
+        }
+        waiters.forEach { it.complete(Unit) }
     }
 
     /**
@@ -877,6 +992,7 @@ class AcpRemoteTransport(
                 false
             }
         }
+        releasePrompts()
         if (quietTargetReached) {
             emitCheckpointIfPossible()
         }
@@ -911,8 +1027,20 @@ class AcpRemoteTransport(
 
     private fun routeUserMessage(params: JsonObject, seq: Int) {
         val echoKey = params.text("echoKey") ?: ""
-        val isOurs = synchronized(lock) { mintedEchoKeys.remove(echoKey) }
+        val isOurs = synchronized(lock) {
+            val isOurs = mintedEchoKeys.remove(echoKey)
+            val turn = params.number("turn")
+            if (isOurs && turn != null) {
+                learnTurn(turn, echoKey)
+                // Of a replayed one the bridge has said whether its turn still runs.
+                if (isAttached && seq > attachedSeq && turn > lastEndedTurn) {
+                    activeTurn = turn
+                }
+            }
+            isOurs
+        }
         if (isOurs) {
+            settleStop()
             // Our own send; the store already appended it optimistically.
             return
         }
@@ -932,8 +1060,21 @@ class AcpRemoteTransport(
     private fun routeTurnEnded(params: JsonObject, seq: Int) {
         val stopReason = params.text("stopReason") ?: "end_turn"
         val open = synchronized(lock) {
-            params.number("turn")?.let { lastEndedTurn = max(lastEndedTurn, it) }
-            activeTurn = null
+            val turn = params.number("turn")
+            if (turn != null) {
+                lastEndedTurn = max(lastEndedTurn, turn)
+                val stop = pendingStop
+                if (stop != null && stop.turn == turn) {
+                    stop.turn = null
+                    if (stop.echoKey == null) {
+                        pendingStop = null
+                    }
+                }
+            }
+            val running = activeTurn
+            if (turn == null || running == null || turn >= running) {   // not the replayed end of an earlier turn
+                activeTurn = null
+            }
             val id = openMessageID
             openMessageID = null
             openThoughtID = null

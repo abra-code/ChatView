@@ -984,6 +984,141 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.stop()
     }
 
+    // MARK: Stop before the reply to the prompt
+
+    /// Sends a prompt that the first connection never answers, presses Stop, and says what the
+    /// bridge has when the client comes back. The Stop is pressed before or after the drop.
+    private func stopBeforeReply(_ bridge: ScriptedBridge, stopFirst: Bool = false,
+                                 onReturn: (_ echoKey: String) -> Void) async throws
+        -> (transport: ACPRemoteTransport, second: ScriptedSocket, collector: EventCollector) {
+        let (transport, factory, collector) = try makeTransport(bridge: bridge, configure: { index, socket in
+            guard index == 0 else {
+                return
+            }
+            let answer = socket.onSend
+            socket.onSend = { socket, message in
+                if message["method"] as? String != "session/prompt" {
+                    answer?(socket, message)
+                }
+            }
+        })
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        let first = try XCTUnwrap(factory.socket(0))
+        Task { await transport.send(.prompt(text: "long running")) }
+        collector.waitFor("the prompt") { !first.frames(method: "session/prompt").isEmpty }
+        let params = first.frames(method: "session/prompt").first?["params"] as? [String: Any]
+        onReturn(try XCTUnwrap(params?["echoKey"] as? String))
+        if stopFirst {
+            await transport.send(.cancel)
+            XCTAssertEqual(first.frames(method: "session/cancel").count, 1)
+        }
+        first.dropConnection()
+        if !stopFirst {
+            await transport.send(.cancel)
+        }
+        collector.waitFor("the reconnect", timeout: 10) {
+            collector.log.filter { $0 == "state:connected" }.count == 2
+        }
+        return (transport, try XCTUnwrap(factory.socket(1)), collector)
+    }
+
+    private func userMessage(_ echoKey: String, turn: Int, seq: Int) -> (method: String, params: [String: Any]) {
+        ("bridge/user_message", ["sessionId": "sess-1", "seq": seq, "turn": turn, "echoKey": echoKey,
+                                 "content": [["type": "text", "text": "long running"]]])
+    }
+
+    private func turnEnded(_ turn: Int, seq: Int) -> (method: String, params: [String: Any]) {
+        ("bridge/turn_ended", ["sessionId": "sess-1", "seq": seq, "turn": turn, "stopReason": "end_turn"])
+    }
+
+    func testStopBeforeTheReplyIsSentWhenItsTurnStillRuns() async throws {
+        for stopFirst in [false, true] {
+            let bridge = ScriptedBridge()
+            let (transport, second, collector) = try await stopBeforeReply(bridge, stopFirst: stopFirst) { echoKey in
+                // The end of an earlier turn, which the client has not seen, is not the end of this one.
+                bridge.activeTurnAtAttach = 2
+                bridge.latestSeqAtAttach = 2
+                bridge.replayOnAttach = [turnEnded(1, seq: 1), userMessage(echoKey, turn: 2, seq: 2)]
+            }
+            collector.waitFor("the cancel") { !second.frames(method: "session/cancel").isEmpty }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            XCTAssertEqual(second.frames(method: "session/cancel").count, 1, "stopFirst: \(stopFirst)")
+            await transport.stop()
+        }
+    }
+
+    func testStopBeforeTheReplyIsDroppedWhenItsTurnIsOver() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, second, collector) = try await stopBeforeReply(bridge) { echoKey in
+            bridge.latestSeqAtAttach = 2
+            bridge.replayOnAttach = [userMessage(echoKey, turn: 1, seq: 1), turnEnded(1, seq: 2)]
+        }
+        collector.waitFor("the end of the turn") { collector.log.contains { $0.hasPrefix("end:") } }
+        await transport.send(.prompt(text: "next"))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(second.frames(method: "session/prompt").count, 1)
+        XCTAssertTrue(second.frames(method: "session/cancel").isEmpty)
+        await transport.stop()
+    }
+
+    func testStopOfAPromptThatNeverArrivedSparesTheTurnOfAnotherDevice() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, second, collector) = try await stopBeforeReply(bridge) { _ in
+            bridge.activeTurnAtAttach = 1
+            bridge.latestSeqAtAttach = 1
+            bridge.replayOnAttach = [userMessage("another device", turn: 1, seq: 1)]
+        }
+        collector.waitFor("the other message") { collector.log.contains { $0.hasPrefix("start:") } }
+        await transport.send(.prompt(text: "next"))   // must not wait forever
+        XCTAssertEqual(second.frames(method: "session/prompt").count, 1)
+        XCTAssertTrue(second.frames(method: "session/cancel").isEmpty)
+        await transport.stop()
+    }
+
+    func testAPromptAfterTheStopGoesOutAfterTheCancel() async throws {
+        let bridge = ScriptedBridge()
+        var echoKey = ""
+        let (transport, second, collector) = try await stopBeforeReply(bridge) {
+            echoKey = $0
+            bridge.activeTurnAtAttach = 1
+            bridge.latestSeqAtAttach = 1
+        }
+        Task { await transport.send(.prompt(text: "next")) }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(second.frames(method: "session/prompt").isEmpty, "the replay has not said what runs")
+
+        let message = userMessage(echoKey, turn: 1, seq: 1)
+        second.deliver(["jsonrpc": "2.0", "method": message.method, "params": message.params])
+        collector.waitFor("the next prompt") { !second.frames(method: "session/prompt").isEmpty }
+        XCTAssertEqual(second.sentFrames.compactMap { $0["method"] as? String }.suffix(2),
+                       ["session/cancel", "session/prompt"])
+        await transport.stop()
+    }
+
+    func testAStopWhileTheNextPromptWaitsKeepsThatPromptFromGoingOut() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, second, collector) = try await stopBeforeReply(bridge) { _ in
+            bridge.activeTurnAtAttach = 1
+            bridge.latestSeqAtAttach = 1
+        }
+        Task { await transport.send(.prompt(text: "next")) }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(second.frames(method: "session/prompt").isEmpty, "the replay has not said what runs")
+
+        // The user stops the prompt that waits. It must not begin a turn once the stopped one has ended.
+        await transport.send(.cancel)
+        let ended = turnEnded(1, seq: 1)
+        second.deliver(["jsonrpc": "2.0", "method": ended.method, "params": ended.params])
+        collector.waitFor("the prompt that is not sent") {
+            collector.log.contains { $0.hasPrefix("error:true:Stopped before it was sent") }
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(second.frames(method: "session/cancel").count, 1)
+        XCTAssertTrue(second.frames(method: "session/prompt").isEmpty)
+        await transport.stop()
+    }
+
     func testNonRecoverableRefusalStopsReconnecting() async throws {
         let bridge = ScriptedBridge()
         let (transport, factory, collector) = try makeTransport(bridge: bridge, configure: { _, socket in

@@ -62,10 +62,26 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private var mintedEchoKeys: [String] = []
     private static let echoKeyMemory = 64
 
-    /// Stop pressed while the socket was down. There is no turn to cancel locally - it is
-    /// running bridge-side - so the intent is latched and sent after the next attach, but only
-    /// if that same turn is still live, re-homed for a network.
-    private var pendingCancel: Int?
+    /// The last Stop, until its turn has ended. The turn runs bridge-side, so a Stop that was
+    /// pressed while the socket was down, or that was lost with it, is sent after the next attach,
+    /// but only if that same turn is still live.
+    private struct Stop {
+        var turn: Int?
+        /// The prompt whose turn is meant, while nobody has told us its number.
+        var echoKey: String?
+        var isSent: Bool   // on this connection
+    }
+    private var pendingStop: Stop?
+    /// The echoKey of the last prompt while its turn is not known. The bridge may have it all the
+    /// same: a socket can die between the prompt and the reply.
+    private var unansweredPrompt: String?
+    /// The bridge has told this connection what runs, up to `attachedSeq`; what comes with a higher
+    /// seq is new, and the rest is replayed.
+    private var isAttached = false
+    private var attachedSeq = 0
+    private var promptWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Counts the Stops, so that a prompt that waited can tell that one was given for it meanwhile.
+    private var stopCount = 0
     /// The highest turn the bridge has told us ended. `session/prompt` learns its turn number
     /// only from the reply, so a turn that ends before that reply lands would otherwise be
     /// written back into `activeTurn` as though it were live - and a later Stop would target a
@@ -268,6 +284,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         task?.cancel()
         existing?.close()
         drainPermissionWaiters()
+        releasePrompts()
         eventSink.finish()
     }
 
@@ -375,6 +392,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             lock.withLock {
                 sessionID = newID
                 sessionOptions = options
+                isAttached = true
             }
             eventSink.yield(.sessionReady(sessionID: newID, configOptions: options))
             eventSink.yield(.sessionInfo(makeSessionInfo(sessionID: newID, resumed: false)))
@@ -399,6 +417,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 lock.withLock {
                     sessionID = newID
                     sessionOptions = options
+                    isAttached = true
                 }
                 eventSink.yield(.sessionReady(sessionID: newID, configOptions: options))
                 eventSink.yield(.sessionInfo(makeSessionInfo(sessionID: newID, resumed: false)))
@@ -435,8 +454,11 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             ACPWire.parseConfigOptions(["configOptions": raw])
         } ?? []
         let turn = result["activeTurn"] as? Int
+        let latest = (result["latestSeq"] as? Int) ?? 0
         lock.withLock {
             sessionID = target
+            isAttached = true
+            attachedSeq = latest
             if !options.isEmpty {
                 sessionOptions = options
             }
@@ -453,23 +475,13 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             eventSink.yield(.error(message: "The remote agent session has ended (\(reason))", recoverable: false))
         }
 
-        // Stop pressed while disconnected: send it now, but only if that same turn is still
-        // the live one - otherwise we would cancel somebody else's turn.
-        let latched: Int? = lock.withLock {
-            let value = pendingCancel
-            pendingCancel = nil
-            return value
-        }
-        if let latched, latched == turn {
-            connection.notify("session/cancel", ["sessionId": target])
-        }
+        settleStop()
 
         // A quiet attach is a checkpoint moment - but only ONCE THE REPLAY HAS ARRIVED. The
         // attach result returns before its replayed notifications, so checkpointing here would
         // hand the host a cursor describing the state before the catch-up it is about to
         // render. Arm a target instead, and fire when lastSeq reaches the tail the bridge just
         // told us about.
-        let latest = (result["latestSeq"] as? Int) ?? 0
         if turn == nil {
             let reached: Bool = lock.withLock {
                 if lastSeq >= latest {
@@ -490,8 +502,11 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private func handleSocketClosed(error: (any Error)?) {
         let shouldReconnect: Bool = lock.withLock {
             connection = nil
+            isAttached = false
+            pendingStop?.isSent = false
             return !stopped && !abandoned
         }
+        releasePrompts()
         guard shouldReconnect else {
             return
         }
@@ -560,6 +575,11 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     }
 
     private func sendPrompt(_ text: String) async {
+        guard await waitForStop() else {
+            // The user stopped it while it waited: sent now, it would begin a turn after the cancel.
+            eventSink.yield(.error(message: "Stopped before it was sent; message not sent", recoverable: true))
+            return
+        }
         let (connection, session) = lock.withLock { (self.connection, self.sessionID) }
         guard let connection, let session, !connection.isClosed else {
             // Never queue a prompt: one firing after minutes of reconnect surprises the user,
@@ -574,6 +594,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             if mintedEchoKeys.count > Self.echoKeyMemory {
                 mintedEchoKeys.removeFirst(mintedEchoKeys.count - Self.echoKeyMemory)
             }
+            unansweredPrompt = echoKey
         }
         do {
             let result = try await connection.request("session/prompt", [
@@ -582,30 +603,123 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 "echoKey": echoKey,
             ])
             lock.withLock {
-                guard let turn = result["turn"] as? Int, turn > lastEndedTurn else {
+                guard let turn = result["turn"] as? Int else {
                     return
                 }
-                activeTurn = turn
+                learnTurn(turn, of: echoKey)
+                if turn > lastEndedTurn {
+                    activeTurn = turn
+                }
             }
+            settleStop()
         } catch {
+            if (error as? ACPRemoteError)?.code != nil {
+                lock.withLock { learnTurn(nil, of: echoKey) }   // refused: there is no turn
+                releasePrompts()
+            }
             let message = (error as? ACPRemoteError)?.message ?? "\(error)"
             eventSink.yield(.error(message: message, recoverable: true))
         }
     }
 
     private func sendCancel() async {
-        let (connection, session, turn) = lock.withLock { (self.connection, self.sessionID, self.activeTurn) }
+        let (connection, session) = lock.withLock { () -> (ACPRemoteConnection?, String?) in
+            let connection = self.connection.flatMap { $0.isClosed || !isAttached ? nil : $0 }
+            stopCount += 1
+            if activeTurn != nil || unansweredPrompt != nil {
+                pendingStop = Stop(turn: activeTurn, echoKey: unansweredPrompt, isSent: connection != nil)
+            }
+            return (connection, sessionID)
+        }
         guard let session else {
             return
         }
-        guard let connection, !connection.isClosed else {
-            // Latch it: the turn is still running bridge-side and Stop must still stop it.
-            lock.withLock { pendingCancel = turn }
-            endOpenPermissions()
+        // Without a connection it is latched: the turn is still running bridge-side and Stop must
+        // still stop it.
+        connection?.notify("session/cancel", ["sessionId": session])
+        endOpenPermissions()
+        releasePrompts()
+    }
+
+    /// To be called with the lock. Nil when the bridge has refused the prompt.
+    private func learnTurn(_ turn: Int?, of echoKey: String) {
+        if unansweredPrompt == echoKey {
+            unansweredPrompt = nil
+        }
+        guard pendingStop?.echoKey == echoKey else {
             return
         }
-        connection.notify("session/cancel", ["sessionId": session])
-        endOpenPermissions()
+        pendingStop?.echoKey = nil
+        if let turn {
+            pendingStop?.turn = turn
+        } else if pendingStop?.turn == nil {
+            pendingStop = nil
+        }
+    }
+
+    /// Sends the Stop that waits, if it is known that its turn is the one that runs. "session/cancel"
+    /// ends whatever runs, so in doubt it is not sent. A Stop whose turn is over is dropped.
+    private func settleStop() {
+        let (connection, session) = lock.withLock { () -> (ACPRemoteConnection?, String?) in
+            guard isAttached, let stop = pendingStop, !stop.isSent, let turn = stop.turn else {
+                return (nil, nil)
+            }
+            guard turn == activeTurn, turn > lastEndedTurn else {
+                pendingStop?.turn = nil
+                if stop.echoKey == nil {
+                    pendingStop = nil
+                }
+                return (nil, nil)
+            }
+            pendingStop?.isSent = true
+            return (self.connection, sessionID)
+        }
+        if let connection, let session {
+            connection.notify("session/cancel", ["sessionId": session])
+        }
+        releasePrompts()
+    }
+
+    /// To be called with the lock. A Stop is still to be sent, or it is not known yet whether it is
+    /// about the turn that runs, which the replay will tell. A prompt sent now could begin a turn that
+    /// the cancel then ends.
+    private var isStopInDoubt: Bool {
+        guard connection != nil, let stop = pendingStop, !stop.isSent else {
+            return false
+        }
+        return !isAttached || (activeTurn != nil && stop.echoKey != nil && lastSeq < attachedSeq)
+    }
+
+    /// False when a Stop was given while the prompt waited: that Stop is for this prompt too.
+    private func waitForStop() async -> Bool {
+        let stops: Int? = lock.withLock { isStopInDoubt ? stopCount : nil }
+        guard let stops else {
+            return true
+        }
+        await withCheckedContinuation { continuation in
+            let waits = lock.withLock { () -> Bool in
+                if isStopInDoubt {
+                    promptWaiters.append(continuation)
+                    return true
+                }
+                return false
+            }
+            if !waits {
+                continuation.resume()
+            }
+        }
+        return lock.withLock { stopCount == stops }
+    }
+
+    private func releasePrompts() {
+        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            if isStopInDoubt {
+                return []
+            }
+            defer { promptWaiters.removeAll() }
+            return promptWaiters
+        }
+        waiters.forEach { $0.resume() }
     }
 
     /// Answers each request that the bridge has not settled as cancelled, as the chat has dropped
@@ -807,6 +921,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             quietCheckpointTarget = nil
             return true
         }
+        releasePrompts()
         if quietTargetReached {
             emitCheckpointIfPossible()
         }
@@ -855,9 +970,17 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 return false
             }
             mintedEchoKeys.remove(at: index)
+            if let turn = params["turn"] as? Int {
+                learnTurn(turn, of: echoKey)
+                // Of a replayed one the bridge has said whether its turn still runs.
+                if isAttached, seq > attachedSeq, turn > lastEndedTurn {
+                    activeTurn = turn
+                }
+            }
             return true
         }
         if isOurs {
+            settleStop()
             // Our own send; the store already appended it optimistically.
             return
         }
@@ -878,6 +1001,15 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         lock.withLock {
             if let turn = params["turn"] as? Int {
                 lastEndedTurn = max(lastEndedTurn, turn)
+                if pendingStop?.turn == turn {
+                    pendingStop?.turn = nil
+                    if pendingStop?.echoKey == nil {
+                        pendingStop = nil
+                    }
+                }
+                if let running = activeTurn, turn < running {
+                    return   // the replayed end of an earlier turn
+                }
             }
             activeTurn = nil
         }
