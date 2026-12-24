@@ -122,8 +122,6 @@ enum ChatVisibleText {
 
 // MARK: - Markdown that leaves something out
 
-#if canImport(DiffView)   // regular expressions of the full Foundation, for isShownWhole
-
 /// Markdown does not draw everything: where a link leads, the title of one, the definition of a reference.
 enum ChatMarkdownCoverage {
     /// Whether `blocks`, which the parser has made of `source`, show all of its words, and the address of every link. The
@@ -138,7 +136,8 @@ enum ChatMarkdownCoverage {
         // "[https://a.example](https://a.example)" has the address twice, and it is drawn once. The longer ones first, as
         // one can be the beginning of another.
         let addresses = drawn.addresses.sorted { ($0.utf16.count, $0) > ($1.utf16.count, $1) }
-        return words(source, without: addresses) == words(drawn.texts.joined(separator: "\n"), without: addresses)
+        return ChatMarkdownWords.words(source, without: addresses)
+            == ChatMarkdownWords.words(drawn.texts.joined(separator: "\n"), without: addresses)
     }
 
     private struct Drawn {
@@ -191,35 +190,204 @@ enum ChatMarkdownCoverage {
             return out
         }
     }
+}
 
-    /// Without what Markdown takes for itself: the punctuation, the number of a list item, the language of a code block,
-    /// and the entities of punctuation.
-    private static func words(_ text: String, without addresses: [String]) -> String {
-        var rest = text
-        for address in addresses where !address.isEmpty {
-            rest = rest.replacingOccurrences(of: address, with: " ", options: .literal)
-        }
-        for (pattern, template) in patterns {
-            rest = pattern.stringByReplacingMatches(in: rest, range: NSRange(location: 0, length: rest.utf16.count),
-                                                    withTemplate: template)
-        }
-        return rest
+/// Takes out of a Markdown text what Markdown takes for itself. A few passes over the text, each in the time of its
+/// length: a text can be 100,000 empty lines or marks, and the view asks while the user waits.
+struct ChatMarkdownWords {
+    private var scalars: [Unicode.Scalar]
+
+    /// What is left of `text`: without `addresses`, each taken out in this order, without the punctuation, the number of a
+    /// list item, the language of a code block, and the entities of punctuation.
+    static func words(_ text: String, without addresses: [String]) -> String {
+        var words = ChatMarkdownWords(scalars: Array(removing(addresses, from: text).unicodeScalars))
+        words.dropLineStarts { $0.numberEnd(at: $1) }
+        words.dropLineStarts { $0.fenceEnd(at: $1) }
+        words.dropEntities()
+        words.scalars.removeAll { isSpace($0) || isPunctuation($0) }
+        var rest = String.UnicodeScalarView()
+        rest.append(contentsOf: words.scalars)
+        return String(rest)
     }
 
-    // Before the number of a list item and the fence of a code block, the space is that of one line,
-    // [[\s>]&&[^\r\n]] and not [\s>], and nothing is given back (*+). Spanning lines, each line would begin a search to
-    // the end of the text, which takes minutes for 100,000 empty lines. What is removed is the same: a match that spans
-    // lines also matches from the start of its last line, and what is given back cannot begin a number or a fence.
-    private static let patterns: [(NSRegularExpression, String)] = [
-        (#"^[[\s>]&&[^\r\n]]*+(?:[-*+][\s&&[^\r\n]]+)*+\d{1,9}[.)](?=\s)"#, ""),
-        (#"^([[\s>]&&[^\r\n]]*+(?:`{3,}|~{3,}))[ \t]*[\w+#.-]+[ \t]*$"#, "$1"),
-        (#"&(?:amp|lt|gt|quot|apos|nbsp|#39);"#, ""),
-        (#"[\s!-/:-@\[-`{-~]+"#, ""),
-    ].map { pattern, template in
-        (try! NSRegularExpression(pattern: pattern, options: .anchorsMatchLines), template)
+    /// Bytes, as there can be thousands of addresses.
+    private static func removing(_ addresses: [String], from text: String) -> String {
+        var rest = Array(text.utf8)
+        for address in addresses where !address.isEmpty {
+            let address = Array(address.utf8)
+            var kept: [UInt8] = []
+            var copied = 0
+            var index = 0
+            rest.withUnsafeBufferPointer { rest in
+                while index + address.count <= rest.count {
+                    if rest[index] == address[0], rest[index..<index + address.count].elementsEqual(address) {
+                        kept.append(contentsOf: rest[copied..<index])
+                        kept.append(0x20)
+                        index += address.count
+                        copied = index
+                    } else {
+                        index += 1
+                    }
+                }
+                if copied > 0 {
+                    kept.append(contentsOf: rest[copied...])
+                }
+            }
+            if copied > 0 {
+                rest = kept
+            }
+        }
+        return String(decoding: rest, as: UTF8.self)
+    }
+
+    // MARK: - The beginning of a line
+
+    /// What to do at the beginning of a line.
+    private enum Found {
+        /// Leaves out these scalars and goes on after them.
+        case drop(Range<Int>)
+        /// Nothing, nor at the beginning of a line before this index.
+        case nothing(before: Int)
+    }
+
+    private mutating func dropLineStarts(_ find: (ChatMarkdownWords, Int) -> Found) {
+        var kept: [Unicode.Scalar] = []
+        kept.reserveCapacity(scalars.count)
+        var index = 0
+        var searched = 0
+        while index < scalars.count {
+            if index >= searched, isLineStart(index) {
+                switch find(self, index) {
+                case .drop(let range):
+                    kept.append(contentsOf: scalars[index..<range.lowerBound])
+                    index = range.upperBound
+                    searched = index
+                    continue
+                case .nothing(let before):
+                    searched = before
+                }
+            }
+            kept.append(scalars[index])
+            index += 1
+        }
+        scalars = kept
+    }
+
+    /// Space and quote marks, then list marks with space after each, one to nine digits, "." or ")", and a space, which
+    /// stays.
+    private func numberEnd(at start: Int) -> Found {
+        var index = end(from: start) { Self.isSpaceInLine($0) || $0 == ">" }
+        while index < scalars.count, ["-", "*", "+"].contains(scalars[index]) {
+            let next = end(from: index + 1, while: Self.isSpaceInLine)
+            guard next > index + 1 else {
+                break
+            }
+            index = next
+        }
+        var after = index
+        while after < scalars.count, after - index < 9, Self.isDigit(scalars[after]) {
+            after += 1
+        }
+        guard after > index, after + 1 < scalars.count, [".", ")"].contains(scalars[after]), Self.isSpace(scalars[after + 1]) else {
+            return .nothing(before: index)
+        }
+        return .drop(start..<after + 1)
+    }
+
+    /// Space and quote marks and a fence, which stay, and then the language alone on the line.
+    private func fenceEnd(at start: Int) -> Found {
+        let fence = end(from: start) { Self.isSpaceInLine($0) || $0 == ">" }
+        guard fence < scalars.count, ["`", "~"].contains(scalars[fence]) else {
+            return .nothing(before: fence)
+        }
+        let mark = scalars[fence]
+        let info = end(from: fence) { $0 == mark }
+        let language = end(from: info, while: Self.isBlank)
+        let languageEnd = end(from: language, while: Self.isLanguage)
+        let line = end(from: languageEnd, while: Self.isBlank)
+        guard info - fence >= 3, languageEnd > language, line == scalars.count || Self.isLineEnd(scalars[line]) else {
+            return .nothing(before: fence)
+        }
+        return .drop(info..<line)
+    }
+
+    private func end(from start: Int, while isPart: (Unicode.Scalar) -> Bool) -> Int {
+        var index = start
+        while index < scalars.count, isPart(scalars[index]) {
+            index += 1
+        }
+        return index
+    }
+
+    private func isLineStart(_ index: Int) -> Bool {
+        index == 0 || (Self.isLineEnd(scalars[index - 1]) && !(scalars[index - 1] == "\r" && scalars[index] == "\n"))
+    }
+
+    // MARK: - Entities
+
+    private static let entities = ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;", "&nbsp;", "&#39;"].map { Array($0.unicodeScalars) }
+
+    private mutating func dropEntities() {
+        var kept: [Unicode.Scalar] = []
+        kept.reserveCapacity(scalars.count)
+        var index = 0
+        while index < scalars.count {
+            if scalars[index] == "&", let entity = Self.entities.first(where: { scalars[index...].starts(with: $0) }) {
+                index += entity.count
+            } else {
+                kept.append(scalars[index])
+                index += 1
+            }
+        }
+        scalars = kept
+    }
+
+    // MARK: - Scalars
+
+    private static func isSpace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace
+    }
+
+    private static func isSpaceInLine(_ scalar: Unicode.Scalar) -> Bool {
+        isSpace(scalar) && scalar != "\r" && scalar != "\n"
+    }
+
+    private static func isBlank(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == " " || scalar == "\t"
+    }
+
+    private static func isLineEnd(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0A...0x0D, 0x85, 0x2028, 0x2029: true
+        default: false
+        }
+    }
+
+    private static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.isASCII ? (0x30...0x39).contains(scalar.value) : scalar.properties.generalCategory == .decimalNumber
+    }
+
+    private static func isPunctuation(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x21...0x2F, 0x3A...0x40, 0x5B...0x60, 0x7B...0x7E: true
+        default: false
+        }
+    }
+
+    /// The name of a language: letters, digits, and "_+#.-".
+    private static func isLanguage(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.isASCII {
+            return "_+#.-".unicodeScalars.contains(scalar) || !isPunctuation(scalar) && scalar.value > 0x20 && scalar.value < 0x7F
+        }
+        if scalar.properties.isAlphabetic || scalar.value == 0x200C || scalar.value == 0x200D {
+            return true
+        }
+        switch scalar.properties.generalCategory {
+        case .decimalNumber, .nonspacingMark, .spacingMark, .enclosingMark, .connectorPunctuation: return true
+        default: return false
+        }
     }
 }
-#endif
 
 // MARK: - The call that is asked about
 
@@ -238,7 +406,6 @@ extension ToolCallModel {
         !contentText.isEmpty || (showsDiff && diff != nil) || rawInput != nil || rawOutput != nil
     }
 
-    #if canImport(DiffView)
     /// Whether the open card of a call that is asked about leaves out nothing of what the call is going to do.
     func isShownWhole(showsDiff: Bool) -> Bool {
         let limits = ToolDetailLimits.asked
@@ -247,6 +414,7 @@ extension ToolCallModel {
             return false
         }
         if let diff {
+            #if canImport(DiffView)
             guard showsDiff else {
                 return false
             }
@@ -257,14 +425,15 @@ extension ToolCallModel {
                 || DiffPresentation.visibleLines(of: result, limit: limits.diffLines).truncatedLineCount > 0 {
                 return false
             }
+            #else
+            return false   // the card names the file and shows no diff
+            #endif
         }
         return body.isEmpty
             || ChatMarkdownCoverage.isAllDrawn(ChatVisibleText.visible(body), ChatVisibleText.document(markdown: body).blocks)
     }
-    #endif
 }
 
-#if canImport(DiffView)
 /// `isShownWhole` of the last call it was asked for: it reads the Markdown and works out the diff, and the view asks with
 /// each change of anything.
 final class ToolCallCoverage {
@@ -283,7 +452,6 @@ final class ToolCallCoverage {
         return isWhole
     }
 }
-#endif
 
 // MARK: - The permission card
 

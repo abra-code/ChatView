@@ -95,7 +95,6 @@ let package = Package(
             exclude: [   // the view's tests
                 "ChatDualSnapshotTests.swift",
                 "ChatPermissionCardTests.swift",
-                "ChatPermissionTextTests.swift",
                 "ChatTranscriptScrollerTests.swift",
             ] + otherPlatformsView
         ),

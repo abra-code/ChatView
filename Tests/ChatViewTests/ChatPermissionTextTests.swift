@@ -79,6 +79,9 @@ final class ChatPermissionTextTests: XCTestCase {
             ("empty list items", String(repeating: "- \n", count: 33_333)),
             ("empty quotes", String(repeating: ">\n", count: 50_000)),
             ("spaces", String(repeating: " ", count: 99_000) + "1. x"),
+            ("form feeds", String(repeating: "\u{C}", count: 100_000)),
+            ("fences", String(repeating: "```\n", count: 25_000)),
+            ("digits", String(repeating: "1", count: 100_000)),
         ] {
             var isWhole = false
             // The words of nothing but marks, so that the time is that of the comparison and not of the parser.
@@ -90,6 +93,23 @@ final class ChatPermissionTextTests: XCTestCase {
         for text in ["\n\n> - 1. a\n2) b", "\n \n```py\nx\n```", "x\r\n\r\n  12. y"] {
             XCTAssertTrue(isAll(text), text)
         }
+    }
+
+    /// What each pass takes out, and what it leaves.
+    func testTheWordsOfAMarkdownText() {
+        for (text, words) in [
+            // Numbers of list items: up to nine digits at the beginning of a line, with space after.
+            "1. a\n2) b\r\n > - * 3. c": "abc", "123456789. a\n1234567890. b": "a1234567890b", "1.a\nb 2. c\n-3. d\n4.": "1ab2c3d4",
+            "\u{661}. a\n1.\u{A0}b": "ab",
+            // The language of a code block, alone on its line.
+            "```swift\na\n  ~~~~ c++ \t\nb": "ab", "``sh\n```a b\n```\u{E9}-1\nx```sh": "shabxsh", "1. ```py\nx": "x",
+            // Entities, once.
+            "&amp;&#39;&amp;lt; &copy; &amp": "ltcopyamp",
+            "snake_case, \u{201C}so\u{201D}\u{3000}caf\u{E9}!": "snakecase\u{201C}so\u{201D}caf\u{E9}",
+        ] {
+            XCTAssertEqual(ChatMarkdownWords.words(text, without: []), words, text)
+        }
+        XCTAssertEqual(ChatMarkdownWords.words("http://a.b/c and http://a.b or a.b", without: ["http://a.b/c", "", "http://a.b", "a.b"]), "andor")
     }
 
     func testAnOptionSaysWhatItDoesWhereItsNameDoesNot() {
@@ -126,10 +146,15 @@ final class ChatPermissionTextTests: XCTestCase {
         let long = String(repeating: "x", count: 100_000)
         for whole in [
             call(), call(long, input: long), call(output: long + "x"), call("[a](https://b.example)", output: "[a](https://b.example)"),
-            call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(1_900))),
         ] {
             XCTAssertTrue(whole.isShownWhole(showsDiff: true))
         }
+        let short = call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(1_900)))
+        #if canImport(DiffView)
+        XCTAssertTrue(short.isShownWhole(showsDiff: true))
+        #else
+        XCTAssertFalse(short.isShownWhole(showsDiff: true), "nothing draws a diff here")
+        #endif
         for part in [
             call(long + "x"), call(input: long + "x"), call("[a](https://b.example)"), call("a&#x202E;b"),
             call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(2_100))),

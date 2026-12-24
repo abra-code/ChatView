@@ -19,6 +19,7 @@ enum ChatGtkStyle {
     static let tool = "chatview-tool"
     static let toolTitle = "chatview-tool-title"
     static let code = "chatview-code"
+    static let permission = "chatview-permission"
     static let composer = "chatview-composer"
     static let field = "chatview-field"
 
@@ -71,6 +72,9 @@ enum ChatGtkStyle {
             .\(secondary) { color: \(quiet); }
             .\(error) { color: var(--error-color, color-mix(in srgb, #e01b24 50%, currentColor)); }
             .\(success) { color: var(--success-color, color-mix(in srgb, #2ec27e 60%, currentColor)); }
+            .\(permission) { padding: 12px; border-top: 1px solid alpha(currentColor, 0.12);
+                background-color: alpha(currentColor, 0.05); }
+            .\(permission) flowboxchild { padding: 0; }
             .\(composer) { padding: 6px 12px 12px 12px; }
             .\(field) { background-color: alpha(currentColor, 0.1); border-radius: 6px;
                 outline: 0 solid transparent; outline-offset: 2px; }

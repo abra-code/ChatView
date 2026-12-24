@@ -17,7 +17,7 @@ A transcript above a composer. A `ChatTransport` (the only layer that knows a wi
 
 macOS 14.6+, iOS 17.6+, visionOS 2.6+. Swift 6.
 
-Linux: `ChatGtkView` (GTK 4) shows the transcript of the same store: messages, thoughts, tool calls, system notices and errors, with the end followed and a button back to it. Thoughts and tool calls are folded under a line of their own. A file's changes in a tool call are named but not shown. Items of other kinds show one short line. Under it is the composer: Return sends, Shift+Return makes a new line, and Escape stops an answer. It has no find bar or permission card yet, and draws the dual alignment as the single one. The program has to run Swift's main queue along with GLib's main loop, since the store applies streamed text in tasks; an ActionUI application does.
+Linux: `ChatGtkView` (GTK 4) shows the transcript of the same store: messages, thoughts, tool calls, system notices and errors, with the end followed and a button back to it. Thoughts and tool calls are folded under a line of their own. A file's changes in a tool call are named but not shown. Items of other kinds show one short line. Under it is the composer: Return sends, Shift+Return makes a new line, and Escape stops an answer. An agent's request for a permission shows in a card between the two. It has no find bar yet, and draws the dual alignment as the single one. The program has to run Swift's main queue along with GLib's main loop, since the store applies streamed text in tasks; an ActionUI application does.
 
 ## Usage
 

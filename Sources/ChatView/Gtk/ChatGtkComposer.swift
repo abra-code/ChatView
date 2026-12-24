@@ -402,6 +402,11 @@ final class ChatGtkComposer {
         isApplying = false
     }
 
+    /// The keyboard goes from the permission card to where `parkFocus` puts it, and comes back to the field after.
+    func willParkFocus() {
+        expectsFocus = true
+    }
+
     // MARK: - Showing
 
     func show(_ new: State) {

@@ -11,7 +11,8 @@
 // the same layout. The viewport has placed the rows by then and forgets that it has to do so again, so the rows are
 // placed once more after the layout and before the drawing: no frame shows the old place. A scroll up of any size ends
 // the following, and one down that comes near the end starts it again. A part that the reader unfolds while the end is
-// followed stays in view from its beginning, even when the end is then out of view and no longer followed.
+// followed stays in view from its beginning, even when the end is then out of view and no longer followed. That counts for
+// the unfolding only, and not for what grows after it.
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -49,7 +50,16 @@ final class ChatGtkTranscript {
     /// Whether the end is followed. It is at first.
     private(set) var isFollowing = true
 
+    /// Told, also in the middle of a layout, when what is in view may be something else.
+    var onViewChanged: @MainActor () -> Void = {}
+
     private(set) var rows: [ChatGtkRow] = []
+
+    /// The style sheet's, around the column.
+    private static let padding = 12.0
+
+    /// The calls that permission requests are about, by their ids.
+    private(set) var requests: [String: ChatGtkToolCard.Request] = [:]
 
     /// A row at the end that says an answer is awaited.
     var isWaiting: Bool {
@@ -79,8 +89,17 @@ final class ChatGtkTranscript {
     /// The place has changed inside a layout.
     private var mustPlaceRows = false
     private var frameClock: (clock: OpaquePointer, handler: gulong)?
-    /// The top of the row that was unfolded last, until the reader scrolls or an item comes.
-    private var unfoldedTop: Double?
+
+    /// A row that unfolds, until its layout has settled or the reader scrolls.
+    private struct Unfolding {
+        let row: ChatGtkRow
+        let start = g_get_monotonic_time()
+        /// The bounds and the row's height before it unfolds. What else grows meanwhile does not count.
+        let upper: Double
+        let height: Double
+        var lastHeight: Double
+    }
+    private var unfolding: Unfolding?
 
     /// Coming this near to the end, going down, starts the following again.
     private static let nearEnd = 24.0
@@ -189,9 +208,6 @@ final class ChatGtkTranscript {
         guard oldEnd > start || newEnd > start else {
             return
         }
-        if items.count != rows.count {
-            unfoldedTop = nil
-        }
 
         var reusable: [String: ChatGtkRow] = [:]
         for row in rows[start..<oldEnd] {
@@ -216,6 +232,8 @@ final class ChatGtkTranscript {
                 row = ChatGtkRow(item, look: look) { [weak self] url in
                     self?.allowsLink(url) ?? false
                 }
+                row.toolCard?.onToggle = { [weak self] in self?.onViewChanged() }
+                row.toolCard?.setRequest(requests[item.id] ?? .init())
                 row.onOpen = { [weak self, weak row] in
                     if let self, let row {
                         keepTopInView(of: row)
@@ -232,31 +250,69 @@ final class ChatGtkTranscript {
         rows.replaceSubrange(start..<oldEnd, with: shown)
     }
 
+    func setRequests(_ new: [String: ChatGtkToolCard.Request]) {
+        guard new != requests else {
+            return
+        }
+        requests = new
+        for row in rows {
+            row.toolCard?.setRequest(new[row.item.id] ?? .init())
+        }
+    }
+
     private func remove(_ row: ChatGtkRow) {
         // GTK gives the focus of a removed widget to the first one it finds, the first message, and scrolls there.
         if gtk_widget_get_focus_child(row.widget) != nil {
             takeFocus()
         }
+        // Its widget goes now, and the next layout would ask for its place.
+        if unfolding?.row === row {
+            unfolding = nil
+        }
         gtk_box_remove(column, row.widget)
+    }
+
+    // MARK: - One call
+
+    private func callRow(_ id: String) -> ChatGtkRow? {
+        rows.last { $0.item.id == id && $0.toolCard != nil }
+    }
+
+    /// Whether the card of a call is unfolded, and whether all of its row is in view.
+    func place(ofCall id: String) -> (isOpen: Bool, isInView: Bool) {
+        guard let row = callRow(id), let card = row.toolCard, let place = place(of: row) else {
+            return (false, false)
+        }
+        // In the scrolled content, the column's padding included.
+        let start = place.top + Self.padding - gtk_adjustment_get_value(adjustment)
+        return (card.isOpen, start >= -1 && start + place.height <= gtk_adjustment_get_page_size(adjustment) + 1)
+    }
+
+    /// Unfolds a call and brings it into view from its beginning.
+    func showCall(_ id: String) {
+        guard let row = callRow(id), let height = place(of: row)?.height else {
+            return
+        }
+        unfolding = Unfolding(row: row, upper: gtk_adjustment_get_upper(adjustment), height: height, lastHeight: height)
+        row.toolCard?.open()
+        // Now, and again with each layout of what has unfolded.
+        boundsChanged()
     }
 
     // MARK: - Following the end
 
     /// Goes to the end and stays there.
     func follow() {
-        unfoldedTop = nil
+        unfolding = nil
         setFollowing(true)
         goToEnd()
     }
 
-    /// For a row that is about to become higher. What is above it stays as it is, so its top holds for the new layout.
+    /// For a row that is about to become higher.
     private func keepTopInView(of row: ChatGtkRow) {
-        var bounds = graphene_rect_t()
-        guard isFollowing, gtk_widget_compute_bounds(row.widget, gtk_widget_get_parent(row.widget), &bounds) != 0 else {
-            return
+        if isFollowing, let height = place(of: row)?.height {
+            unfolding = Unfolding(row: row, upper: gtk_adjustment_get_upper(adjustment), height: height, lastHeight: height)
         }
-        // In the column's content, which begins below its padding. So as much space stays above the row.
-        unfoldedTop = Double(bounds.origin.y)
     }
 
     private func goToEnd() {
@@ -294,21 +350,43 @@ final class ChatGtkTranscript {
         if lastUpper <= lastPage {
             setFollowing(true)
         }
-        if let top = unfoldedTop {
-            // Each time: the height of a text can go up and down before it is right.
-            let isEndNearer = lastUpper - lastPage <= top
-            setFollowing(isEndNearer)
-            if !isEndNearer {
-                lastValue = top
-                gtk_adjustment_set_value(adjustment, top)
-                mustPlaceRows = true
-            }
+        if let unfolding {
+            placeUnfolding(unfolding)
         }
         if isFollowing {
             goToEnd()
         } else {
             lastValue = gtk_adjustment_get_value(adjustment)
         }
+        onViewChanged()
+    }
+
+    /// Keeps the beginning of a row that unfolds in view, or the end when that is nearer. In each layout: the height of a
+    /// text goes up and down before it is right.
+    private func placeUnfolding(_ now: Unfolding) {
+        let age = g_get_monotonic_time() - now.start
+        guard let place = place(of: now.row), age < 1_000_000, age < 250_000 || place.height != now.lastHeight else {
+            unfolding = nil
+            return
+        }
+        unfolding?.lastHeight = place.height
+        let end = now.upper + place.height - now.height - lastPage
+        setFollowing(end <= place.top)
+        if !isFollowing {
+            lastValue = place.top
+            gtk_adjustment_set_value(adjustment, place.top)
+            mustPlaceRows = true
+        }
+    }
+
+    /// Where a row is in the column's content, which begins below the column's padding: a scroll to its top leaves as much
+    /// space above it.
+    private func place(of row: ChatGtkRow) -> (top: Double, height: Double)? {
+        var bounds = graphene_rect_t()
+        guard let parent = gtk_widget_get_parent(row.widget), gtk_widget_compute_bounds(row.widget, parent, &bounds) != 0 else {
+            return nil
+        }
+        return (Double(bounds.origin.y), Double(bounds.size.height))
     }
 
     private func valueChanged() {
@@ -320,7 +398,7 @@ final class ChatGtkTranscript {
         let moved = value - lastValue
         lastValue = value
         if moved != 0 {
-            unfoldedTop = nil
+            unfolding = nil
         }
         if moved < 0 {
             setFollowing(false)
@@ -329,6 +407,7 @@ final class ChatGtkTranscript {
                 setFollowing(true)
             }
         }
+        onViewChanged()
     }
 
     private func setFollowing(_ following: Bool) {

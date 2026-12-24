@@ -4,8 +4,8 @@
 // keeps the object as long as the widget is in use. It takes the space it is given and scrolls inside it.
 //
 // It shows the transcript (messages, thoughts, tool calls, notices and errors, and one quiet line for each item of another
-// kind) and under it the composer, unless the configuration says readOnly. A conversation with alignment "dual" is drawn
-// as "single".
+// kind), the question of an agent that waits for a permission, and the composer, unless the configuration says readOnly. A
+// conversation with alignment "dual" is drawn as "single".
 //
 // The session starts when the widget first shows in a window and stops when it leaves the window. A hidden page of a
 // stack keeps it.
@@ -52,6 +52,9 @@ public final class ChatGtkView {
 
     let store: ChatStore
     let transcript: ChatGtkTranscript
+    /// The oldest permission request that waits, between the two.
+    private(set) var permission: ChatGtkPermissionCard?
+    private var callCoverage = ToolCallCoverage()
     /// None in a viewer (readOnly).
     let composer: ChatGtkComposer?
 
@@ -62,6 +65,7 @@ public final class ChatGtkView {
         case generation
         case composer
         case waiting
+        case permission
     }
 
     /// How long nothing has come of an answer before the transcript says so, in milliseconds. Most begin sooner, and a
@@ -100,6 +104,11 @@ public final class ChatGtkView {
                 key == guint(GDK_KEY_Escape) && composer?.escapePressed() == true
             }
             gtk_widget_add_controller(column, keys)
+        }
+        transcript.onViewChanged = { [weak self] in
+            if let self, permission != nil {
+                mark(.permission)
+            }
         }
         transcript.onFollowingChanged = { [store] following in
             store.setPinnedToBottom(following)
@@ -153,7 +162,7 @@ public final class ChatGtkView {
         }
         isObserving = true
         // At once, so the first frame has the rows.
-        marked = [.items, .generation, .composer, .waiting]
+        marked = [.items, .generation, .composer, .waiting, .permission]
         update()
     }
 
@@ -199,12 +208,102 @@ public final class ChatGtkView {
         if parts.contains(.items) {
             transcript.show(read(.items) { store.items })
         }
+        // Before the composer, which gives the keyboard back.
+        if parts.contains(.permission) {
+            showPermission()
+        }
         if let composer, parts.contains(.composer) {
             composer.show(read(.composer) { ChatGtkComposer.State(store, configuration) })
         }
         if parts.contains(.waiting) {
             showWaiting(read(.waiting) { store.awaitingReply && !store.isStreaming })
         }
+    }
+
+    // MARK: - The permission card
+
+    private var askedNow: ChatGtkPermissionCard.Asked? {
+        store.pendingPermissions.first.map { .init($0, askedCall) }
+    }
+
+    private var askedCall: ToolCallModel? {
+        guard let id = store.pendingPermissions.first?.toolCallID else {
+            return nil
+        }
+        for case .toolCall(let call) in store.items.reversed() where call.id == id {
+            return call
+        }
+        return nil
+    }
+
+    private func showPermission() {
+        let (asked, call, requests) = read(.permission) {
+            let waiting = Set(store.pendingPermissions.compactMap(\.toolCallID))
+            let requests = store.askedToolCalls.union(waiting).map {
+                ($0, ChatGtkToolCard.Request(isAtLength: store.askedToolCalls.contains($0), isWaiting: waiting.contains($0)))
+            }
+            return (askedNow, askedCall, Dictionary(uniqueKeysWithValues: requests))
+        }
+        transcript.setRequests(requests)
+        guard let asked else {
+            removePermission()
+            return
+        }
+        if let permission, permission.asked.request.id == asked.request.id {
+            permission.update(asked)
+        } else {
+            // Another card for another request, so that the keyboard does not stay on an option.
+            removePermission()
+            addPermission(asked)
+        }
+        let showsDiff = configuration.surfaces.diffs != .hidden
+        var shown: ChatPermissionText.Call?
+        if let call, call.hasDetail(showsDiff: showsDiff) {
+            let place = transcript.place(ofCall: call.id)
+            // This view names the file and draws no diff, whether or not a DiffView module can be imported.
+            shown = ChatPermissionText.Call(isOpen: place.isOpen, isWhole: callCoverage.isWhole(call, showsDiff: false),
+                                            isInView: place.isInView)
+        }
+        permission?.show(shown, limit: max(60, gtk_widget_get_height(UnsafeMutablePointer<GtkWidget>(widget)) / 5))
+    }
+
+    private func addPermission(_ asked: ChatGtkPermissionCard.Asked) {
+        let card = ChatGtkPermissionCard(asked)
+        card.onChange = { [weak self] in self?.mark(.permission) }
+        card.onShow = { [weak self] in
+            guard let self, let id = permission?.asked.request.toolCallID else {
+                return
+            }
+            // The button goes when all is in view, and the arrow keys scroll what it brought there.
+            permission?.keepFocus()
+            transcript.showCall(id)
+            mark(.permission)
+        }
+        card.onAnswer = { [weak self] option, asked in
+            // A change comes to the card on an idle. The press was meant for what was on screen.
+            guard let self, askedNow == asked else {
+                return
+            }
+            store.respondToPermission(asked.request.id, optionID: option)
+        }
+        card.parkFocus = { [weak self] in
+            if let self {
+                composer?.willParkFocus()
+                transcript.takeFocus()
+            }
+        }
+        gtk_box_insert_child_after(UnsafeMutablePointer<GtkBox>(widget), card.widget, transcript.widget)
+        permission = card
+    }
+
+    private func removePermission() {
+        guard let permission else {
+            return
+        }
+        // Else GTK gives the keyboard to the next widget it finds, which can be an option of the next request.
+        permission.keepFocus()
+        gtk_box_remove(UnsafeMutablePointer<GtkBox>(widget), permission.widget)
+        self.permission = nil
     }
 
     private func showWaiting(_ isWaiting: Bool) {

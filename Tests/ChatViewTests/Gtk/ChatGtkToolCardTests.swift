@@ -135,8 +135,11 @@ final class ChatGtkToolCardTests: XCTestCase {
         let disclosure = try XCTUnwrap(transcript.rows[0].toolCard?.disclosure)
         disclosure.isOpen = true
         transcript.show([call(status: .inProgress)])
-        XCTAssertFalse(disclosure.isOpen)
-        XCTAssertEqual(gtk_widget_get_sensitive(disclosure.widget), 0)
+        XCTAssertNil(transcript.rows[0].toolCard?.disclosure, "no arrow without details")
+        XCTAssertTrue(all(gtk_expander_get_type(), in: row).isEmpty)
+        XCTAssertEqual(texts(transcript), ["Run it"])
+        transcript.show([call(output: "ok")])
+        XCTAssertEqual(texts(transcript), ["Run it", "Output", "ok"], "unfolded as before")
     }
 
     func testTheStateIsShownAndSaid() throws {
@@ -251,7 +254,7 @@ final class ChatGtkToolCardTests: XCTestCase {
         transcript.show(long(20) + [call()])
         XCTAssertTrue(transcript.hasFocus, "from a text in it")
         transcript.show(long(20) + [call(output: "ok")])
-        XCTAssertNotEqual(gtk_widget_grab_focus(expander), 0)
+        XCTAssertNotEqual(gtk_widget_grab_focus(try XCTUnwrap(transcript.rows[20].toolCard?.disclosure).widget), 0)
         transcript.show(long(20) + [call()])
         XCTAssertTrue(transcript.hasFocus, "from its line")
     }
@@ -323,6 +326,53 @@ final class ChatGtkToolCardTests: XCTestCase {
         pump(300)
         XCTAssertTrue(transcript.isFollowing)
         assertTheRowsAreInPlace(transcript)
+    }
+
+    /// The unfolding counts, and not what grows during it or after it.
+    func testTheEndIsFollowedOnAfterAnUnfolding() throws {
+        let transcript = present()
+        func items(_ lines: Int, output: Int = 1) -> [ChatItem] {
+            func text(_ count: Int, _ separator: String) -> String { (0..<count).map { "line \($0)" }.joined(separator: separator) }
+            return long(20) + [call(status: .inProgress, output: text(output, "\n")),
+                               .message(ChatMessage(id: "end", role: .agent, text: text(lines, "\n\n"), isStreaming: true))]
+        }
+        transcript.show(items(1))
+        pump()
+        let disclosure = try XCTUnwrap(transcript.rows[20].toolCard?.disclosure)
+        gtk_widget_activate(disclosure.widget)
+        for lines in 2...40 {
+            transcript.show(items(lines))
+            pump(10)
+        }
+        pump(400)
+        XCTAssertTrue(transcript.isFollowing, "a message grows at once")
+        XCTAssertLessThan(top(transcript.rows[20], transcript), 0)
+        assertTheRowsAreInPlace(transcript)
+
+        gtk_widget_activate(disclosure.widget)
+        transcript.show(items(1))
+        pump(1200)
+        gtk_widget_activate(disclosure.widget)
+        pump(1200)
+        XCTAssertTrue(transcript.isFollowing)
+        transcript.show(items(1, output: 60))
+        pump(1200)
+        XCTAssertTrue(transcript.isFollowing, "its own output grows later")
+        XCTAssertLessThan(top(transcript.rows[20], transcript), 0)
+        assertTheRowsAreInPlace(transcript)
+    }
+
+    /// A row that goes while it unfolds is not asked for its place any more: its widget is gone.
+    func testARowThatGoesWhileItUnfoldsIsLetGo() throws {
+        let transcript = present()
+        transcript.show(long(20) + [call(output: "ok")])
+        pump()
+        weak let row = transcript.rows[20]
+        gtk_widget_activate(try XCTUnwrap(row?.toolCard?.disclosure).widget)
+        transcript.show(long(20))
+        XCTAssertNil(row)
+        pump(400)
+        XCTAssertTrue(transcript.isFollowing)
     }
 
     func testTheKeyboardStaysAtACallThatIsFolded() throws {

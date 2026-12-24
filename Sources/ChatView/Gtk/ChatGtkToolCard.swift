@@ -68,19 +68,34 @@ final class ChatGtkToolCard {
     let widget: UnsafeMutablePointer<GtkWidget>
     /// Folds the details, once there are some.
     private(set) var disclosure: ChatGtkDisclosure?
-    /// Told when it unfolds.
+    /// Told when the user unfolds it.
     var onOpen: @MainActor () -> Void = {}
 
     private let look: ChatGtkRowLook
     private let allowsLink: @MainActor (URL) -> Bool
-    private let limits = ToolDetailLimits.preview
+    private var limits: ToolDetailLimits { request.isAtLength ? .asked : .preview }
+    /// What permission requests have to do with the call.
+    private(set) var request = Request()
+    /// Told when it has unfolded or folded, whoever did it.
+    var onToggle: @MainActor () -> Void = {}
     private var call: ToolCallModel
     private let header: UnsafeMutablePointer<GtkWidget>
     private let icon: UnsafeMutablePointer<GtkWidget>
     private let title: UnsafeMutablePointer<GtkWidget>
     private var status: UnsafeMutablePointer<GtkWidget>?
     private var shownStatus: ToolCallModel.Status?
+    private var hasOpenedForRequest = false
+    /// It was unfolded when its details went, and is again when there are some.
+    private var wasOpen = false
+    private var isOpening = false
     private let pace = ChatGtkPace()
+
+    struct Request: Equatable {
+        /// One is or was about it. It shows its title in full and its details at length.
+        var isAtLength = false
+        /// One waits for an answer.
+        var isWaiting = false
+    }
 
     /// One part of the details.
     private enum Part: Equatable {
@@ -128,8 +143,6 @@ final class ChatGtkToolCard {
         gtk_widget_add_css_class(icon, ChatGtkStyle.secondary)
         title = label("", classes: look.compactToolCalls ? [ChatGtkStyle.caption, ChatGtkStyle.secondary]
                                                          : [ChatGtkStyle.toolTitle])
-        gtk_label_set_ellipsize(OpaquePointer(title), PANGO_ELLIPSIZE_END)
-        gtk_label_set_lines(OpaquePointer(title), look.compactToolCalls ? 1 : 2)
         gtk_widget_set_hexpand(title, 1)
         if !look.compactToolCalls {
             gtk_widget_add_css_class(widget, ChatGtkStyle.tool)
@@ -144,29 +157,34 @@ final class ChatGtkToolCard {
         call = new
         let name = ChatVisibleText.visible(new.title)
         gtk_image_set_from_icon_name(OpaquePointer(icon), Self.iconName(new.kind))
+        gtk_label_set_ellipsize(OpaquePointer(title), request.isAtLength ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END)
+        gtk_label_set_lines(OpaquePointer(title), request.isAtLength ? -1 : look.compactToolCalls ? 1 : 2)
         // GtkLabel counts the lines of each paragraph by itself, so a title of many lines would get them all.
-        gtk_label_set_text(OpaquePointer(title), name.split(whereSeparator: \.isNewline).joined(separator: " "))
+        let line = name.split(whereSeparator: \.isNewline).joined(separator: " ")
+        gtk_label_set_text(OpaquePointer(title), request.isAtLength ? name : line)
         showStatus(new.status)
 
         let hasDetail = new.hasDetail(showsDiff: look.showsDiffs)
         if hasDetail, disclosure == nil {
             addDisclosure()
+            if wasOpen {
+                open()
+            }
+        } else if !hasDetail {
+            removeDisclosure()
         }
         guard let disclosure else {
             return
         }
-        disclosure.widget.setAccessibleLabel("\(name), \(Self.text(new.status))")
-        if !hasDetail {
-            disclosure.keepFocus()
-            disclosure.isOpen = false
-            // An expander that cannot be used loses the keyboard, and GTK gives it to no widget. The transcript takes it,
-            // as when a row with the keyboard goes.
-            if gtk_widget_is_focus(disclosure.widget) != 0,
-               let transcript = gtk_widget_get_ancestor(disclosure.widget, gtk_scrolled_window_get_type()) {
-                gtk_widget_grab_focus(transcript)
-            }
+        // What waits for an answer is on screen beside the question, and not folded under a title that names only the
+        // tool. Once: the user may fold it.
+        if request.isWaiting, !hasOpenedForRequest {
+            hasOpenedForRequest = true
+            open()
         }
-        gtk_widget_set_sensitive(disclosure.widget, hasDetail ? 1 : 0)
+        // A screen reader reads all of it before it says anything else.
+        let spoken = line.count > Self.longestName ? line.prefix(Self.longestName) + "\u{2026}" : line
+        disclosure.widget.setAccessibleLabel("\(spoken), \(Self.text(new.status))")
         guard disclosure.isOpen else {
             return
         }
@@ -180,7 +198,23 @@ final class ChatGtkToolCard {
         }
     }
 
+    func setRequest(_ new: Request) {
+        guard new != request else {
+            return
+        }
+        request = new
+        if !new.isWaiting {
+            hasOpenedForRequest = false
+        }
+        pace.reset()
+        update(call)
+    }
+
+    var isOpen: Bool { disclosure?.isOpen ?? false }
+
     // MARK: - The line
+
+    private static let longestName = 120
 
     /// Moves the line into an expander.
     private func addDisclosure() {
@@ -197,13 +231,52 @@ final class ChatGtkToolCard {
             return box
         }
         g_object_unref(UnsafeMutableRawPointer(header))
-        made.onOpen = { [weak self] in self?.onOpen() }
+        made.onOpen = { [weak self] in
+            guard let self else {
+                return
+            }
+            if !isOpening {
+                onOpen()
+            }
+            onToggle()
+        }
         made.onFold = { [weak self] in
             self?.details = nil
             self?.shown = []
+            self?.onToggle()
         }
         gtk_box_append(widget.cast(to: GtkBox.self), made.widget)
         disclosure = made
+    }
+
+    /// Moves the line out of the expander, which has nothing to unfold any more.
+    private func removeDisclosure() {
+        guard let disclosure else {
+            return
+        }
+        // GTK would give the keyboard to the first widget it finds. The transcript takes it, as when a row with it goes.
+        if gtk_widget_get_focus_child(widget) != nil,
+           let transcript = gtk_widget_get_ancestor(widget, gtk_scrolled_window_get_type()) {
+            gtk_widget_grab_focus(transcript)
+        }
+        wasOpen = disclosure.isOpen
+        pace.cancel()
+        details = nil
+        shown = []
+        self.disclosure = nil
+        g_object_ref(UnsafeMutableRawPointer(header))
+        gtk_expander_set_label_widget(OpaquePointer(disclosure.widget), nil)
+        gtk_box_remove(widget.cast(to: GtkBox.self), disclosure.widget)
+        gtk_widget_set_margin_start(header, 0)
+        gtk_box_append(widget.cast(to: GtkBox.self), header)
+        g_object_unref(UnsafeMutableRawPointer(header))
+    }
+
+    /// Unfolds it, but not for the user: the place in the transcript is not kept for it.
+    func open() {
+        isOpening = true
+        disclosure?.isOpen = true
+        isOpening = false
     }
 
     private func showStatus(_ new: ToolCallModel.Status) {
