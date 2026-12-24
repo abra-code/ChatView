@@ -57,6 +57,7 @@ enum ACPWire {
     /// Maps an ACP tool_call payload onto ToolCallModel (defaults per the spec:
     /// kind "other", status "pending").
     static func parseToolCall(_ update: [String: Any]) -> ToolCallModel {
+        let update = withoutNulls(update)
         let content = parseToolCallContent(update["content"])
         return ToolCallModel(
             id: (update["toolCallId"] as? String) ?? "acp-tool-unidentified",
@@ -73,9 +74,7 @@ enum ACPWire {
     /// Maps an ACP tool_call_update payload; only the fields present on the wire are
     /// non-nil, so the store mutates just what changed.
     static func parseToolCallUpdate(_ update: [String: Any]) -> ToolCallUpdate {
-        // A JSON null (which the schema allows) says nothing: it must not clear the card's content
-        // or show as "<null>" in its input or output.
-        let update = update.filter { !ChatHostValue.isNull($0.value) }
+        let update = withoutNulls(update)
         let content = update["content"] != nil ? parseToolCallContent(update["content"]) : (text: "", diff: nil)
         return ToolCallUpdate(
             id: (update["toolCallId"] as? String) ?? "acp-tool-unidentified",
@@ -89,15 +88,19 @@ enum ACPWire {
         )
     }
 
+    /// A JSON null (which the schema allows) says nothing: it must not clear a card's content or show as
+    /// "<null>" in its input or output.
+    private static func withoutNulls(_ payload: [String: Any]) -> [String: Any] {
+        payload.filter { !ChatHostValue.isNull($0.value) }
+    }
+
     /// The tool call a session/request_permission names, as an update to that call's card: its
     /// kind, input and content. ACP lets an agent describe the call inside the request, and one
     /// that does so only there would otherwise leave the card with nothing to show beside the
     /// question. The request's title is left out (it is the question, not the call's name), and so
     /// is its status. Nil when the request names no call or describes nothing to show.
     static func permissionToolCallUpdate(_ toolCall: [String: Any]?) -> ToolCallUpdate? {
-        // A JSON null is "nothing said" here: kept, it would replace the card's input with "<null>"
-        // and clear its content.
-        guard let toolCall = toolCall?.filter({ !ChatHostValue.isNull($0.value) }), toolCall["toolCallId"] is String,
+        guard let toolCall = toolCall.map(withoutNulls), toolCall["toolCallId"] is String,
               toolCall["rawInput"] != nil || toolCall["content"] != nil || toolCall["kind"] != nil else {
             return nil
         }

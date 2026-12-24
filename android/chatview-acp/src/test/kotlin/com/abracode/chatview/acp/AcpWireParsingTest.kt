@@ -82,6 +82,8 @@ class AcpWireParsingTest {
     @Test
     fun parseToolCallDefaults() {
         val call = AcpWireParsing.parseToolCall(obj("""{"toolCallId":"call-2"}"""))
+        val nulls = """{"toolCallId":"call-2","title":null,"kind":null,"content":null,"rawInput":null,"rawOutput":null}"""
+        assertEquals("a null says nothing", call, AcpWireParsing.parseToolCall(obj(nulls)))
         assertEquals("spec default", ToolCallModel.Kind.OTHER, call.kind)
         assertEquals("spec default", ToolCallModel.Status.PENDING, call.status)
         assertEquals("", call.contentText)

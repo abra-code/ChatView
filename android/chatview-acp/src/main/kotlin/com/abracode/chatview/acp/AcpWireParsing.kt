@@ -50,7 +50,8 @@ object AcpWireParsing {
     }
 
     /** Maps an ACP tool_call payload onto ToolCallModel (defaults per the spec: kind "other", status "pending"). */
-    fun parseToolCall(update: JsonObject): ToolCallModel {
+    fun parseToolCall(payload: JsonObject): ToolCallModel {
+        val update = withoutNulls(payload)
         val content = parseToolCallContent(update["content"])
         return ToolCallModel(
             id = update.string("toolCallId") ?: "acp-tool-unidentified",
@@ -67,8 +68,7 @@ object AcpWireParsing {
     /**
      * Maps an ACP tool_call_update payload; only the fields present on the wire are non-null, so the store mutates
      * just what changed. A `content` key that is present but empty still clears nothing - it yields "" - while an
-     * ABSENT content key leaves contentText null so the card keeps the text it has. A JSON null (which the schema allows)
-     * says nothing: it must not clear the card's content or show as "<null>" in its input or output.
+     * ABSENT content key leaves contentText null so the card keeps the text it has.
      */
     fun parseToolCallUpdate(payload: JsonObject): ToolCallUpdate {
         val update = withoutNulls(payload)
@@ -86,6 +86,10 @@ object AcpWireParsing {
         )
     }
 
+    /**
+     * A JSON null (which the schema allows) says nothing: it must not clear a card's content or show as "<null>" in its
+     * input or output.
+     */
     private fun withoutNulls(payload: JsonObject) = JsonObject(payload.filterValues { it !is JsonNull })
 
     /**

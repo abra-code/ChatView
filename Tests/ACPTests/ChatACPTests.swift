@@ -171,6 +171,10 @@ final class ACPParsingTests: XCTestCase {
     }
 
     func testParseToolCallDefaults() {
+        XCTAssertEqual(
+            ACPWire.parseToolCall(["toolCallId": "call-2", "title": NSNull(), "kind": NSNull(), "content": NSNull(),
+                                   "rawInput": NSNull(), "rawOutput": NSNull()]),
+            ACPWire.parseToolCall(["toolCallId": "call-2"]), "a null says nothing")
         let call = ACPWire.parseToolCall(["toolCallId": "call-2"])
         XCTAssertEqual(call.kind, .other, "spec default")
         XCTAssertEqual(call.status, .pending, "spec default")
