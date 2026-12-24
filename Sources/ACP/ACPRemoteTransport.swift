@@ -264,11 +264,17 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
 
         do {
-            let handshake = try await connection.request("initialize", [
-                "protocolVersion": 1,
-                "bridgeToken": token,
-                "clientInfo": ["name": "ChatView", "title": "ChatView", "version": "0.3.0"],
-            ])
+            let handshake: [String: Any]
+            do {
+                handshake = try await connection.request("initialize", [
+                    "protocolVersion": 1,
+                    "bridgeToken": token,
+                    "clientInfo": ["name": "ChatView", "title": "ChatView", "version": "0.3.0"],
+                ])
+            } catch let error as ACPRemoteError where error.code == ACPRemoteError.tokenRefusedCode {
+                // Later the same code can come from the agent, when nobody has signed in to it.
+                throw ACPRemoteError.tokenRefused
+            }
             lock.withLock { agentIdentity = handshake }
             try await establishSession(on: connection, isReconnect: isReconnect)
             // Only now is the handshake done; retire the watchdog so a later slow turn is not
@@ -278,18 +284,21 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         } catch {
             lock.withLock { handshakeGeneration += 1 }
             let message = (error as? ACPRemoteError)?.message ?? "\(error)"
-            if isReconnect {
+            // Codes the bridge uses for "this will never work": a bad token, a session that
+            // does not exist, a session that has ended. Latch so the close below is not mistaken
+            // for a network drop and answered with a reconnect loop.
+            let isHopeless: Bool = lock.withLock {
+                if let code = (error as? ACPRemoteError)?.code, [ACPRemoteError.tokenRefusedCode, -32001, -32002].contains(code) {
+                    abandoned = true
+                }
+                return abandoned
+            }
+            if isReconnect, !isHopeless {
                 // A failed reconnect is not terminal: the loop keeps trying, and the composer
                 // stays gated by the connection state in the meantime.
                 logger.log("acp-remote: reconnect attempt failed: \(message)", .warning)
                 connection.close()
                 return
-            }
-            // Codes the bridge uses for "this will never work": a bad token, a session that
-            // does not exist, a session that has ended. Latch so the close below is not mistaken
-            // for a network drop and answered with a reconnect loop.
-            if let code = (error as? ACPRemoteError)?.code, [-32000, -32001, -32002].contains(code) {
-                lock.withLock { abandoned = true }
             }
             eventSink.yield(.error(message: message, recoverable: false))
             eventSink.yield(.connectionStateChanged(.offline))
@@ -430,6 +439,10 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
 
     private func handleSocketClosed(error: (any Error)?) {
         let shouldReconnect: Bool = lock.withLock {
+            // The bridge has not let us in, which connectOnce reports.
+            if !isAttached, (error as? ACPRemoteError)?.code == ACPRemoteError.tokenRefusedCode {
+                abandoned = true
+            }
             connection = nil
             isAttached = false
             pendingStop?.isSent = false
@@ -471,7 +484,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 // and is then followed by the clear below - leaving the transport reconnecting
                 // forever with nothing running to reconnect it.
                 let settled: Bool = self.lock.withLock {
-                    if self.connection != nil {
+                    if self.connection != nil || self.abandoned {
                         self.reconnectTask = nil
                         return true
                     }

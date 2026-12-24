@@ -1335,6 +1335,61 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.stop()
     }
 
+    /// The bridge refuses a wrong token without the id of the request.
+    func testAWrongTokenEndsTheConnectingWithAnError() async throws {
+        for isReconnect in [false, true] {
+            let (transport, factory, collector) = try makeTransport(settings: ["token": "s3cret"], bridge: ScriptedBridge(),
+                                                                    configure: { index, socket in
+                guard index == (isReconnect ? 1 : 0) else {
+                    return
+                }
+                socket.onSend = { socket, _ in
+                    socket.deliver(["jsonrpc": "2.0", "id": NSNull(),
+                                    "error": ["code": -32000, "message": "authentication failed"]])
+                    socket.dropConnection()
+                }
+            })
+            await transport.start()
+            if isReconnect {
+                collector.waitFor("connected") { collector.log.contains("state:connected") }
+                factory.socket(0)?.dropConnection()
+            }
+            collector.waitFor("the refusal", timeout: 5) { collector.log.last == "state:offline" }
+            XCTAssertEqual(collector.log.filter { $0.hasPrefix("error:") }, ["error:false:The agent bridge has refused the token"])
+            let attempts = factory.sockets.count
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            XCTAssertEqual(factory.sockets.count, attempts, "isReconnect: \(isReconnect)")
+            XCTAssertEqual(collector.log.last, "state:offline")
+            await transport.stop()
+        }
+    }
+
+    /// A bridge that was started again does not know the session.
+    func testARefusedReattachEndsTheReconnecting() async throws {
+        let (transport, factory, collector) = try makeTransport(bridge: ScriptedBridge(), configure: { index, socket in
+            guard index > 0 else {
+                return
+            }
+            let answer = socket.onSend
+            socket.onSend = { socket, message in
+                if message["method"] as? String == "bridge/attach" {
+                    socket.deliver(["jsonrpc": "2.0", "id": message["id"] ?? 0,
+                                    "error": ["code": -32001, "message": "unknown session"]])
+                } else {
+                    answer?(socket, message)
+                }
+            }
+        })
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        factory.socket(0)?.dropConnection()
+        collector.waitFor("the refusal", timeout: 5) { collector.log.last == "state:offline" }
+        XCTAssertTrue(collector.log.contains("error:false:unknown session"))
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(factory.sockets.count, 2)
+        await transport.stop()
+    }
+
     func testPermissionAnsweredWhileDisconnectedSurvivesTheReattach() async throws {
         let bridge = ScriptedBridge()
         let (transport, factory, collector) = try makeTransport(bridge: bridge)

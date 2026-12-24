@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -43,6 +44,13 @@ import kotlin.coroutines.resumeWithException
 /** A JSON-RPC error returned by the bridge, or a connection failure. */
 class AcpRemoteError(val code: Int?, override val message: String) : Exception(message) {
     override fun toString(): String = if (code != null) "$message (code $code)" else message
+
+    internal companion object {
+        /** The bridge uses this code also for what the agent reports, when nobody has signed in to it. */
+        const val TOKEN_REFUSED_CODE = -32000
+
+        fun tokenRefused() = AcpRemoteError(TOKEN_REFUSED_CODE, "The agent bridge has refused the token")
+    }
 }
 
 class AcpRemoteConnection(
@@ -148,7 +156,15 @@ class AcpRemoteConnection(
             return
         }
 
-        val responseID = (message["id"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return
+        val responseID = (message["id"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        if (responseID == null) {
+            // Whom the bridge does not let in it tells so without the id of the request, and closes the connection.
+            val code = ((message["error"] as? JsonObject)?.get("code") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+            if ((message["id"] ?: JsonNull) == JsonNull && code == AcpRemoteError.TOKEN_REFUSED_CODE) {
+                close(AcpRemoteError.tokenRefused())
+            }
+            return
+        }
         val continuation = synchronized(lock) { pending.remove(responseID) }
         if (continuation == null) {
             logger.log("acp-remote: response for an unknown request id $responseID", ChatLogLevel.WARNING)

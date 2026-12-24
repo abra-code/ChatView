@@ -61,6 +61,10 @@ struct ACPRemoteError: Error, CustomStringConvertible {
     let code: Int?
     let message: String
 
+    /// The bridge uses this code also for what the agent reports, when nobody has signed in to it.
+    static let tokenRefusedCode = -32000
+    static let tokenRefused = ACPRemoteError(code: tokenRefusedCode, message: "The agent bridge has refused the token")
+
     var description: String {
         if let code {
             return "\(message) (code \(code))"
@@ -170,6 +174,11 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
         }
 
         guard let responseID = ChatHostValue.wholeNumber(message["id"]) else {
+            // Whom the bridge does not let in it tells so without the id of the request, and closes the connection.
+            if message["id"].map(ChatHostValue.isNull) ?? true,
+               ChatHostValue.wholeNumber((message["error"] as? [String: Any])?["code"]) == ACPRemoteError.tokenRefusedCode {
+                close(error: ACPRemoteError.tokenRefused)
+            }
             return
         }
         let continuation: CheckedContinuation<[String: Any], any Error>? = lock.withLock {

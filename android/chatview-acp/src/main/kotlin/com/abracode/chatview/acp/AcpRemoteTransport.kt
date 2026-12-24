@@ -402,18 +402,23 @@ class AcpRemoteTransport(
         }
 
         try {
-            val handshake = connection.request(
-                "initialize",
-                buildJsonObject {
-                    put("protocolVersion", 1)
-                    put("bridgeToken", token)
-                    putJsonObject("clientInfo") {
-                        put("name", "ChatView")
-                        put("title", "ChatView")
-                        put("version", "0.3.0")
-                    }
-                },
-            )
+            val handshake = try {
+                connection.request(
+                    "initialize",
+                    buildJsonObject {
+                        put("protocolVersion", 1)
+                        put("bridgeToken", token)
+                        putJsonObject("clientInfo") {
+                            put("name", "ChatView")
+                            put("title", "ChatView")
+                            put("version", "0.3.0")
+                        }
+                    },
+                )
+            } catch (error: AcpRemoteError) {
+                // Later the same code can come from the agent, when nobody has signed in to it.
+                throw if (error.code == AcpRemoteError.TOKEN_REFUSED_CODE) AcpRemoteError.tokenRefused() else error
+            }
             synchronized(lock) { agentIdentity = handshake }
             establishSession(connection, isReconnect)
             // Only now is the handshake done; retire the watchdog so a later slow turn is not mistaken for a
@@ -433,19 +438,21 @@ class AcpRemoteTransport(
             synchronized(lock) { handshakeGeneration++ }
             watchdog?.cancel()
             val message = (error as? AcpRemoteError)?.message ?: error.toString()
-            if (isReconnect) {
+            // Codes the bridge uses for "this will never work": a bad token, a session that does not exist, a
+            // session that has ended. Latch so the close below is not mistaken for a network drop and answered
+            // with a reconnect loop.
+            val isHopeless = synchronized(lock) {
+                if ((error as? AcpRemoteError)?.code in setOf(AcpRemoteError.TOKEN_REFUSED_CODE, -32001, -32002)) {
+                    abandoned = true
+                }
+                abandoned
+            }
+            if (isReconnect && !isHopeless) {
                 // A failed reconnect is not terminal: the loop keeps trying, and the composer stays gated by the
                 // connection state in the meantime.
                 logger.log("acp-remote: reconnect attempt failed: $message", ChatLogLevel.WARNING)
                 connection.close()
                 return
-            }
-            // Codes the bridge uses for "this will never work": a bad token, a session that does not exist, a
-            // session that has ended. Latch so the close below is not mistaken for a network drop and answered
-            // with a reconnect loop.
-            val code = (error as? AcpRemoteError)?.code
-            if (code != null && code in setOf(-32000, -32001, -32002)) {
-                synchronized(lock) { abandoned = true }
             }
             emit(ChatEvent.Error(message, recoverable = false))
             emit(ChatEvent.ConnectionStateChanged(ChatConnectionState.OFFLINE))
@@ -589,6 +596,10 @@ class AcpRemoteTransport(
 
     private fun handleSocketClosed(error: Throwable?) {
         val shouldReconnect = synchronized(lock) {
+            // The bridge has not let us in, which connectOnce reports.
+            if (!isAttached && (error as? AcpRemoteError)?.code == AcpRemoteError.TOKEN_REFUSED_CODE) {
+                abandoned = true
+            }
             connection = null
             isAttached = false
             pendingStop?.isSent = false
@@ -623,7 +634,7 @@ class AcpRemoteTransport(
                 // and is then followed by the clear below - leaving the transport reconnecting
                 // forever with nothing running to reconnect it.
                 val settled = synchronized(lock) {
-                    if (connection != null) {
+                    if (connection != null || abandoned) {
                         reconnectJob = null
                         true
                     } else {

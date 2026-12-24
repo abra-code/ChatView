@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
@@ -644,6 +646,77 @@ class AcpRemoteTransportTest {
             h.collector.log().contains("state:reconnecting"),
         )
         assertEquals("no second attempt should have been made", 1, h.factory.sockets().size)
+        h.transport.stop()
+    }
+
+    private fun refusal(id: JsonElement, code: Int, message: String) = buildJsonObject {
+        put("jsonrpc", "2.0")
+        put("id", id)
+        putJsonObject("error") {
+            put("code", code)
+            put("message", message)
+        }
+    }
+
+    /** The bridge refuses a wrong token without the id of the request. */
+    @Test
+    fun reconnect_aWrongTokenEndsItWithAnError() = runBlocking {
+        for (isReconnect in listOf(false, true)) {
+            val h = makeTransport(
+                settings = mapOf("token" to "s3cret"),
+                bridge = ScriptedBridge(),
+                configure = { index, socket ->
+                    if (index == (if (isReconnect) 1 else 0)) {
+                        socket.onSend = { sending, _ ->
+                            sending.deliver(refusal(JsonNull, -32000, "authentication failed"))
+                            sending.dropConnection()
+                        }
+                    }
+                },
+            )
+            h.transport.start()
+            if (isReconnect) {
+                h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+                h.factory.socket(0)!!.dropConnection()
+            }
+            h.collector.waitFor("the refusal", timeoutMs = 5_000) { h.collector.log().lastOrNull() == "state:offline" }
+            assertEquals(
+                listOf("error:false:The agent bridge has refused the token"),
+                h.collector.log().filter { it.startsWith("error:") },
+            )
+            val attempts = h.factory.sockets().size
+            delay(1_500)
+            assertEquals("isReconnect: $isReconnect", attempts, h.factory.sockets().size)
+            assertEquals("state:offline", h.collector.log().last())
+            h.transport.stop()
+        }
+    }
+
+    /** A bridge that was started again does not know the session. */
+    @Test
+    fun reconnect_aRefusedReattachEndsIt() = runBlocking {
+        val h = makeTransport(
+            bridge = ScriptedBridge(),
+            configure = { index, socket ->
+                val answer = socket.onSend
+                if (index > 0) {
+                    socket.onSend = { sending, message ->
+                        if (message.str("method") == "bridge/attach") {
+                            sending.deliver(refusal(message.element("id")!!, -32001, "unknown session"))
+                        } else {
+                            answer?.invoke(sending, message)
+                        }
+                    }
+                }
+            },
+        )
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        h.factory.socket(0)!!.dropConnection()
+        h.collector.waitFor("the refusal", timeoutMs = 5_000) { h.collector.log().lastOrNull() == "state:offline" }
+        assertTrue(h.collector.log().contains("error:false:unknown session"))
+        delay(1_500)
+        assertEquals(2, h.factory.sockets().size)
         h.transport.stop()
     }
 
