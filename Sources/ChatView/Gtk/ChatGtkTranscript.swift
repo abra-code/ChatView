@@ -32,6 +32,10 @@ final class ChatGtkTranscript {
             let items = rows.map(\.item)
             show([])
             show(items)
+            if waitingRow != nil {
+                isWaiting = false
+                isWaiting = true
+            }
         }
     }
 
@@ -44,6 +48,23 @@ final class ChatGtkTranscript {
     private(set) var isFollowing = true
 
     private(set) var rows: [ChatGtkRow] = []
+
+    /// A row at the end that says an answer is awaited.
+    var isWaiting: Bool {
+        get { waitingRow != nil }
+        set {
+            if newValue, waitingRow == nil {
+                let row = ChatGtkRoleCard.waiting(look: look)
+                gtk_box_append(column, row)
+                waitingRow = row
+            } else if !newValue, let row = waitingRow {
+                gtk_box_remove(column, row)
+                waitingRow = nil
+            }
+        }
+    }
+    private(set) var waitingRow: UnsafeMutablePointer<GtkWidget>?
+
     let adjustment: UnsafeMutablePointer<GtkAdjustment>
     let jumpButton: UnsafeMutablePointer<GtkWidget>
     private let scrolled: UnsafeMutablePointer<GtkWidget>

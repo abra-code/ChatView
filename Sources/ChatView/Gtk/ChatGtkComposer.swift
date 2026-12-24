@@ -1,7 +1,7 @@
 // Sources/ChatView/Gtk/ChatGtkComposer.swift
 //
-// The composer: the field for the user's message with Send, or Stop while an answer is on its way, and above it a line
-// that says when there is no connection.
+// The composer: the field for the user's message with Send, or Stop while an answer is on its way, a button for the
+// host's file picker if it has one, and above them a line that says when there is no connection.
 //
 // The field grows with its text from one line (three with submitOn "modifier-return") to eight and then scrolls. Its
 // text is the store's draft, so it outlives the widget.
@@ -9,6 +9,8 @@
 // Return: an input method gets the key first, and one that is composing keeps it, so a Return that ends a composition
 // never sends. Shift+Return makes a new line. Control+Return sends, and with "modifier-return" only that does; it is the
 // button's key there, so during an answer, when there is no Send, it does nothing.
+//
+// A click on Send ends a composition and sends its text too.
 //
 // Escape stops the answer, as it stops loading in GNOME's applications (Control and a period opens the emoji chooser
 // in a GtkTextView). Without an answer it is left to the window, which may close a dialog with it.
@@ -57,9 +59,12 @@ final class ChatGtkComposer {
     let field: Widget
     let sendButton: Widget
     let stopButton: Widget
+    let attachButton: Widget
     let connectionLine: Widget
     let placeholder: Widget
     private let scrolled: Widget
+    /// As high as a line, and never seen. It tells when the font changes, for which a widget has no signal.
+    private let ruler: Widget
     private let store: ChatStore
     private let buffer: UnsafeMutablePointer<GtkTextBuffer>
 
@@ -79,7 +84,11 @@ final class ChatGtkComposer {
     /// The store as it is now, for what a key or a click does.
     private var live: State { State(store, configuration) }
     /// The text an input method is composing. It is not in the buffer yet.
-    private(set) var isComposing = false
+    private var preedit = ""
+    var isComposing: Bool { !preedit.isEmpty }
+    /// The composed text when Send was clicked, until the input method has put it in the buffer or the time is up.
+    private var composedToSend: String?
+    private var sendTimer: guint = 0
     private var isApplying = false
     /// The keyboard was in the composer when it was disabled, and comes back.
     private var expectsFocus = false
@@ -88,6 +97,8 @@ final class ChatGtkComposer {
     /// The field's inner margins, an entry's in libadwaita.
     private static let inset = (horizontal: Int32(9), vertical: Int32(8))
     private static let mostLines: Int32 = 8
+    /// How long a click on Send waits for the input method, in milliseconds. It is another process on Wayland.
+    private static let commitTime: guint = 150
 
     init(store: ChatStore, configuration: ChatConfiguration) {
         self.store = store
@@ -127,12 +138,26 @@ final class ChatGtkComposer {
         gtk_overlay_set_child(OpaquePointer(overlay), scrolled)
         gtk_overlay_add_overlay(OpaquePointer(overlay), placeholder)
 
+        ruler = gtk_viewport_new(nil, nil)!
+        let letter = gtk_label_new("X")!
+        letter.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
+        gtk_viewport_set_child(OpaquePointer(ruler), letter)
+        gtk_widget_set_halign(ruler, GTK_ALIGN_START)
+        gtk_widget_set_valign(ruler, GTK_ALIGN_START)
+        gtk_widget_set_can_target(ruler, 0)
+        gtk_widget_set_opacity(ruler, 0)
+        gtk_overlay_add_overlay(OpaquePointer(overlay), ruler)
+
         sendButton = Self.button("go-up-symbolic", "Send")
         gtk_widget_add_css_class(sendButton, "suggested-action")
         stopButton = Self.button("media-playback-stop-symbolic", "Stop")
         gtk_widget_set_visible(stopButton, 0)
 
+        attachButton = Self.button("mail-attachment-symbolic", "Attach")
+        gtk_widget_add_css_class(attachButton, "flat")
+
         let entry = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
+        gtk_box_append(entry.cast(to: GtkBox.self), attachButton)
         gtk_box_append(entry.cast(to: GtkBox.self), overlay)
         gtk_box_append(entry.cast(to: GtkBox.self), stopButton)
         gtk_box_append(entry.cast(to: GtkBox.self), sendButton)
@@ -151,6 +176,7 @@ final class ChatGtkComposer {
         connect()
         applyConfiguration()
         gtk_widget_set_sensitive(field, 0)
+        gtk_widget_set_sensitive(attachButton, 0)
         updateSend()
     }
 
@@ -170,17 +196,33 @@ final class ChatGtkComposer {
             self?.textChanged()
         }
         ChatGtkSignals.onText(UnsafeMutableRawPointer(field), "preedit-changed") { [weak self] preedit in
-            self?.isComposing = !preedit.isEmpty
+            self?.preedit = preedit
             self?.updatePlaceholder()
+            self?.updateSend()
         }
         ChatGtkSignals.on(UnsafeMutableRawPointer(field), "map") { [weak self] in
             self?.updateHeight()
         }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(gtk_scrollable_get_vadjustment(OpaquePointer(ruler))!), "changed") { [weak self] in
+            // It comes in the middle of a layout.
+            ChatGtkSignals.whenIdle(priority: G_PRIORITY_HIGH_IDLE) {
+                self?.updateHeight()
+            }
+        }
         ChatGtkSignals.on(UnsafeMutableRawPointer(sendButton), "clicked") { [weak self] in
-            self?.submit()
+            self?.sendClicked()
         }
         ChatGtkSignals.on(UnsafeMutableRawPointer(stopButton), "clicked") { [weak self] in
-            self?.store.stop()
+            guard let self, live.isAnswering, !live.isOff else {
+                return
+            }
+            store.stop()
+        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(attachButton), "clicked") { [weak self] in
+            guard let self, !live.isOff, !live.isAsking else {
+                return
+            }
+            store.triggerAttach()
         }
         let keys = gtk_event_controller_key_new()!
         // Ahead of the text view, which makes a new line of any Return.
@@ -286,9 +328,56 @@ final class ChatGtkComposer {
             store.notifyComposerActivity()
         }
         updateSend()
+        if composedToSend != nil {
+            // The input method has put its text there. Not inside its own call.
+            ChatGtkSignals.whenIdle(priority: G_PRIORITY_HIGH_IDLE) { [weak self] in
+                guard let self, composedToSend != nil else {
+                    return
+                }
+                composedToSend = ""
+                submit()
+            }
+        }
+    }
+
+    /// An input method that is reset puts its text in the buffer at once, or a little later, or drops it. It is sent in
+    /// each case, and once.
+    private func sendClicked() {
+        guard isComposing, composedToSend == nil else {
+            submit()
+            return
+        }
+        let (composed, before) = (preedit, text)
+        gtk_text_view_reset_im_context(field.cast(to: GtkTextView.self))
+        guard text == before else {
+            submit()
+            return
+        }
+        composedToSend = composed
+        sendTimer = ChatGtkSignals.after(milliseconds: Self.commitTime) { [weak self] in
+            self?.sendTimer = 0
+            self?.submit()
+        }
+        updateSend()
+    }
+
+    /// Puts the text of a composition that Send has ended in the buffer, if the input method has not.
+    private func takeComposed() {
+        if sendTimer != 0 {
+            g_source_remove(sendTimer)
+            sendTimer = 0
+        }
+        guard let composed = composedToSend else {
+            return
+        }
+        composedToSend = nil
+        if !composed.isEmpty {
+            gtk_text_buffer_insert_interactive_at_cursor(buffer, composed, -1, 1)
+        }
     }
 
     private func submit() {
+        takeComposed()
         let now = live
         guard !now.isOff, !now.isAsking else {
             return
@@ -328,13 +417,14 @@ final class ChatGtkComposer {
         }
 
         let isPaused = new.isOff || new.isAsking
-        let hadFocus = [field, sendButton, stopButton].contains { gtk_widget_is_focus($0) != 0 }
+        let hadFocus = [field, sendButton, stopButton, attachButton].contains { gtk_widget_is_focus($0) != 0 }
         if isPaused, hadFocus, gtk_widget_is_focus(stopButton) == 0 || new.isOff || !new.isAnswering {
             // Before GTK takes it from a widget that gets disabled and gives it to the next one.
             expectsFocus = true
             parkFocus()
         }
         gtk_widget_set_sensitive(field, isPaused ? 0 : 1)
+        gtk_widget_set_sensitive(attachButton, isPaused ? 0 : 1)
         if !isPaused {
             let isGone = gtk_widget_is_focus(new.isAnswering ? sendButton : stopButton) != 0
             if isGone || (expectsFocus && isFocusParked()) {
@@ -349,7 +439,7 @@ final class ChatGtkComposer {
     }
 
     private func updateSend() {
-        let isEmpty = state.draft.trimmingWhitespaceAndNewlines().isEmpty
+        let isEmpty = (state.draft + preedit + (composedToSend ?? "")).trimmingWhitespaceAndNewlines().isEmpty
         if isEmpty, gtk_widget_is_focus(sendButton) != 0 {
             // Before the button is disabled: GTK takes the keyboard from it and gives it to nobody.
             gtk_widget_grab_focus(field)
@@ -365,6 +455,7 @@ final class ChatGtkComposer {
         gtk_label_set_text(OpaquePointer(placeholder), configuration.placeholder)
         let name = configuration.placeholder.trimmingWhitespaceAndNewlines()
         field.setAccessibleLabel(name.isEmpty ? "Message" : name)
+        gtk_widget_set_visible(attachButton, configuration.attachEnabled ? 1 : 0)
         updateHeight()
     }
 

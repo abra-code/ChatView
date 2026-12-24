@@ -26,8 +26,8 @@ public final class ChatGtkView {
     public let widget: OpaquePointer
 
     /// The configuration. Setting it later changes how the rows look (roles, role labels, remote images) and the
-    /// composer (placeholder, submitOn, inputEnabled). What the store reads (readOnly, the initial content) is taken
-    /// from the first one, as in the SwiftUI view.
+    /// composer (placeholder, submitOn, inputEnabled, attachEnabled). What the store reads (readOnly, the initial
+    /// content) is taken from the first one, as in the SwiftUI view.
     public var configuration: ChatConfiguration {
         didSet {
             transcript.look = ChatGtkRowLook(configuration)
@@ -60,7 +60,13 @@ public final class ChatGtkView {
         case items
         case generation
         case composer
+        case waiting
     }
+
+    /// How long nothing has come of an answer before the transcript says so, in milliseconds. Most begin sooner, and a
+    /// spinner that flashes is a distraction.
+    var waitingDelay: guint = 2000
+    private var waitingTimer: guint = 0
 
     private var marked: Set<Part> = []
     private var updatePending = false
@@ -146,7 +152,7 @@ public final class ChatGtkView {
         }
         isObserving = true
         // At once, so the first frame has the rows.
-        marked = [.items, .generation, .composer]
+        marked = [.items, .generation, .composer, .waiting]
         update()
     }
 
@@ -194,6 +200,24 @@ public final class ChatGtkView {
         }
         if let composer, parts.contains(.composer) {
             composer.show(read(.composer) { ChatGtkComposer.State(store, configuration) })
+        }
+        if parts.contains(.waiting) {
+            showWaiting(read(.waiting) { store.awaitingReply && !store.isStreaming })
+        }
+    }
+
+    private func showWaiting(_ isWaiting: Bool) {
+        if !isWaiting {
+            if waitingTimer != 0 {
+                g_source_remove(waitingTimer)
+                waitingTimer = 0
+            }
+            transcript.isWaiting = false
+        } else if waitingTimer == 0, !transcript.isWaiting {
+            waitingTimer = ChatGtkSignals.after(milliseconds: waitingDelay) { [weak self] in
+                self?.waitingTimer = 0
+                self?.transcript.isWaiting = true
+            }
         }
     }
 
