@@ -47,6 +47,14 @@ private let signalTrampoline: @convention(c) (gpointer?, gpointer?) -> Void = { 
     runHandler(data)
 }
 
+@MainActor
+private final class FlagsHandler {
+    let run: @MainActor (GtkStateFlags) -> Void
+    init(_ run: @escaping @MainActor (GtkStateFlags) -> Void) {
+        self.run = run
+    }
+}
+
 // "notify" (object, the property's description, user data).
 private let notifyTrampoline: @convention(c) (gpointer?, gpointer?, gpointer?) -> Void = { _, _, data in
     runHandler(data)
@@ -108,6 +116,23 @@ enum ChatGtkSignals {
                               Unmanaged.passRetained(Handler(run)).toOpaque(), releaseWithClosure, GConnectFlags(rawValue: 0))
     }
 
+    /// The same for "state-flags-changed", with the flags there were before.
+    static func onFlags(_ object: UnsafeMutableRawPointer, _ signal: String, _ run: @escaping @MainActor (GtkStateFlags) -> Void) {
+        let trampoline: @convention(c) (gpointer?, GtkStateFlags, gpointer?) -> Void = { _, flags, data in
+            guard let data else {
+                return
+            }
+            let handler = Unmanaged<FlagsHandler>.fromOpaque(data).takeUnretainedValue()
+            MainActor.assumeIsolated { handler.run(flags) }
+        }
+        g_signal_connect_data(object, signal, unsafeBitCast(trampoline, to: GCallback.self),
+                              Unmanaged.passRetained(FlagsHandler(run)).toOpaque(), { data, _ in
+            if let data {
+                Unmanaged<FlagsHandler>.fromOpaque(data).release()
+            }
+        }, GConnectFlags(rawValue: 0))
+    }
+
     /// Runs `run` at each key a key controller gets. It says whether the key was used, so nobody else gets it.
     static func onKey(_ controller: UnsafeMutableRawPointer, _ run: @escaping @MainActor (guint, GdkModifierType) -> Bool) {
         let trampoline: @convention(c) (gpointer?, guint, guint, GdkModifierType, gpointer?) -> gboolean = { _, key, _, modifiers, data in
@@ -138,8 +163,8 @@ enum ChatGtkSignals {
     }
 
     /// Runs `run` once, that much later, unless the source it returns is removed before.
-    static func after(milliseconds: guint, _ run: @escaping @MainActor () -> Void) -> guint {
-        g_timeout_add_full(G_PRIORITY_DEFAULT, milliseconds, { data in
+    static func after(milliseconds: guint, priority: Int32 = G_PRIORITY_DEFAULT, _ run: @escaping @MainActor () -> Void) -> guint {
+        g_timeout_add_full(priority, milliseconds, { data in
             runHandler(data)
             return 0
         }, Unmanaged.passRetained(Handler(run)).toOpaque(), { data in
@@ -237,10 +262,19 @@ extension UnsafeMutablePointer where Pointee == GtkWidget {
 
     /// The name assistive programs read for it.
     func setAccessibleLabel(_ label: String) {
-        var property = GTK_ACCESSIBLE_PROPERTY_LABEL
+        setAccessible(GTK_ACCESSIBLE_PROPERTY_LABEL, label)
+    }
+
+    /// What they read after the name.
+    func setAccessibleDescription(_ description: String) {
+        setAccessible(GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, description)
+    }
+
+    private func setAccessible(_ property: GtkAccessibleProperty, _ text: String) {
+        var property = property
         var value = GValue()
         gtk_accessible_property_init_value(property, &value)
-        g_value_set_string(&value, label)
+        g_value_set_string(&value, text)
         gtk_accessible_update_property_value(OpaquePointer(self), 1, &property, &value)
         g_value_unset(&value)
     }

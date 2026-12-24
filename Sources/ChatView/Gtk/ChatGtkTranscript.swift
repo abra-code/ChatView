@@ -50,7 +50,16 @@ final class ChatGtkTranscript {
     /// Whether the end is followed. It is at first.
     private(set) var isFollowing = true
 
+    /// Told, also in the middle of a layout, when what is in view may be something else.
+    var onViewChanged: @MainActor () -> Void = {}
+
     private(set) var rows: [ChatGtkRow] = []
+
+    /// The style sheet's, around the column.
+    private static let padding = 12.0
+
+    /// The calls that permission requests are about, by their ids.
+    private(set) var requests: [String: ChatGtkToolCard.Request] = [:]
 
     /// A row at the end that says an answer is awaited.
     var isWaiting: Bool {
@@ -223,6 +232,8 @@ final class ChatGtkTranscript {
                 row = ChatGtkRow(item, look: look) { [weak self] url in
                     self?.allowsLink(url) ?? false
                 }
+                row.toolCard?.onToggle = { [weak self] in self?.onViewChanged() }
+                row.toolCard?.setRequest(requests[item.id] ?? .init())
                 row.onOpen = { [weak self, weak row] in
                     if let self, let row {
                         keepTopInView(of: row)
@@ -239,6 +250,16 @@ final class ChatGtkTranscript {
         rows.replaceSubrange(start..<oldEnd, with: shown)
     }
 
+    func setRequests(_ new: [String: ChatGtkToolCard.Request]) {
+        guard new != requests else {
+            return
+        }
+        requests = new
+        for row in rows {
+            row.toolCard?.setRequest(new[row.item.id] ?? .init())
+        }
+    }
+
     private func remove(_ row: ChatGtkRow) {
         // GTK gives the focus of a removed widget to the first one it finds, the first message, and scrolls there.
         if gtk_widget_get_focus_child(row.widget) != nil {
@@ -249,6 +270,33 @@ final class ChatGtkTranscript {
             unfolding = nil
         }
         gtk_box_remove(column, row.widget)
+    }
+
+    // MARK: - One call
+
+    private func callRow(_ id: String) -> ChatGtkRow? {
+        rows.last { $0.item.id == id && $0.toolCard != nil }
+    }
+
+    /// Whether the card of a call is unfolded, and whether all of its row is in view.
+    func place(ofCall id: String) -> (isOpen: Bool, isInView: Bool) {
+        guard let row = callRow(id), let card = row.toolCard, let place = place(of: row) else {
+            return (false, false)
+        }
+        // In the scrolled content, the column's padding included.
+        let start = place.top + Self.padding - gtk_adjustment_get_value(adjustment)
+        return (card.isOpen, start >= -1 && start + place.height <= gtk_adjustment_get_page_size(adjustment) + 1)
+    }
+
+    /// Unfolds a call and brings it into view from its beginning.
+    func showCall(_ id: String) {
+        guard let row = callRow(id), let height = place(of: row)?.height else {
+            return
+        }
+        unfolding = Unfolding(row: row, upper: gtk_adjustment_get_upper(adjustment), height: height, lastHeight: height)
+        row.toolCard?.open()
+        // Now, and again with each layout of what has unfolded.
+        boundsChanged()
     }
 
     // MARK: - Following the end
@@ -310,6 +358,7 @@ final class ChatGtkTranscript {
         } else {
             lastValue = gtk_adjustment_get_value(adjustment)
         }
+        onViewChanged()
     }
 
     /// Keeps the beginning of a row that unfolds in view, or the end when that is nearer. In each layout: the height of a
@@ -358,6 +407,7 @@ final class ChatGtkTranscript {
                 setFollowing(true)
             }
         }
+        onViewChanged()
     }
 
     private func setFollowing(_ following: Bool) {

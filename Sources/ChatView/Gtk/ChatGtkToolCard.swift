@@ -68,22 +68,34 @@ final class ChatGtkToolCard {
     let widget: UnsafeMutablePointer<GtkWidget>
     /// Folds the details, once there are some.
     private(set) var disclosure: ChatGtkDisclosure?
-    /// Told when it unfolds.
+    /// Told when the user unfolds it.
     var onOpen: @MainActor () -> Void = {}
 
     private let look: ChatGtkRowLook
     private let allowsLink: @MainActor (URL) -> Bool
-    private let limits = ToolDetailLimits.preview
+    private var limits: ToolDetailLimits { request.isAtLength ? .asked : .preview }
+    /// What permission requests have to do with the call.
+    private(set) var request = Request()
+    /// Told when it has unfolded or folded, whoever did it.
+    var onToggle: @MainActor () -> Void = {}
     private var call: ToolCallModel
     private let header: UnsafeMutablePointer<GtkWidget>
     private let icon: UnsafeMutablePointer<GtkWidget>
     private let title: UnsafeMutablePointer<GtkWidget>
     private var status: UnsafeMutablePointer<GtkWidget>?
     private var shownStatus: ToolCallModel.Status?
+    private var hasOpenedForRequest = false
     /// It was unfolded when its details went, and is again when there are some.
     private var wasOpen = false
     private var isOpening = false
     private let pace = ChatGtkPace()
+
+    struct Request: Equatable {
+        /// One is or was about it. It shows its title in full and its details at length.
+        var isAtLength = false
+        /// One waits for an answer.
+        var isWaiting = false
+    }
 
     /// One part of the details.
     private enum Part: Equatable {
@@ -131,8 +143,6 @@ final class ChatGtkToolCard {
         gtk_widget_add_css_class(icon, ChatGtkStyle.secondary)
         title = label("", classes: look.compactToolCalls ? [ChatGtkStyle.caption, ChatGtkStyle.secondary]
                                                          : [ChatGtkStyle.toolTitle])
-        gtk_label_set_ellipsize(OpaquePointer(title), PANGO_ELLIPSIZE_END)
-        gtk_label_set_lines(OpaquePointer(title), look.compactToolCalls ? 1 : 2)
         gtk_widget_set_hexpand(title, 1)
         if !look.compactToolCalls {
             gtk_widget_add_css_class(widget, ChatGtkStyle.tool)
@@ -147,9 +157,11 @@ final class ChatGtkToolCard {
         call = new
         let name = ChatVisibleText.visible(new.title)
         gtk_image_set_from_icon_name(OpaquePointer(icon), Self.iconName(new.kind))
+        gtk_label_set_ellipsize(OpaquePointer(title), request.isAtLength ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END)
+        gtk_label_set_lines(OpaquePointer(title), request.isAtLength ? -1 : look.compactToolCalls ? 1 : 2)
         // GtkLabel counts the lines of each paragraph by itself, so a title of many lines would get them all.
         let line = name.split(whereSeparator: \.isNewline).joined(separator: " ")
-        gtk_label_set_text(OpaquePointer(title), line)
+        gtk_label_set_text(OpaquePointer(title), request.isAtLength ? name : line)
         showStatus(new.status)
 
         let hasDetail = new.hasDetail(showsDiff: look.showsDiffs)
@@ -163,6 +175,12 @@ final class ChatGtkToolCard {
         }
         guard let disclosure else {
             return
+        }
+        // What waits for an answer is on screen beside the question, and not folded under a title that names only the
+        // tool. Once: the user may fold it.
+        if request.isWaiting, !hasOpenedForRequest {
+            hasOpenedForRequest = true
+            open()
         }
         // A screen reader reads all of it before it says anything else.
         let spoken = line.count > Self.longestName ? line.prefix(Self.longestName) + "\u{2026}" : line
@@ -179,6 +197,20 @@ final class ChatGtkToolCard {
             showDetails()
         }
     }
+
+    func setRequest(_ new: Request) {
+        guard new != request else {
+            return
+        }
+        request = new
+        if !new.isWaiting {
+            hasOpenedForRequest = false
+        }
+        pace.reset()
+        update(call)
+    }
+
+    var isOpen: Bool { disclosure?.isOpen ?? false }
 
     // MARK: - The line
 
@@ -200,13 +232,18 @@ final class ChatGtkToolCard {
         }
         g_object_unref(UnsafeMutableRawPointer(header))
         made.onOpen = { [weak self] in
-            if let self, !isOpening {
+            guard let self else {
+                return
+            }
+            if !isOpening {
                 onOpen()
             }
+            onToggle()
         }
         made.onFold = { [weak self] in
             self?.details = nil
             self?.shown = []
+            self?.onToggle()
         }
         gtk_box_append(widget.cast(to: GtkBox.self), made.widget)
         disclosure = made
