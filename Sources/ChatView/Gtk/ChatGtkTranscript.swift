@@ -8,8 +8,9 @@
 //
 // Following: a change of the content or of the window changes the adjustment's bounds ("changed"), and a scroll
 // changes its value ("value-changed"). While the end is followed, a change of the bounds moves to the new end inside
-// the same layout, so no frame shows the old place. A scroll up of any size ends the following, and one down that
-// comes near the end starts it again.
+// the same layout. The viewport has placed the rows by then and forgets that it has to do so again, so the rows are
+// placed once more after the layout and before the drawing: no frame shows the old place. A scroll up of any size ends
+// the following, and one down that comes near the end starts it again.
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -74,6 +75,9 @@ final class ChatGtkTranscript {
     /// The bounds at the last "changed", to tell a scroll from a move that new bounds caused.
     private var lastUpper = 0.0
     private var lastPage = 0.0
+    /// The place has changed inside a layout.
+    private var mustPlaceRows = false
+    private var frameClock: (clock: OpaquePointer, handler: gulong)?
 
     /// Coming this near to the end, going down, starts the following again.
     private static let nearEnd = 24.0
@@ -119,6 +123,21 @@ final class ChatGtkTranscript {
         ChatGtkSignals.on(UnsafeMutableRawPointer(adjustment), "value-changed") { [weak self] in
             self?.valueChanged()
         }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(scrolled), "realize") { [weak self] in
+            self?.followFrames()
+        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(scrolled), "unrealize") { [weak self] in
+            self?.leaveFrames()
+        }
+        let click = gtk_gesture_click_new()!
+        gtk_gesture_single_set_button(click, 0)   // each of them
+        gtk_event_controller_set_propagation_phase(click, GTK_PHASE_CAPTURE)
+        for signal in ["pressed", "released"] {
+            ChatGtkSignals.onClick(UnsafeMutableRawPointer(click), signal) { [weak self] in
+                self?.keepPlaceForClick()
+            }
+        }
+        gtk_widget_add_controller(scrolled, click)
         ChatGtkSignals.on(UnsafeMutableRawPointer(jumpButton), "clicked") { [weak self] in
             self?.follow()
         }
@@ -131,6 +150,22 @@ final class ChatGtkTranscript {
 
     func takeFocus() {
         gtk_widget_grab_focus(scrolled)
+    }
+
+    /// The viewport, which moves the rows.
+    private var viewport: UnsafeMutablePointer<GtkWidget> {
+        gtk_widget_get_parent(UnsafeMutableRawPointer(column).assumingMemoryBound(to: GtkWidget.self))
+    }
+
+    /// GTK scrolls to the beginning of a widget that takes the focus, which helps with the Tab key. What is clicked is in
+    /// sight already, and must not move under the pointer.
+    func keepPlaceForClick() {
+        gtk_viewport_set_scroll_to_focus(OpaquePointer(viewport), 0)
+        ChatGtkSignals.whenIdle(priority: G_PRIORITY_DEFAULT_IDLE) { [weak self] in
+            if let self {
+                gtk_viewport_set_scroll_to_focus(OpaquePointer(viewport), 1)
+            }
+        }
     }
 
     // MARK: - Rows
@@ -206,6 +241,28 @@ final class ChatGtkTranscript {
         let end = gtk_adjustment_get_upper(adjustment) - gtk_adjustment_get_page_size(adjustment)
         lastValue = max(end, gtk_adjustment_get_lower(adjustment))
         gtk_adjustment_set_value(adjustment, lastValue)
+        mustPlaceRows = true
+    }
+
+    /// GDK repeats the layout while something asks for it, and draws after that. GTK's own part comes first.
+    private func followFrames() {
+        guard frameClock == nil, let clock = gtk_widget_get_frame_clock(scrolled) else {
+            return
+        }
+        frameClock = (clock, ChatGtkSignals.on(UnsafeMutableRawPointer(clock), "layout", flags: G_CONNECT_AFTER) { [weak self] in
+            guard let self, mustPlaceRows else {
+                return
+            }
+            mustPlaceRows = false
+            gtk_widget_queue_allocate(viewport)
+        })
+    }
+
+    private func leaveFrames() {
+        if let (clock, handler) = frameClock {
+            g_signal_handler_disconnect(UnsafeMutableRawPointer(clock), handler)
+            frameClock = nil
+        }
     }
 
     private func boundsChanged() {

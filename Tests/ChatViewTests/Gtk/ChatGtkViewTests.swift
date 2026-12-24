@@ -154,6 +154,16 @@ final class ChatGtkViewTests: XCTestCase {
         return gtk_adjustment_get_upper(adjustment) - gtk_adjustment_get_page_size(adjustment) - gtk_adjustment_get_value(adjustment)
     }
 
+    /// How far the rows are from where the scroll bar says.
+    private func misplacement(_ view: ChatGtkView) -> Double {
+        var bounds = graphene_rect_t()
+        let column = view.transcript.rows.first.flatMap { gtk_widget_get_parent($0.widget) }
+        guard gtk_widget_compute_bounds(column, view.transcript.widget, &bounds) != 0 else {
+            return .infinity
+        }
+        return abs(Double(bounds.origin.y) + gtk_adjustment_get_value(view.transcript.adjustment))
+    }
+
     /// The rows' widgets as GTK has them.
     private func children(_ transcript: ChatGtkTranscript) -> [Widget] {
         var result: [Widget] = []
@@ -453,11 +463,13 @@ final class ChatGtkViewTests: XCTestCase {
         let window = present(view)
         var frames = 0
         var behind: [Double] = []
+        var misplaced: [Double] = []
         let clock = UnsafeMutableRawPointer(gtk_widget_get_frame_clock(window)!)
         ChatGtkSignals.on(clock, "after-paint") { [weak self, weak view] in
             guard let self, let view else { return }
             frames += 1
             behind.append(below(view))
+            misplaced.append(misplacement(view))
         }
         var text = ""
         let before = gtk_adjustment_get_upper(view.transcript.adjustment)
@@ -473,6 +485,7 @@ final class ChatGtkViewTests: XCTestCase {
         XCTAssertGreaterThan(gtk_adjustment_get_upper(view.transcript.adjustment), before + 100, "the answer grew")
         XCTAssertGreaterThan(frames, 5)
         XCTAssertLessThanOrEqual(behind.max() ?? .infinity, 1)
+        XCTAssertLessThanOrEqual(misplaced.max() ?? .infinity, 1, "the rows are drawn where the scroll bar says")
         XCTAssertEqual(view.transcript.rows.filter { $0.item.id == "s" }.count, 1)
     }
 
@@ -541,7 +554,8 @@ final class ChatGtkViewTests: XCTestCase {
         XCTAssertEqual(below(view), 0, accuracy: 1)
     }
 
-    /// GTK scrolls to a widget that takes the focus. Text that is in sight already must not move under the pointer.
+    /// GTK scrolls to a widget that takes the focus. Text that is in sight already must not move under the pointer, and the
+    /// Tab key still brings what it comes to into view.
     func testAClickIntoAMessageDoesNotScroll() throws {
         let host = Host()
         host.transcript = try json(long(20) + [message("tall", (0..<60).map { "Line \($0) of a long answer." }.joined(separator: "\n\n"))])
@@ -549,10 +563,14 @@ final class ChatGtkViewTests: XCTestCase {
         _ = present(view)
         XCTAssertEqual(below(view), 0, accuracy: 1)
         let body = try XCTUnwrap(view.transcript.rows.last?.card?.body)
+        view.transcript.keepPlaceForClick()
         gtk_widget_grab_focus(Widget(body.widget))
         pump(400)
         XCTAssertEqual(below(view), 0, accuracy: 1)
         XCTAssertTrue(view.transcript.isFollowing)
+        gtk_widget_grab_focus(Widget(try XCTUnwrap(view.transcript.rows.first?.card?.body).widget))
+        pump(400)
+        XCTAssertLessThan(gtk_adjustment_get_value(view.transcript.adjustment), 100)
     }
 
     // MARK: - Session
