@@ -12,6 +12,9 @@ emitter and asserted, unchanged, by both the Swift replay test and the Kotlin po
   committed `*.expected.json`; it also round-trips every transcript golden.
 - Kotlin guardrail: the A3/A5 ports decode these same files. The Kotlin event decoder is written
   against THIS README, not against the Swift emitter's source.
+- JavaScript guardrail: the tests of `web/chatview` read these same files where they are. They route
+  every scenario through the store and compare the parsed trees, and decode and encode every
+  transcript golden.
 
 All JSON is UTF-8, compact, with SORTED KEYS. Slashes are not escaped; non-ASCII (emoji) is
 emitted as raw UTF-8 (not `\u` sequences), matching kotlinx.serialization's default. Every file

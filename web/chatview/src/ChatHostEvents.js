@@ -20,7 +20,6 @@
 // event in the middle of its work has to look afterwards at what is still true (`sessionNumber` of the store).
 
 import { sortedJSON } from "./ChatModel.js";
-import { errorText } from "./ChatTransport.js";
 
 export class ChatHostEvents {
     #onEvent;
@@ -38,7 +37,8 @@ export class ChatHostEvents {
         try {
             this.#onEvent?.(event);
         } catch (error) {
-            this.#logger.log(`Chat: the host failed on the event "${event.event}": ${errorText(error)}`, "error");
+            // Not its message, which can quote an address or a key.
+            this.#logger.log(`Chat: the host failed on the event "${event.event}" (${error?.name ?? typeof error})`, "error");
         }
     }
 

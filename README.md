@@ -116,6 +116,19 @@ The bridge prints a ready-to-paste transport config. In your own host:
 
 **The token is a credential for code execution.** An ACP agent runs tools on the bridge host, so anyone with the token can run them. The bridge binds `127.0.0.1` by default and writes its token file `0600`; the client refuses cleartext `ws://` to anything that is not loopback, `.local`, RFC 1918, link-local, or CGNAT. Off your own network, put the bridge behind a VPN or a TLS proxy and use `wss://`. ChatView never persists the token: the host injects it at runtime, and should keep it in the Keychain.
 
+## Web
+
+`web/chatview` has the chat as JavaScript modules, without a build step. RichText and DiffView, which it needs, are copied beside it.
+
+```js
+import { ChatContent, ChatView, chatConfiguration } from "./web/chatview/src/ChatView.js";
+
+const content = new ChatContent({ config: { protocol: "local" } });
+document.body.append(new ChatView(chatConfiguration(), { contentSource: content }).node);
+```
+
+It takes the same settings, transcripts and `config` as the SwiftUI view, tells its host the same events, and has the transports `local`, `local-p2p`, `openai-sse` and `acp-remote`. The page also links three stylesheets: the [README](web/chatview/README.md) shows how, and `web/chatview/demo.html` is a demo.
+
 ## ActionUI
 
 ActionUI consumers get this component through the ActionUIChat add-on, whose `Chat` element wraps this view for JSON documents, maps element properties to `ChatConfiguration`, and routes host events to ActionUI action IDs.
