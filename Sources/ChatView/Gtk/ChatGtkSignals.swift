@@ -47,6 +47,11 @@ private let signalTrampoline: @convention(c) (gpointer?, gpointer?) -> Void = { 
     runHandler(data)
 }
 
+// "notify" (object, the property's description, user data).
+private let notifyTrampoline: @convention(c) (gpointer?, gpointer?, gpointer?) -> Void = { _, _, data in
+    runHandler(data)
+}
+
 private let releaseWithClosure: @convention(c) (gpointer?, UnsafeMutablePointer<GClosure>?) -> Void = { data, _ in
     if let data {
         Unmanaged<Handler>.fromOpaque(data).release()
@@ -55,18 +60,28 @@ private let releaseWithClosure: @convention(c) (gpointer?, UnsafeMutablePointer<
 
 @MainActor
 enum ChatGtkSignals {
-    /// Runs `run` at each `signal` of `object`, one that has no arguments, until the object goes.
-    static func on(_ object: UnsafeMutableRawPointer, _ signal: String, _ run: @escaping @MainActor () -> Void) {
+    /// Runs `run` at each `signal` of `object`, one that has no arguments, until the object goes or the handler with the
+    /// returned id is disconnected.
+    @discardableResult
+    static func on(_ object: UnsafeMutableRawPointer, _ signal: String, flags: GConnectFlags = GConnectFlags(rawValue: 0),
+                   _ run: @escaping @MainActor () -> Void) -> gulong {
         let data = Unmanaged.passRetained(Handler(run)).toOpaque()
         let id = g_signal_connect_data(object, signal, unsafeBitCast(signalTrampoline, to: GCallback.self), data,
-                                       releaseWithClosure, GConnectFlags(rawValue: 0))
+                                       releaseWithClosure, flags)
         if id == 0 {
             // No such signal, which GLib has logged: nothing releases the box later.
             Unmanaged<Handler>.fromOpaque(data).release()
         }
+        return id
     }
 
-    /// The same for a signal with one string, such as a text view's "preedit-changed".
+    /// Runs `run` after each change of a property of `object`.
+    static func onNotify(_ object: UnsafeMutableRawPointer, _ property: String, _ run: @escaping @MainActor () -> Void) {
+        g_signal_connect_data(object, "notify::" + property, unsafeBitCast(notifyTrampoline, to: GCallback.self),
+                              Unmanaged.passRetained(Handler(run)).toOpaque(), releaseWithClosure, GConnectFlags(rawValue: 0))
+    }
+
+    /// The same as `on` for a signal with one string, such as a text view's "preedit-changed".
     static func onText(_ object: UnsafeMutableRawPointer, _ signal: String, _ run: @escaping @MainActor (String) -> Void) {
         let trampoline: @convention(c) (gpointer?, UnsafePointer<CChar>?, gpointer?) -> Void = { _, text, data in
             guard let data else {
@@ -82,6 +97,15 @@ enum ChatGtkSignals {
                 Unmanaged<TextHandler>.fromOpaque(data).release()
             }
         }, GConnectFlags(rawValue: 0))
+    }
+
+    /// Runs `run` at a GtkGestureClick's "pressed" or "released", which have a count and a place.
+    static func onClick(_ gesture: UnsafeMutableRawPointer, _ signal: String, _ run: @escaping @MainActor () -> Void) {
+        let trampoline: @convention(c) (gpointer?, gint, gdouble, gdouble, gpointer?) -> Void = { _, _, _, _, data in
+            runHandler(data)
+        }
+        g_signal_connect_data(gesture, signal, unsafeBitCast(trampoline, to: GCallback.self),
+                              Unmanaged.passRetained(Handler(run)).toOpaque(), releaseWithClosure, GConnectFlags(rawValue: 0))
     }
 
     /// Runs `run` at each key a key controller gets. It says whether the key was used, so nobody else gets it.
