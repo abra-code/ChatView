@@ -1273,6 +1273,25 @@ class AcpRemoteTransportTest {
     }
 
     @Test
+    fun permission_whatTheRequestSaysAboutItsCallComesFirst() = runBlocking {
+        val h = makeTransport(bridge = ScriptedBridge())
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        val socket = h.factory.socket(0)!!
+        val bare = permissionRequestFrame(900)
+        val params = bare["params"]!!.jsonObject
+        val call = JsonObject(params["toolCall"]!!.jsonObject + ("rawInput" to buildJsonObject { put("path", "/tmp/main.kt") }))
+        socket.deliver(JsonObject(bare + ("params" to JsonObject(params + ("toolCall" to call)))))
+        h.collector.waitFor("the gate") { h.collector.log().contains("perm:perm-1") }
+
+        assertEquals(listOf("toolupdate:call-1", "perm:perm-1"), h.collector.log().takeLast(2))
+        val update = h.collector.events().filterIsInstance<ChatEvent.ToolCallUpdateEvent>().single().update
+        assertEquals("{\n  \"path\" : \"/tmp/main.kt\"\n}", update.rawInput)
+        assertNull(update.title)
+        h.transport.stop()
+    }
+
+    @Test
     fun permission_resolvedElsewhereClearsTheGate() = runBlocking {
         val bridge = ScriptedBridge()
         val h = makeTransport(bridge = bridge)

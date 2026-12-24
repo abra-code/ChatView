@@ -29,6 +29,7 @@ import com.abracode.chatview.ChatTransportCapabilities
 import com.abracode.chatview.ChatTransportConfig
 import com.abracode.chatview.PermissionRequest
 import com.abracode.chatview.SessionConfigOption
+import com.abracode.chatview.ToolCallUpdate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -250,7 +251,7 @@ class AcpRemoteTransport(
      * The requests that wait for the user. The bridge re-issues the same requestKey to every connection that attaches while
      * it is unanswered, and each re-issue is its own JSON-RPC request needing its own response.
      */
-    private class Asker(val request: PermissionRequest) {
+    private class Asker(val request: PermissionRequest, val update: ToolCallUpdate?) {
         val waiters = mutableListOf<CompletableDeferred<String?>>()
     }
 
@@ -1027,6 +1028,9 @@ class AcpRemoteTransport(
         if (permissionAnswers.containsKey(key)) {
             release(key, permissionAnswers[key])
         } else if (shownPermissionKeys.add(key)) {
+            // What the request says about the call goes onto its card first, so the card has the input to show while it
+            // waits.
+            asker.update?.let { emit(ChatEvent.ToolCallUpdateEvent(it)) }
             emit(ChatEvent.PermissionRequestEvent(asker.request))
         }
     }
@@ -1111,13 +1115,16 @@ class AcpRemoteTransport(
         }
         val requestKey = params.text("requestKey") ?: return null
 
-        val request = parsePermissionRequest(params, requestKey)
+        val asker = Asker(
+            parsePermissionRequest(params, requestKey),
+            AcpWireParsing.permissionToolCallUpdate(params.obj("toolCall")),
+        )
         val answer = CompletableDeferred<String?>()
         update {
             if (stopped) {
                 answer.complete(null)
             } else {
-                askers.getOrPut(requestKey) { Asker(request) }.waiters.add(answer)   // asked again, the card stays
+                askers.getOrPut(requestKey) { asker }.waiters.add(answer)   // asked again, the card stays
                 decidePermission(requestKey)
             }
         }

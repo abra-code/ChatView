@@ -67,9 +67,11 @@ object AcpWireParsing {
     /**
      * Maps an ACP tool_call_update payload; only the fields present on the wire are non-null, so the store mutates
      * just what changed. A `content` key that is present but empty still clears nothing - it yields "" - while an
-     * ABSENT content key leaves contentText null so the card keeps the text it has.
+     * ABSENT content key leaves contentText null so the card keeps the text it has. A JSON null (which the schema allows)
+     * says nothing: it must not clear the card's content or show as "<null>" in its input or output.
      */
-    fun parseToolCallUpdate(update: JsonObject): ToolCallUpdate {
+    fun parseToolCallUpdate(payload: JsonObject): ToolCallUpdate {
+        val update = withoutNulls(payload)
         val hasContent = update.containsKey("content")
         val content = if (hasContent) parseToolCallContent(update["content"]) else "" to null
         return ToolCallUpdate(
@@ -82,6 +84,22 @@ object AcpWireParsing {
             rawInput = prettyJson(update["rawInput"]),
             rawOutput = prettyJson(update["rawOutput"]),
         )
+    }
+
+    private fun withoutNulls(payload: JsonObject) = JsonObject(payload.filterValues { it !is JsonNull })
+
+    /**
+     * The tool call a session/request_permission names, as an update to that call's card: its kind, input and content.
+     * ACP lets an agent describe the call inside the request, and one that does so only there would otherwise leave the
+     * card with nothing to show beside the question. The request's title is left out (it is the question, not the call's
+     * name), and so is its status. Null when the request names no call or describes nothing to show.
+     */
+    fun permissionToolCallUpdate(toolCall: JsonObject?): ToolCallUpdate? {
+        val said = withoutNulls(toolCall ?: return null)
+        if (said.string("toolCallId") == null || listOf("rawInput", "content", "kind").none { it in said }) {
+            return null
+        }
+        return parseToolCallUpdate(said).copy(title = null, status = null, rawOutput = null)
     }
 
     /**
@@ -205,10 +223,10 @@ object AcpWireParsing {
      * A tool call's rawInput / rawOutput as display text: a JSON string passes through unchanged, a container is
      * pretty-printed with sorted keys.
      *
-     * The layout deliberately reproduces Foundation's `JSONSerialization` with `[.prettyPrinted, .sortedKeys]`,
-     * which is what the Swift transports show: two-space indent, a SPACE either side of the key colon, and forward
-     * slashes escaped as `\/` (Foundation escapes them; kotlinx does not). Matching it keeps a tool card's detail
-     * text identical on both platforms, including in the transcript entries a host persists.
+     * The layout deliberately reproduces Foundation's `JSONSerialization` with `[.prettyPrinted, .sortedKeys,
+     * .withoutEscapingSlashes]`, which is what the Swift transports show: two-space indent, and a SPACE either side of
+     * the key colon. Matching it keeps a tool card's detail text identical on both platforms, including in the
+     * transcript entries a host persists.
      *
      * Numbers render as they arrived on the wire, since the parsed primitive keeps its source text.
      */
@@ -261,14 +279,13 @@ object AcpWireParsing {
         }
     }
 
-    /** A JSON string literal in Foundation's dialect: standard escapes plus the `\/` that Foundation always writes. */
+    /** A JSON string literal with the standard escapes, "/" as it is. */
     private fun quoted(value: String): String = buildString {
         append('"')
         for (character in value) {
             when (character) {
                 '"' -> append("\\\"")
                 '\\' -> append("\\\\")
-                '/' -> append("\\/")
                 '\n' -> append("\\n")
                 '\r' -> append("\\r")
                 '\t' -> append("\\t")

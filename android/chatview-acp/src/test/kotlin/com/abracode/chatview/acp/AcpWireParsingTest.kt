@@ -7,6 +7,7 @@ package com.abracode.chatview.acp
 import com.abracode.chatview.PlanEntry
 import com.abracode.chatview.ToolCallDiff
 import com.abracode.chatview.ToolCallModel
+import com.abracode.chatview.ToolCallUpdate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -216,12 +217,56 @@ class AcpWireParsingTest {
         assertNull("a string in a number field is not a number", AcpWireParsing.parseUsage(obj("""{"used":"8170"}""")))
     }
 
+    // MARK: - What a permission request says about its call
+
+    @Test
+    fun permissionToolCallUpdate_describesTheCallWithoutTheQuestion() {
+        val update = AcpWireParsing.permissionToolCallUpdate(
+            obj(
+                """{"toolCallId":"t7","title":"Allow execute_command?","kind":"execute","status":"pending",""" +
+                    """"rawInput":{"command":"ls -la /tmp"},"rawOutput":"x",""" +
+                    """"content":[{"type":"content","content":{"type":"text","text":"ls -la /tmp"}}]}""",
+            ),
+        )!!
+        assertEquals("t7", update.id)
+        assertNull("the question does not rename the card", update.title)
+        assertNull(update.status)
+        assertNull(update.rawOutput)
+        assertEquals(ToolCallModel.Kind.EXECUTE, update.kind)
+        assertEquals("{\n  \"command\" : \"ls -la /tmp\"\n}", update.rawInput)
+        assertEquals("ls -la /tmp", update.contentText)
+    }
+
+    @Test
+    fun permissionToolCallUpdate_ofABareRequestLeavesTheCardAlone() {
+        for (text in listOf(
+            """{"toolCallId":"t1","title":"Edit main.py"}""",
+            """{"title":"Edit main.py","rawInput":{"a":1}}""",
+            """{"toolCallId":"t1","rawInput":null,"content":null}""",
+        )) {
+            assertNull(text, AcpWireParsing.permissionToolCallUpdate(obj(text)))
+        }
+        assertNull(AcpWireParsing.permissionToolCallUpdate(null))
+        val update = AcpWireParsing.permissionToolCallUpdate(obj("""{"toolCallId":"t1","kind":"edit","rawInput":null,"content":null}"""))
+        assertEquals(ToolCallModel.Kind.EDIT, update?.kind)
+        assertNull("a null input leaves the card's input alone", update?.rawInput)
+        assertNull("a null content leaves the card's content alone", update?.contentText)
+    }
+
+    @Test
+    fun parseToolCallUpdate_aNullSaysNothing() {
+        val update = AcpWireParsing.parseToolCallUpdate(
+            obj("""{"toolCallId":"t1","title":null,"content":null,"rawInput":null,"rawOutput":null}"""),
+        )
+        assertEquals(ToolCallUpdate(id = "t1"), update)
+    }
+
     // MARK: - prettyJson (the tool card's detail text)
 
     @Test
     fun prettyJsonMatchesFoundationLayout() {
-        // Foundation's [.prettyPrinted, .sortedKeys]: two-space indent, a space either side of the key colon, and
-        // escaped forward slashes. Pinned so a tool card's Details block reads identically on both platforms.
+        // Foundation's [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]: two-space indent, and a space either side
+        // of the key colon. Pinned so a tool card's Details block reads identically on both platforms.
         val text = AcpWireParsing.prettyJson(element("""{"b":1,"a":[1,2],"path":"/Users/x/main.py"}"""))
         assertEquals(
             """
@@ -231,7 +276,7 @@ class AcpWireParsingTest {
                 2
               ],
               "b" : 1,
-              "path" : "\/Users\/x\/main.py"
+              "path" : "/Users/x/main.py"
             }
             """.trimIndent(),
             text,
