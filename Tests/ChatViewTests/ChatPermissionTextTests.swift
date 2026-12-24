@@ -71,6 +71,27 @@ final class ChatPermissionTextTests: XCTestCase {
         PermissionRequest.Option(id: name, name: name, kind: kind)
     }
 
+    func testALongTextOfEmptyLinesOrMarksIsComparedQuickly() {
+        let clock = ContinuousClock()
+        for (name, text) in [
+            ("empty lines", String(repeating: "\n", count: 100_000)),
+            ("lines of a space", String(repeating: " \n", count: 50_000)),
+            ("empty list items", String(repeating: "- \n", count: 33_333)),
+            ("empty quotes", String(repeating: ">\n", count: 50_000)),
+            ("spaces", String(repeating: " ", count: 99_000) + "1. x"),
+        ] {
+            var isWhole = false
+            // The words of nothing but marks, so that the time is that of the comparison and not of the parser.
+            let time = clock.measure { isWhole = ChatMarkdownCoverage.isAllDrawn(text, [.paragraph([.text(text)])]) }
+            XCTAssertTrue(isWhole, name)
+            XCTAssertLessThan(time, .seconds(5), name)
+        }
+        // The number of a list item and the language of a code block are still not words of their own.
+        for text in ["\n\n> - 1. a\n2) b", "\n \n```py\nx\n```", "x\r\n\r\n  12. y"] {
+            XCTAssertTrue(isAll(text), text)
+        }
+    }
+
     func testAnOptionSaysWhatItDoesWhereItsNameDoesNot() {
         XCTAssertEqual(ChatPermissionText.labels(of: [option("Yes", .allowOnce), option("No", .rejectOnce)]), ["Yes", "No"])
         XCTAssertEqual(ChatPermissionText.labels(of: [option("  ", .allowAlways), option("", .rejectOnce)]),

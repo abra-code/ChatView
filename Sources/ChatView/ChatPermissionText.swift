@@ -206,9 +206,13 @@ enum ChatMarkdownCoverage {
         return rest
     }
 
+    // Before the number of a list item and the fence of a code block, the space is that of one line,
+    // [[\s>]&&[^\r\n]] and not [\s>], and nothing is given back (*+). Spanning lines, each line would begin a search to
+    // the end of the text, which takes minutes for 100,000 empty lines. What is removed is the same: a match that spans
+    // lines also matches from the start of its last line, and what is given back cannot begin a number or a fence.
     private static let patterns: [(NSRegularExpression, String)] = [
-        (#"^[\s>]*(?:[-*+]\s+)*\d{1,9}[.)](?=\s)"#, ""),
-        (#"^([\s>]*(?:`{3,}|~{3,}))[ \t]*[\w+#.-]+[ \t]*$"#, "$1"),
+        (#"^[[\s>]&&[^\r\n]]*+(?:[-*+][\s&&[^\r\n]]+)*+\d{1,9}[.)](?=\s)"#, ""),
+        (#"^([[\s>]&&[^\r\n]]*+(?:`{3,}|~{3,}))[ \t]*[\w+#.-]+[ \t]*$"#, "$1"),
         (#"&(?:amp|lt|gt|quot|apos|nbsp|#39);"#, ""),
         (#"[\s!-/:-@\[-`{-~]+"#, ""),
     ].map { pattern, template in
