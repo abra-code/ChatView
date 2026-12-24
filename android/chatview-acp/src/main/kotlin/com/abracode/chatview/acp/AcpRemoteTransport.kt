@@ -1226,15 +1226,11 @@ class AcpRemoteTransport(
          * over plain ws://. Every label must parse, or the host is public.
          */
         internal fun isPrivateHost(host: String): Boolean {
-            var name = host.lowercase()
-            // Strip one trailing root dot ("mac.local." is the same name as "mac.local").
-            if (name.endsWith(".")) {
-                name = name.dropLast(1)
-            }
-            if (name.isEmpty()) {
-                return false
-            }
-            if (name == "localhost" || name.endsWith(".local") || name.endsWith(".localhost")) {
+            val name = host.lowercase()
+            // "mac.local." is the same name as "mac.local". An address has no such form: "10.0.0.1." is looked up as a
+            // name, and the answer can be any address.
+            val withoutRootDot = name.removeSuffix(".")
+            if (withoutRootDot == "localhost" || withoutRootDot.endsWith(".local") || withoutRootDot.endsWith(".localhost")) {
                 return true
             }
             if (name.contains(":")) {

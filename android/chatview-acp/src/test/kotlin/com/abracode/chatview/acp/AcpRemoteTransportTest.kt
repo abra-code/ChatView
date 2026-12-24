@@ -203,6 +203,7 @@ class AcpRemoteTransportTest {
         for (raw in listOf(
             "ws://127.0.0.1.evil.com/acp",
             "ws://10.0.0.1.example.com/acp",
+            "ws://127.0.0.1./acp",
             // Percent-encoded dot: the host OkHttp resolves is 127.0.0.1.evil.com, an address an attacker owns.
             "ws://127.0.0.1%2eevil.com/acp",
         )) {
@@ -225,12 +226,19 @@ class AcpRemoteTransportTest {
         )) {
             assertTrue("$host should be private", AcpRemoteTransport.isPrivateHost(host))
         }
-        // IPv6 and the trailing root dot, matching the Swift suite case for case.
-        for (host in listOf("::1", "fd00::1", "fe80::1%en0", "127.0.0.1.", "mac.local.")) {
+        // IPv6, and the trailing root dot of a name.
+        for (host in listOf("::1", "fd00::1", "fe80::1%en0", "mac.local.", "localhost.", "a.localhost.")) {
             assertTrue("$host should be private", AcpRemoteTransport.isPrivateHost(host))
         }
         for (host in listOf("example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "", "2606:4700::1")) {
             assertFalse("$host should NOT be private", AcpRemoteTransport.isPrivateHost(host))
+        }
+        // An address has no root dot: the system looks these up as names, so whoever answers chooses where they lead.
+        for (host in listOf(
+            "127.0.0.1.", "10.0.0.1.", "192.168.1.2.", "100.64.0.1.", "::1.", "fd00::1.", "127.0.0.1..", "localhost..",
+            "mac.local..", ".",
+        )) {
+            assertFalse("$host must not read as private", AcpRemoteTransport.isPrivateHost(host))
         }
         // The spoofing cases the gate exists for: an attacker who registers these names must not be handed the
         // token over plain ws://. It fails CLOSED - every label must parse, or the host is public.
