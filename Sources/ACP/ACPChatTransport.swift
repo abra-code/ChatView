@@ -227,7 +227,7 @@ final class ACPChatTransport: ChatTransport, @unchecked Sendable {
                 ],
                 // All three clientInfo fields: some agents (opencode) require `version`
                 // to be present as a string when clientInfo is given at all.
-                "clientInfo": ["name": "ActionUIChat", "title": "ActionUI Chat", "version": "1.0"],
+                "clientInfo": ["name": "ChatView", "title": "ChatView", "version": "1.0"],
             ])
             if let version = ChatHostValue.int(initResult["protocolVersion"]), version != 1 {
                 logger.log("ACP: agent negotiated protocol version \(version) (client speaks 1); continuing", .warning)
