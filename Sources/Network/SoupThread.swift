@@ -12,6 +12,12 @@
 import CChatViewSoup
 import Synchronization
 
+/// What runs on the thread until it calls `remove`.
+protocol SoupWork: AnyObject {
+    /// Ends it soon. Called on the thread, when that ends.
+    func abort()
+}
+
 package final class SoupThread: @unchecked Sendable {
 
     package enum Refusal {
@@ -33,7 +39,7 @@ package final class SoupThread: @unchecked Sendable {
     private var loop: OpaquePointer?
     private var session: UnsafeMutablePointer<SoupSession>?
     private var directSession: UnsafeMutablePointer<SoupSession>?
-    private var active: [ObjectIdentifier: SoupRequest] = [:]
+    private var active: [ObjectIdentifier: any SoupWork] = [:]
     private var isEnding = false
 
     /// `timeout`: how long a connection may stay silent, in seconds.
@@ -65,14 +71,14 @@ package final class SoupThread: @unchecked Sendable {
         }
     }
 
-    /// Cancels the requests that still run and then ends the thread and its sessions. Returns at once.
+    /// Cancels what still runs and then ends the thread and its sessions. Returns at once.
     package func end() {
         state.withLock { state in
             if state == .running {
                 post { [self] in
                     isEnding = true
-                    for request in active.values {
-                        request.abort()
+                    for work in active.values {
+                        work.abort()
                     }
                     quitWhenDone()
                 }
@@ -83,12 +89,12 @@ package final class SoupThread: @unchecked Sendable {
 
     // MARK: On the thread
 
-    func add(_ request: SoupRequest) {
-        active[ObjectIdentifier(request)] = request
+    func add(_ work: any SoupWork) {
+        active[ObjectIdentifier(work)] = work
     }
 
-    func remove(_ request: SoupRequest) {
-        active[ObjectIdentifier(request)] = nil
+    func remove(_ work: any SoupWork) {
+        active[ObjectIdentifier(work)] = nil
         quitWhenDone()
     }
 
@@ -97,7 +103,7 @@ package final class SoupThread: @unchecked Sendable {
         post(work, priority: G_PRIORITY_DEFAULT_IDLE)
     }
 
-    /// GLib still owes each active request a callback, which comes only while the loop runs.
+    /// GLib still owes everything active a callback, which comes only while the loop runs.
     private func quitWhenDone() {
         if isEnding, active.isEmpty {
             g_main_loop_quit(loop)

@@ -1,6 +1,6 @@
-// Tests/OpenAITests/LoopbackServer.swift
+// Tests/Loopback/LoopbackServer.swift
 //
-// A small server on the loopback address for the tests of the HTTP clients. A test writes the answer itself, byte by
+// A small server on the loopback address for the tests of the network transports. A test writes the answer itself, byte by
 // byte if it wants to, so it can be slow, silent, wrong or cut off.
 
 #if os(Linux)
@@ -9,24 +9,52 @@ import Dispatch
 import Foundation
 import Glibc
 
-final class LoopbackServer: @unchecked Sendable {
+/// A signal between a test and its server.
+package final class Signal: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var isSet = false
 
-    let port: UInt16
+    package init() {}
+
+    package func set() {
+        condition.lock()
+        isSet = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    @discardableResult
+    package func wait(_ seconds: TimeInterval = 10) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        condition.lock()
+        defer { condition.unlock() }
+        while !isSet {
+            guard condition.wait(until: deadline) else {
+                return isSet
+            }
+        }
+        return true
+    }
+}
+
+package final class LoopbackServer: @unchecked Sendable {
+
+    package let port: UInt16
     private let listener: Int32
     private let lock = NSLock()
     private var accepted = 0
 
     /// How many connections came in.
-    var connectionCount: Int {
+    package var connectionCount: Int {
         lock.withLock { accepted }
     }
 
-    var base: String {
+    package var base: String {
         "http://127.0.0.1:\(port)"
     }
 
     /// `serve` runs once for each connection, on a thread of its own. The connection closes when it returns.
-    init(_ serve: @escaping @Sendable (Connection) -> Void) throws {
+    package init(_ serve: @escaping @Sendable (Connection) -> Void) throws {
         let listener = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
@@ -62,13 +90,13 @@ final class LoopbackServer: @unchecked Sendable {
         lock.withLock { accepted += 1 }
     }
 
-    func stop() {
+    package func stop() {
         // Closing alone would leave accept() waiting.
         shutdown(listener, Int32(SHUT_RDWR))
         close(listener)
     }
 
-    final class Connection: @unchecked Sendable {
+    package final class Connection: @unchecked Sendable {
         private let descriptor: Int32
         private var received = Data()
         private var isOpen = true
@@ -81,7 +109,7 @@ final class LoopbackServer: @unchecked Sendable {
         }
 
         /// The next request, or nil when the client closed the connection.
-        func readRequest() -> (head: String, body: Data)? {
+        package func readRequest() -> (head: String, body: Data)? {
             let end = Data("\r\n\r\n".utf8)
             var headEnd = received.range(of: end)
             while headEnd == nil {
@@ -104,8 +132,20 @@ final class LoopbackServer: @unchecked Sendable {
             return (head, body)
         }
 
+        /// Exactly `count` bytes, or nil when the client is gone.
+        func read(_ count: Int) -> Data? {
+            while received.count < count {
+                guard receive() else {
+                    return nil
+                }
+            }
+            let bytes = Data(received.prefix(count))
+            received = Data(received.dropFirst(count))
+            return bytes
+        }
+
         private func receive() -> Bool {
-            var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+            var buffer = [UInt8](repeating: 0, count: 256 * 1024)
             let count = recv(descriptor, &buffer, buffer.count, 0)
             guard count > 0 else {
                 return false
@@ -116,12 +156,12 @@ final class LoopbackServer: @unchecked Sendable {
 
         /// False when the client is gone.
         @discardableResult
-        func write(_ text: String) -> Bool {
+        package func write(_ text: String) -> Bool {
             write(Data(text.utf8))
         }
 
         @discardableResult
-        func write(_ data: Data) -> Bool {
+        package func write(_ data: Data) -> Bool {
             var rest = data[...]
             while !rest.isEmpty {
                 let count = rest.withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
@@ -135,7 +175,7 @@ final class LoopbackServer: @unchecked Sendable {
 
         /// Writes `piece` again and again until the client has taken nothing for a second and a half, and says how much
         /// went out. It gives up at 256 MB.
-        func writeUntilStuck(_ piece: Data) -> Int {
+        package func writeUntilStuck(_ piece: Data) -> Int {
             var limit = timeval(tv_sec: 1, tv_usec: 500_000)
             setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
             var total = 0
@@ -149,12 +189,12 @@ final class LoopbackServer: @unchecked Sendable {
             return total
         }
 
-        func writeChunk(_ data: Data) {
+        package func writeChunk(_ data: Data) {
             write(Data("\(String(data.count, radix: 16))\r\n".utf8) + data + Data("\r\n".utf8))
         }
 
         /// Waits until the client closes the connection; false after ten seconds.
-        func waitForClose() -> Bool {
+        package func waitForClose() -> Bool {
             var limit = timeval(tv_sec: 10, tv_usec: 0)
             setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
             var byte: UInt8 = 0
@@ -167,13 +207,13 @@ final class LoopbackServer: @unchecked Sendable {
         }
 
         /// Ends the connection with a reset, as when the server's machine drops it.
-        func reset() {
+        package func reset() {
             var linger = linger(l_onoff: 1, l_linger: 0)
             setsockopt(descriptor, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<Glibc.linger>.size))
             close()
         }
 
-        func close() {
+        package func close() {
             if isOpen {
                 isOpen = false
                 Glibc.close(descriptor)

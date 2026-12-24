@@ -16,14 +16,16 @@
 
 // On Linux and Windows the ChatView module holds everything but the SwiftUI view: the model, the configuration,
 // the store, the search and the two scripted transports, over FoundationEssentials only. A host draws them.
-// On Linux the ChatViewOpenAI product is there too, with libsoup 3 for the network. Building it needs libsoup's
-// development package, and https needs glib-networking when it runs. The core needs neither.
+// On Linux the ChatViewOpenAI and ChatViewACP products are there too, the second with acp-remote only, and with
+// libsoup 3 for the network. Building them needs libsoup's development package, and https and wss need glib-networking
+// when they run. The core needs neither.
 
 import PackageDescription
 
 #if os(Linux) || os(Windows)
 #if os(Linux)
 let transportProducts: [Product] = [
+    .library(name: "ChatViewACP", targets: ["ChatViewACP"]),
     .library(name: "ChatViewOpenAI", targets: ["ChatViewOpenAI"]),
 ]
 let transportTargets: [Target] = [
@@ -31,10 +33,18 @@ let transportTargets: [Target] = [
     .systemLibrary(name: "CChatViewSoup", path: "Sources/CChatViewSoup", pkgConfig: "libsoup-3.0"),
     // libsoup on a thread of its own, for the network transports.
     .target(name: "ChatViewNetwork", dependencies: ["CChatViewSoup"], path: "Sources/Network"),
+    .target(name: "ChatViewACP", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/ACP"),
     .target(name: "ChatViewOpenAI", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/OpenAI"),
+    // The server for the tests of the two.
+    .target(name: "ChatViewLoopback", dependencies: ["CChatViewSoup"], path: "Tests/Loopback"),
+    .testTarget(
+        name: "ChatViewACPTests",
+        dependencies: ["ChatViewACP", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
+        path: "Tests/ACPTests"
+    ),
     .testTarget(
         name: "ChatViewOpenAITests",
-        dependencies: ["ChatViewOpenAI", "ChatViewNetwork", "ChatView"],
+        dependencies: ["ChatViewOpenAI", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
         path: "Tests/OpenAITests",
         exclude: [   // over URLSession
             "OpenAITransportTests.swift",

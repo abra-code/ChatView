@@ -10,35 +10,10 @@ import XCTest
 @testable import ChatViewNetwork
 @testable import ChatViewOpenAI
 import ChatView
+import ChatViewLoopback
 
 private struct NoLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}
-}
-
-/// A signal between a test and its server.
-private final class Signal: @unchecked Sendable {
-    private let condition = NSCondition()
-    private var isSet = false
-
-    func set() {
-        condition.lock()
-        isSet = true
-        condition.broadcast()
-        condition.unlock()
-    }
-
-    @discardableResult
-    func wait(_ seconds: TimeInterval = 10) -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        condition.lock()
-        defer { condition.unlock() }
-        while !isSet {
-            guard condition.wait(until: deadline) else {
-                return isSet
-            }
-        }
-        return true
-    }
 }
 
 final class SoupHTTPClientTests: XCTestCase {
@@ -512,6 +487,9 @@ final class SoupHTTPClientTests: XCTestCase {
             ("//[2001:db8::1]/v1", "the server redirects to http://[2001:db8::1], which is not followed"),
             ("\(target.base)/v1", "the server redirects to http://127.0.0.1, which is not followed"),
             (nil, "the server redirects to another address, which is not followed"),
+            // A host that would put a line break or a direction mark in the text is not named.
+            ("https://api.example.com%0D%0Afake/v1", "the server redirects to another address, which is not followed"),
+            ("https://a%E2%80%AEb.example/v1", "the server redirects to another address, which is not followed"),
         ]
         for status in [301, 302, 303, 307, 308] {
             for (location, text) in cases {

@@ -8,7 +8,7 @@ import CChatViewSoup
 import FoundationEssentials
 import Synchronization
 
-package final class SoupRequest: @unchecked Sendable {
+package final class SoupRequest: SoupWork, @unchecked Sendable {
 
     package enum End: Equatable, Sendable {
         case complete
@@ -44,7 +44,6 @@ package final class SoupRequest: @unchecked Sendable {
     private var cancellable: UnsafeMutablePointer<GCancellable>?
 
     private static let pieceSize: gsize = 64 * 1024
-    private static let redirects: Set<UInt32> = [301, 302, 303, 307, 308]
 
     package init(thread: SoupThread, method: String, url: URL, headers: [String: String], body: Data?) {
         self.thread = thread
@@ -120,21 +119,12 @@ package final class SoupRequest: @unchecked Sendable {
         guard !isCanceled.withLock({ $0 }) else {
             return finish(.canceled)
         }
-        let scheme = url.scheme?.lowercased()
-        // The host comes decoded, and libsoup writes it into the Host header as it is: a %0D%0A in it would start
-        // another header.
-        guard scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty,
-              !host.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F }),
-              let message = soup_message_new(method, url.absoluteString) else {
-            return finish(.failed("the address cannot be used for a request"))
+        let message: OpaquePointer, host: String
+        switch SoupMessage.make(method: method, url: url, headers: headers, schemes: ["http", "https"]) {
+        case .failure(let refusal): return finish(.failed(refusal.text))
+        case .success(let made):    (message, host) = made
         }
-        SoupLive.track(UnsafeMutableRawPointer(message))
         self.message = message
-        if scheme == "https", g_tls_backend_supports_tls(g_tls_backend_get_default()) == 0 {
-            return finish(.failed("https needs the package glib-networking, which is not installed"))
-        }
-        // libsoup would read the whole body of a redirect, without a limit, before it follows.
-        soup_message_add_flags(message, SOUP_MESSAGE_NO_REDIRECT)
         // Over HTTP/2, libsoup reads ahead without a limit, however slow the reader is.
         soup_message_set_force_http1(message, 1)
         if let body {
@@ -142,20 +132,12 @@ package final class SoupRequest: @unchecked Sendable {
             soup_message_set_request_body_from_bytes(message, nil, bytes)
             g_bytes_unref(bytes)
         }
-        let fields = soup_message_get_request_headers(message)
-        for (name, value) in headers {
-            // libsoup leaves such a header out, and the request would go without it.
-            guard !value.utf8.contains(where: { $0 == 0x0D || $0 == 0x0A || $0 == 0 }) else {
-                return finish(.failed("the \(name) header has a line break in it"))
-            }
-            soup_message_headers_replace(fields, name, value)
-        }
 
         let cancellable = g_cancellable_new()!
         SoupLive.track(cancellable)
         self.cancellable = cancellable
         thread.add(self)
-        let session = thread.session(forHost: host.trimmingBrackets)
+        let session = thread.session(forHost: host)
         let ready = SoupBox<OpaquePointer?> { [self] result in
             isCalling = false
             var error: UnsafeMutablePointer<GError>?
@@ -166,12 +148,11 @@ package final class SoupRequest: @unchecked Sendable {
             guard isGoing(stream != nil, error) else {
                 return
             }
-            let status = UInt32(soup_message_get_status(message).rawValue)
-            if Self.redirects.contains(status) {
+            if let redirect = SoupMessage.redirectText(of: message, from: url) {
                 // Its body is not read: releasing the stream closes the connection.
-                return finish(.failed(redirectText(message)))
+                return finish(.failed(redirect))
             }
-            answer(.status(Int(status)))
+            answer(.status(SoupMessage.status(of: message)))
         }
         isCalling = true
         soup_session_send_async(session, message, G_PRIORITY_DEFAULT, cancellable, soupReady, ready.retainedPointer)
@@ -216,23 +197,8 @@ package final class SoupRequest: @unchecked Sendable {
         if succeeded {
             return true
         }
-        if let error, error.pointee.domain == g_io_error_quark(), error.pointee.code == gint(G_IO_ERROR_TIMED_OUT.rawValue) {
-            finish(.failed("the server did not answer in time"))
-        } else {
-            finish(.failed(error.map { String(cString: $0.pointee.message) } ?? "the request failed"))
-        }
+        finish(.failed(SoupMessage.text(of: error)))
         return false
-    }
-
-    /// Names the new address by its scheme and host only. The rest can hold a password or a key.
-    private func redirectText(_ message: OpaquePointer) -> String {
-        let location = soup_message_headers_get_one(soup_message_get_response_headers(message), "Location")
-        let target = location.flatMap { URL(string: String(cString: $0), relativeTo: url) }?.absoluteURL
-        guard let scheme = target?.scheme, let host = target?.host, !host.isEmpty else {
-            return "the server redirects to another address, which is not followed"
-        }
-        let shownHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return "the server redirects to \(scheme)://\(shownHost), which is not followed"
     }
 
     private func answer(_ answer: Answer) {
@@ -262,13 +228,6 @@ package final class SoupRequest: @unchecked Sendable {
             cancellable = nil
             thread.remove(self)
         }
-    }
-}
-
-private extension String {
-    /// An IPv6 address as it stands in a URL, without its brackets.
-    var trimmingBrackets: String {
-        hasPrefix("[") && hasSuffix("]") ? String(dropFirst().dropLast()) : self
     }
 }
 
