@@ -28,6 +28,8 @@ import java.time.format.DateTimeFormatter
 class LocalP2PTransport(
     config: ChatTransportConfig,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** The time of what happens while the chat is open. The conversation it begins with has fixed times. */
+    private val now: () -> Instant = { Instant.now() },
 ) : ChatTransport {
 
     private val channel = Channel<ChatEvent>(Channel.UNLIMITED)
@@ -82,7 +84,7 @@ class LocalP2PTransport(
             pause(1)
             val id = nextID("peer")
             emit(ChatEvent.TypingChanged(isTyping = false, senderID = peerID, senderName = peerName))
-            emit(ChatEvent.MessageReceived(peerMessage(id = id, text = "Anyway - talk later!", minutesAgo = 0)))
+            emit(ChatEvent.MessageReceived(peerMessage(id = id, text = "Anyway - talk later!", timestamp = timeNow())))
         }
     }
 
@@ -108,7 +110,7 @@ class LocalP2PTransport(
             }
 
             is ChatCommand.EditMessage ->
-                emit(ChatEvent.MessageEdited(itemID = command.itemID, newText = command.newText, editedAt = stamp(minutesAgo = 0)))
+                emit(ChatEvent.MessageEdited(itemID = command.itemID, newText = command.newText, editedAt = timeNow()))
 
             is ChatCommand.DeleteMessage ->
                 emit(ChatEvent.MessageDeleted(itemID = command.itemID))
@@ -146,7 +148,7 @@ class LocalP2PTransport(
             pause(2)
             emit(ChatEvent.TypingChanged(isTyping = false, senderID = peerID, senderName = peerName))
             val replyID = nextID("peer")
-            emit(ChatEvent.MessageReceived(peerMessage(id = replyID, text = scriptedReply(text), minutesAgo = 0)))
+            emit(ChatEvent.MessageReceived(peerMessage(id = replyID, text = scriptedReply(text), timestamp = timeNow())))
             // The peer reads our message.
             pause(1)
             emit(ChatEvent.MessageStatusWatermark(status = MessageStatus.READ, upToItemID = serverID))
@@ -311,11 +313,11 @@ class LocalP2PTransport(
         text: String,
         daysAgo: Int = 0,
         minute: Int = 0,
-        minutesAgo: Int? = null,
+        timestamp: String? = null,
         reactions: List<Reaction>? = null,
     ): ChatMessage = ChatMessage(
         id = id, role = ChatRole.REMOTE, text = text, isStreaming = false, senderID = peerID, senderName = peerName,
-        timestamp = if (minutesAgo != null) stamp(minutesAgo = minutesAgo) else stamp(daysAgo = daysAgo, minute = minute),
+        timestamp = timestamp ?: stamp(daysAgo = daysAgo, minute = minute),
         reactions = reactions,
     )
 
@@ -330,6 +332,8 @@ class LocalP2PTransport(
         id = id, role = ChatRole.LOCAL, text = text, isStreaming = false, senderID = "me",
         timestamp = stamp(daysAgo = daysAgo, minute = minute), status = status, editedAt = editedAt,
     )
+
+    private fun timeNow(): String = ChatTimestamp.format(now())
 
     private fun nextID(prefix: String): String = synchronized(lock) { "$prefix-${++replyCounter}" }
 
@@ -352,13 +356,7 @@ class LocalP2PTransport(
         // A stable clock for the scripted timestamps: a fixed "now" so the seeded conversation is deterministic.
         private val base: Instant = Instant.parse("2026-07-10T15:00:00Z")
 
-        private fun stamp(daysAgo: Int = 0, minute: Int = 0, minutesAgo: Int? = null): String {
-            val seconds: Long = if (minutesAgo != null) {
-                -minutesAgo.toLong() * 60
-            } else {
-                -daysAgo.toLong() * 86_400 + minute.toLong() * 60
-            }
-            return DateTimeFormatter.ISO_INSTANT.format(base.plusSeconds(seconds))
-        }
+        private fun stamp(daysAgo: Int = 0, minute: Int = 0): String =
+            DateTimeFormatter.ISO_INSTANT.format(base.plusSeconds(-daysAgo.toLong() * 86_400 + minute.toLong() * 60))
     }
 }

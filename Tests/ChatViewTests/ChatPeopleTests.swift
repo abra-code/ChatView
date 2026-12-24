@@ -73,6 +73,7 @@ final class ChatPeopleTests: XCTestCase {
     private var entries: [String] = []
     private var onEntry: ((String) -> Void)?
     private var onStop: (() -> Void)?
+    private var onFinalized: (() -> Void)?
     /// For the transports after the first, when they are to be different from it.
     private var capabilitiesOfTheNext: ChatTransportCapabilities?
 
@@ -95,6 +96,7 @@ final class ChatPeopleTests: XCTestCase {
         source.config = ["protocol": protocolName]
         let store = ChatStore(config: configuration, logger: logger, contentSource: source, hostEvents: { [weak self] event in
             if case .stop = event { self?.onStop?() }
+            if case .messageFinalized = event { self?.onFinalized?() }
             guard case .entry(let json) = event, let self,
                   let entry = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
             let updated = entry["updated"] as? Bool == true ? " updated" : ""
@@ -695,6 +697,112 @@ final class ChatPeopleTests: XCTestCase {
         store.items.map { if case .message(let message) = $0 { message.replyTo?.itemID } else { nil } }
     }
 
+    func testASentMessageHasTheTimeOfSendingUntilTheServerGivesOne() {
+        let (sent, given) = ("2026-08-21T06:55:12Z", "2026-08-21T06:55:10Z")
+        func times(in store: ChatStore) -> [String?] {
+            store.items.map { if case .message(let message) = $0 { message.timestamp } else { nil } }
+        }
+        func delivered(_ id: String, _ time: String?) -> ChatEvent {
+            .messageReceived(ChatMessage(id: id, role: .local, text: "a", isStreaming: false, timestamp: time, status: .sent))
+        }
+        for fromServer in [nil, given] {
+            // Under the id of the chat, after the id has changed, and as an item of its own before that.
+            let store = makeStore()
+            store.now = { ChatTimestamp.parse(sent)! }
+            store.send("a")
+            XCTAssertEqual(times(in: store), [sent])
+            store.route(delivered("user-1", fromServer))
+            XCTAssertEqual(times(in: store), [fromServer ?? sent])
+
+            store.send("a")
+            store.route(.messageIDConfirmed(localID: "user-2", serverID: "x"))
+            XCTAssertEqual(times(in: store).last, sent)
+            store.route(delivered("x", fromServer))
+            XCTAssertEqual(times(in: store).last, fromServer ?? sent)
+
+            store.send("a")
+            store.route(delivered("y", fromServer))
+            store.route(.messageIDConfirmed(localID: "user-3", serverID: "y"))
+            XCTAssertEqual(store.items.map(\.id), ["user-1", "x", "y"])
+            XCTAssertEqual(times(in: store).last, fromServer ?? sent)
+            store.teardown()
+        }
+    }
+
+    func testASentMessageIsNotEarlierThanTheNewestTime() {
+        let newest = "2026-08-22T00:00:01Z"
+        for clock in ["2026-08-21T23:59:58Z", "2026-08-22T00:00:05Z"] {
+            let store = makeStore()
+            store.now = { ChatTimestamp.parse(clock)! }
+            for (id, time) in [("a", newest), ("b", "2026-08-20T10:00:00Z")] {
+                store.route(.messageReceived(ChatMessage(id: id, role: .remote, text: "a", isStreaming: false, timestamp: time)))
+            }
+            store.send("b")
+            XCTAssertEqual(store.items.last?.timestamp, max(clock, newest))
+            store.teardown()
+        }
+    }
+
+    func testATimeMoreThanAnHourAheadDoesNotDateASentMessage() {
+        let clock = "2026-08-22T00:00:00Z"
+        for (ahead, expected) in [("2026-08-22T01:00:00Z", "2026-08-22T01:00:00Z"), ("2026-08-22T01:00:01Z", "2026-08-22T00:30:00Z"),
+                                  ("2099-01-01T00:00:00Z", "2026-08-22T00:30:00Z")] {
+            let store = makeStore()
+            store.now = { ChatTimestamp.parse(clock)! }
+            for (id, time) in [("a", "2026-08-22T00:30:00Z"), ("b", ahead)] {
+                store.route(.messageReceived(ChatMessage(id: id, role: .remote, text: "a", isStreaming: false, timestamp: time)))
+            }
+            store.send("c")
+            XCTAssertEqual(store.items.last?.timestamp, expected, "with \(ahead)")
+            store.teardown()
+        }
+    }
+
+    func testAnItemOfTheConversationBeforeHasNoEntry() {
+        for loadsAnother in [true, false] {
+            let store = makeStore()
+            entries = []
+            onFinalized = { [weak self] in
+                self?.onFinalized = nil
+                if loadsAnother {
+                    store.reconcileRestoredContent(["version": 2, "items": [["type": "system", "id": "s", "text": "another conversation"]]])
+                } else {
+                    self?.switchTransport()
+                }
+            }
+            store.route(.messageReceived(message("m")))
+            XCTAssertEqual(store.items.map(\.id), [loadsAnother ? "s" : "m"])
+            XCTAssertEqual(entries, loadsAnother ? [] : ["message m"])
+            store.teardown()
+        }
+    }
+
+    func testASentMessageOfTheConversationBeforeHasNoEntry() {
+        for loadsAnother in [true, false] {
+            let store = makeStore()
+            entries = []
+            onFinalized = { [weak self] in
+                self?.onFinalized = nil
+                if loadsAnother {
+                    store.reconcileRestoredContent(["version": 2, "items": [["type": "system", "id": "s", "text": "another conversation"]]])
+                } else {
+                    self?.switchTransport()
+                }
+            }
+            store.send("a")
+            XCTAssertEqual(store.items.map(\.id), [loadsAnother ? "s" : "user-1"])
+            XCTAssertEqual(entries, loadsAnother ? [] : ["message user-1"])
+            store.teardown()
+        }
+    }
+
+    func testARestoredMessageWithoutATimeStaysWithoutOne() {
+        let store = makeStore()
+        store.reconcileRestoredContent(["version": 2, "items": [["type": "message", "message": ["id": "m", "role": "local", "text": "a"]]]])
+        guard case .message(let message)? = store.items.first else { return XCTFail("expected the message") }
+        XCTAssertNil(message.timestamp)
+    }
+
     func testAQuoteFollowsTheIDOfItsMessage() async {
         for isDeliveredAlready in [false, true] {
             transports = []
@@ -716,7 +824,9 @@ final class ChatPeopleTests: XCTestCase {
             store.route(.messageIDConfirmed(localID: "user-1", serverID: "y"))
             XCTAssertEqual(quotes(in: store), quotesInTheFirstEntry, "all are changed before the host hears of any")
             XCTAssertEqual(quotes(in: store), isDeliveredAlready ? ["y", "y", "user-2", nil] : [nil, "y", "y", "user-2"])
-            XCTAssertEqual(entries, ["messageIdConfirmed y", "message user-2 updated", "message user-3 updated"])
+            // The item of the server has no time, and gets the one of sending.
+            XCTAssertEqual(entries, ["messageIdConfirmed y"] + (isDeliveredAlready ? ["message y updated"] : [])
+                + ["message user-2 updated", "message user-3 updated"])
 
             // What was begun before.
             store.route(.reactionsChanged(itemID: "y", reactions: [Reaction(emoji: "+", count: 1, mine: true)]))

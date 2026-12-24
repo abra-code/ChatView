@@ -246,7 +246,7 @@ final class ChatStore: ObservableObject {
     // restore would let that re-delivery re-arm a marker already in the transcript, and put it in
     // front of the NEXT message too.
     private var promotedLeadIDs: Set<String> = []
-    // The moment a held item is stamped with when it is placed (see promoteLeadItems). A seam
+    // The moment of a sent message, and of the held items placed in front of it (see promoteLeadItems). A seam
     // rather than a call to Date(), so a test can pin the stamp it expects to see in the entry.
     var now: () -> Date = { Date() }
     // The last value each channel rejected, so a re-delivered bad value warns once rather than
@@ -742,7 +742,8 @@ final class ChatStore: ObservableObject {
         // Whatever the host is holding to introduce this message goes in first - the one moment at
         // which "in front of the next message" is a place that exists. See observeChatLead. What
         // was placed rides on this message's entry, so the host records the line as it was placed.
-        let led = promoteLeadItems()
+        let moment = momentOfSending()   // also for what leads the message
+        let led = promoteLeadItems(at: moment)
         if !mustWait { syncDeferredContext() }
         localCounter += 1
         let itemID = "user-\(localCounter)"
@@ -751,15 +752,18 @@ final class ChatStore: ObservableObject {
         let replyRef = repliesAllowed ? replyTo.flatMap(makeReplyRef) : nil
         let status: MessageStatus? = capabilities.readReceipts ? .sending : nil
         let message = ChatMessage(id: itemID, role: .local, text: text, isStreaming: false,
-                                  status: status, replyTo: replyRef)
+                                  timestamp: moment, status: status, replyTo: replyRef)
         items.append(.message(message))
         // These three reach the host inline, and it may answer with another transport or transcript.
         let before = (transportGeneration, transcriptGeneration)
         messagesBeingSent.append(message)
         emit(.send)
         emit(.messageFinalized)
-        fireEntry(type: "message", id: itemID, data: ChatItem.message(message),
-                  lead: led.isEmpty ? nil : led)
+        // The host may have loaded another conversation, which does not have the message, and must not save it there.
+        if before.1 == transcriptGeneration {
+            fireEntry(type: "message", id: itemID, data: ChatItem.message(message),
+                      lead: led.isEmpty ? nil : led)
+        }
         whenSettled { [self] in
             if before != (transportGeneration, transcriptGeneration) {
                 syncDeferredContext()   // a "defer" directive waits for the next send, and this is it
@@ -767,6 +771,15 @@ final class ChatStore: ObservableObject {
             if let index = messagesBeingSent.firstIndex(of: message) { messagesBeingSent.remove(at: index) }
             transmit(message, replyTo: repliesAllowed ? replyTo : nil, transcript: before.1)
         }
+    }
+
+    /// The time of now, but not earlier than the newest one in the transcript that is at most an hour ahead: a clock
+    /// that is a little off must not put the message on the day before. A time further ahead does not count, so that one
+    /// item dated far in the future does not date every message after it.
+    private func momentOfSending() -> String {
+        let clock = now()
+        let times = (items + leadItems).compactMap { ChatTimestamp.parse($0.timestamp) }
+        return ChatTimestamp.format(times.filter { $0 <= clock + 3600 }.reduce(clock, max))
     }
 
     /// Hands a message to the transport there is now. `transcript` is the generation it was added to: a
@@ -1532,11 +1545,10 @@ final class ChatStore: ObservableObject {
     /// says what happened when the message was sent, and this is the only place that knows when
     /// that was. One stamp for the whole batch: lines placed in front of one message share its
     /// moment. A host that stamped the item keeps its stamp.
-    private func promoteLeadItems() -> [ChatItem] {
+    private func promoteLeadItems(at stamp: String) -> [ChatItem] {
         guard !leadItems.isEmpty else { return [] }
         let waiting = leadItems
         leadItems = []
-        let stamp = ChatTimestamp.format(now())
         var placed: [ChatItem] = []
         for held in waiting {
             // Marked promoted even when it is not placed: either way this window is done with it,
@@ -2100,7 +2112,12 @@ final class ChatStore: ObservableObject {
     private func receive(_ item: ChatItem, type: String, isLogLine: Bool = false,
                          hasEntry: (_ isNew: Bool) -> Bool = { _ in true }) {
         let index = anyItemIndex(item.id)
+        var item = item
         if let index {
+            if case .message(let message) = item, message.role == .local, case .message(let before) = items[index],
+               let time = before.timestamp {
+                item = item.stamped(ifUnstamped: time)   // the time of sending stays until the server gives one
+            }
             guard items[index].isSameKind(as: item) else {
                 logger.log("Chat: a received \(type) has the id '\(item.id)' of another kind of item; ignoring", .verbose)
                 return
@@ -2115,11 +2132,12 @@ final class ChatStore: ObservableObject {
             // What had arrived in pieces under this id must not replace the whole message.
             streamBuffers[item.id] = nil
         }
-        let generation = transportGeneration
+        let (generation, transcript) = (transportGeneration, transcriptGeneration)
         if !isLogLine {
             emit(.messageFinalized)
         }
-        if hasEntry(index == nil) {
+        // The host may have loaded another conversation, which does not have the item, and must not save it there.
+        if transcript == transcriptGeneration, hasEntry(index == nil) {
             fireEntry(type: type, id: item.id, data: item, updated: index != nil)
         }
         if generation == transportGeneration { maybeScheduleReadMark() }
@@ -2143,15 +2161,22 @@ final class ChatStore: ObservableObject {
         confirmedIDs[localID] = serverID
         // The text that is still arriving goes with the message, or away with it.
         let buffered = streamBuffers.removeValue(forKey: localID)
-        if anyItemIndex(serverID) != nil {
-            items.remove(at: index)   // server already delivered this as its own item; drop the optimistic duplicate
+        var changed: [String] = []
+        if let delivered = anyItemIndex(serverID) {
+            // The server already delivered this as its own item: drop the optimistic duplicate, but keep its time when
+            // the server has given none.
+            if case .message(let other) = items[delivered], other.timestamp == nil, let time = message.timestamp {
+                items[delivered] = items[delivered].stamped(ifUnstamped: time)
+                changed.append(serverID)
+            }
+            items.remove(at: index)
             logger.log("Chat messageIDConfirmed serverID '\(serverID)' already present; dropped optimistic '\(localID)'", .verbose)
         } else {
             items[index] = .message(message.reidentified(serverID))
             streamBuffers[serverID] = buffered
             advanceLocalCounter(past: [items[index]])   // a server may count "user-2" too
         }
-        let changed = renameQuotes(of: localID, to: serverID)
+        changed += renameQuotes(of: localID, to: serverID)
 
         // In both cases, so a persisting host renames its optimistic `localID` row onto the server one (idempotent
         // upsert by id) rather than orphaning it.

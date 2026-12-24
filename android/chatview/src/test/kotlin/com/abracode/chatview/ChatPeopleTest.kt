@@ -34,6 +34,7 @@ class ChatPeopleTest {
     private val entries = mutableListOf<String>()
     private var onEntry: (() -> Unit)? = null
     private var onStop: (() -> Unit)? = null
+    private var onFinalized: (() -> Unit)? = null
 
     /** For the transports after the first, when they are to be different from it. */
     private var capabilitiesOfTheNext: ChatTransportCapabilities? = null
@@ -94,6 +95,7 @@ class ChatPeopleTest {
             contentSource = source,
             hostEvents = { event ->
                 if (event is ChatHostEvent.Stop) onStop?.invoke()
+                if (event is ChatHostEvent.MessageFinalized) onFinalized?.invoke()
                 if (event is ChatHostEvent.Entry) {
                     val entry = chatJson.parseToJsonElement(event.json).jsonObject
                     fun text(key: String) = (entry[key] as? JsonPrimitive)?.content
@@ -772,6 +774,114 @@ class ChatPeopleTest {
     private fun quotes(store: ChatStore): List<String?> = store.items.map { (it as? ChatItem.Message)?.message?.replyTo?.itemID }
 
     @Test
+    fun aSentMessageHasTheTimeOfSendingUntilTheServerGivesOne() {
+        val sent = "2026-08-21T06:55:12Z"
+        val given = "2026-08-21T06:55:10Z"
+        fun times(store: ChatStore) = store.items.map { (it as ChatItem.Message).message.timestamp }
+        fun delivered(id: String, time: String?) =
+            ChatEvent.MessageReceived(message(id, "a", ChatRole.LOCAL, MessageStatus.SENT).copy(timestamp = time))
+        for (fromServer in listOf(null, given)) {
+            // Under the id of the chat, after the id has changed, and as an item of its own before that.
+            val store = makeStore()
+            store.now = { ChatTimestamp.parse(sent)!! }
+            store.send("a")
+            assertEquals(listOf(sent), times(store))
+            store.route(delivered("user-1", fromServer))
+            assertEquals(listOf(fromServer ?: sent), times(store))
+
+            store.send("a")
+            store.route(ChatEvent.MessageIDConfirmed(localID = "user-2", serverID = "x"))
+            assertEquals(sent, times(store).last())
+            store.route(delivered("x", fromServer))
+            assertEquals(fromServer ?: sent, times(store).last())
+
+            store.send("a")
+            store.route(delivered("y", fromServer))
+            store.route(ChatEvent.MessageIDConfirmed(localID = "user-3", serverID = "y"))
+            assertEquals(listOf("user-1", "x", "y"), store.items.map { it.id })
+            assertEquals(fromServer ?: sent, times(store).last())
+            store.teardown()
+        }
+    }
+
+    @Test
+    fun aSentMessageIsNotEarlierThanTheNewestTime() {
+        val newest = "2026-08-22T00:00:01Z"
+        for (clock in listOf("2026-08-21T23:59:58Z", "2026-08-22T00:00:05Z")) {
+            val store = makeStore()
+            store.now = { ChatTimestamp.parse(clock)!! }
+            for ((id, time) in listOf("a" to newest, "b" to "2026-08-20T10:00:00Z")) {
+                store.route(ChatEvent.MessageReceived(message(id).copy(timestamp = time)))
+            }
+            store.send("b")
+            assertEquals(maxOf(clock, newest), store.items.last().timestamp)
+        }
+    }
+
+    @Test
+    fun aTimeMoreThanAnHourAheadDoesNotDateASentMessage() {
+        val clock = "2026-08-22T00:00:00Z"
+        for ((ahead, expected) in listOf("2026-08-22T01:00:00Z" to "2026-08-22T01:00:00Z", "2026-08-22T01:00:01Z" to "2026-08-22T00:30:00Z",
+            "2099-01-01T00:00:00Z" to "2026-08-22T00:30:00Z")) {
+            val store = makeStore()
+            store.now = { ChatTimestamp.parse(clock)!! }
+            for ((id, time) in listOf("a" to "2026-08-22T00:30:00Z", "b" to ahead)) {
+                store.route(ChatEvent.MessageReceived(message(id).copy(timestamp = time)))
+            }
+            store.send("c")
+            assertEquals("with $ahead", expected, store.items.last().timestamp)
+            store.teardown()
+        }
+    }
+
+    @Test
+    fun anItemOfTheConversationBeforeHasNoEntry() {
+        for (loadsAnother in listOf(true, false)) {
+            val store = makeStore()
+            entries.clear()
+            onFinalized = {
+                onFinalized = null
+                if (loadsAnother) {
+                    store.reconcileRestoredContent("""{"version": 2, "items": [{"type": "system", "id": "s", "text": "another conversation"}]}""")
+                } else {
+                    switchTransport()
+                }
+            }
+            store.route(ChatEvent.MessageReceived(message("m")))
+            assertEquals(listOf(if (loadsAnother) "s" else "m"), store.items.map { it.id })
+            assertEquals(if (loadsAnother) emptyList<String>() else listOf("message m"), entries)
+            store.teardown()
+        }
+    }
+
+    @Test
+    fun aSentMessageOfTheConversationBeforeHasNoEntry() {
+        for (loadsAnother in listOf(true, false)) {
+            val store = makeStore()
+            entries.clear()
+            onFinalized = {
+                onFinalized = null
+                if (loadsAnother) {
+                    store.reconcileRestoredContent("""{"version": 2, "items": [{"type": "system", "id": "s", "text": "another conversation"}]}""")
+                } else {
+                    switchTransport()
+                }
+            }
+            store.send("a")
+            assertEquals(listOf(if (loadsAnother) "s" else "user-1"), store.items.map { it.id })
+            assertEquals(if (loadsAnother) emptyList<String>() else listOf("message user-1"), entries)
+            store.teardown()
+        }
+    }
+
+    @Test
+    fun aRestoredMessageWithoutATimeStaysWithoutOne() {
+        val store = makeStore()
+        store.reconcileRestoredContent("""{"version": 2, "items": [{"type": "message", "message": {"id": "m", "role": "local", "text": "a"}}]}""")
+        assertEquals(null, (store.items.single() as ChatItem.Message).message.timestamp)
+    }
+
+    @Test
     fun aQuoteFollowsTheIDOfItsMessage() {
         for (isDeliveredAlready in listOf(false, true)) {
             transports.clear()
@@ -793,7 +903,9 @@ class ChatPeopleTest {
             assertEquals("all are changed before the host hears of any", quotes(store), quotesInTheFirstEntry)
             val expected = if (isDeliveredAlready) listOf("y", "y", "user-2", null) else listOf(null, "y", "y", "user-2")
             assertEquals(expected, quotes(store))
-            assertEquals(listOf("messageIdConfirmed y", "message user-2 updated", "message user-3 updated"), entries)
+            // The item of the server has no time, and gets the one of sending.
+            val itsTime = if (isDeliveredAlready) listOf("message y updated") else emptyList()
+            assertEquals(listOf("messageIdConfirmed y") + itsTime + listOf("message user-2 updated", "message user-3 updated"), entries)
 
             // What was begun before.
             store.route(ChatEvent.ReactionsChanged("y", listOf(Reaction("+", 1, mine = true))))

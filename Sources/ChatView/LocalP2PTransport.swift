@@ -44,7 +44,11 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
     private let peerID = "alex"
     private let peerName = "Alex"
 
-    init(config: ChatTransportConfig) {
+    /// The time of what happens while the chat is open. The conversation it begins with has fixed times.
+    private let now: @Sendable () -> Date
+
+    init(config: ChatTransportConfig, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
         self.scenario = config.string("scenario") ?? "people"
         let stepMs = config.int("stepMs") ?? 700
         self.stepDelay = UInt64(max(0, stepMs)) * 1_000_000
@@ -79,7 +83,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
             let id = self.nextID(prefix: "peer")
             self.continuation.yield(.typingChanged(isTyping: false, senderID: self.peerID, senderName: self.peerName))
             self.continuation.yield(.messageReceived(self.peerMessage(id: id, text: "Anyway - talk later!",
-                                                                      minutesAgo: 0)))
+                                                                      timestamp: self.timeNow())))
         }
     }
 
@@ -103,7 +107,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
             continuation.yield(.reactionsChanged(itemID: itemID, reactions: reactions))
 
         case .editMessage(let itemID, let newText):
-            continuation.yield(.messageEdited(itemID: itemID, newText: newText, editedAt: Self.stamp(minutesAgo: 0)))
+            continuation.yield(.messageEdited(itemID: itemID, newText: newText, editedAt: timeNow()))
 
         case .deleteMessage(let itemID):
             continuation.yield(.messageDeleted(itemID: itemID))
@@ -147,7 +151,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
             self.continuation.yield(.typingChanged(isTyping: false, senderID: self.peerID, senderName: self.peerName))
             let replyID = self.nextID(prefix: "peer")
             self.continuation.yield(.messageReceived(self.peerMessage(
-                id: replyID, text: self.scriptedReply(to: text), minutesAgo: 0)))
+                id: replyID, text: self.scriptedReply(to: text), timestamp: self.timeNow())))
             // The peer reads our message.
             await self.pause(1)
             self.continuation.yield(.messageStatusWatermark(status: .read, upToItemID: serverID))
@@ -269,10 +273,10 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
         continuation.yield(.typingChanged(isTyping: true, senderID: peerID, senderName: peerName))
     }
 
-    private func peerMessage(id: String, text: String, daysAgo: Int = 0, minute: Int = 0, minutesAgo: Int? = nil,
+    private func peerMessage(id: String, text: String, daysAgo: Int = 0, minute: Int = 0, timestamp: String? = nil,
                              reactions: [Reaction]? = nil) -> ChatMessage {
         ChatMessage(id: id, role: .remote, text: text, isStreaming: false, senderID: peerID, senderName: peerName,
-                    timestamp: minutesAgo.map { Self.stamp(minutesAgo: $0) } ?? Self.stamp(daysAgo: daysAgo, minute: minute),
+                    timestamp: timestamp ?? Self.stamp(daysAgo: daysAgo, minute: minute),
                     reactions: reactions)
     }
 
@@ -299,18 +303,13 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
         try? await Task.sleep(nanoseconds: stepDelay * UInt64(beats))
     }
 
+    private func timeNow() -> String { ChatTimestamp.format(now()) }
+
     // A stable clock for the scripted timestamps: a fixed "now" so the seeded conversation is
     // deterministic (the demo shows dated day separators; tests get reproducible times).
     private static let base: Date = ChatTimestamp.parse("2026-07-10T15:00:00Z")!
 
-    private static func stamp(daysAgo: Int = 0, minute: Int = 0, minutesAgo: Int? = nil) -> String {
-        let seconds: TimeInterval
-        if let minutesAgo {
-            seconds = -Double(minutesAgo) * 60
-        } else {
-            seconds = -Double(daysAgo) * 86_400 + Double(minute) * 60
-        }
-        let date = base.addingTimeInterval(seconds)
-        return ChatTimestamp.format(date)
+    private static func stamp(daysAgo: Int = 0, minute: Int = 0) -> String {
+        ChatTimestamp.format(base.addingTimeInterval(-Double(daysAgo) * 86_400 + Double(minute) * 60))
     }
 }

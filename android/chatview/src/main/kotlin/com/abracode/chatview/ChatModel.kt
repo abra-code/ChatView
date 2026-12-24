@@ -578,6 +578,19 @@ sealed class ChatItem {
     }
 }
 
+/** The time of the item, for the kinds that have one. */
+internal val ChatItem.timestamp: String?
+    get() = when (this) {
+        is ChatItem.Message -> message.timestamp
+        is ChatItem.Thought -> thought.timestamp
+        is ChatItem.File -> file.timestamp
+        is ChatItem.Image -> item.timestamp
+        is ChatItem.MemberEventItem -> event.timestamp
+        is ChatItem.CallEventItem -> event.timestamp
+        is ChatItem.SessionEventItem -> event.timestamp
+        is ChatItem.ToolCall, is ChatItem.System, is ChatItem.Error -> null
+    }
+
 /**
  * This item with [stamp] as its timestamp if it has none, for every kind that can carry one. Tool calls, system and
  * error lines come back unchanged. For the lead channel, which stamps a held item with the moment it is placed.

@@ -201,7 +201,7 @@ internal class ChatStore(
     private var lastRejectedAppend: String? = null
     private var lastRejectedLead: String? = null
 
-    /** The moment a held item is stamped with when it is placed; a test sets it. */
+    /** The moment of a sent message, and of the held items placed in front of it; a test sets it. */
     var now: () -> Instant = { Instant.now() }
     private var searchCancellable: Cancellable? = null
 
@@ -584,9 +584,22 @@ internal class ChatStore(
      */
     fun send(text: String, replyTo: String? = null) = sendReply(text, replyTo?.let(::currentID))
 
+    /**
+     * The time of now, but not earlier than the newest one in the transcript that is at most an hour ahead: a clock that
+     * is a little off must not put the message on the day before. A time further ahead does not count, so that one item
+     * dated far in the future does not date every message after it.
+     */
+    private fun momentOfSending(): String {
+        val clock = now()
+        val limit = clock.plusSeconds(3600)
+        val times = (items + leadItems).mapNotNull { ChatTimestamp.parse(it.timestamp) }.filter { it <= limit }
+        return ChatTimestamp.format(maxOf(clock, times.maxOrNull() ?: clock))
+    }
+
     private fun sendReply(text: String, replyTo: String?) {
         // Before the deferred sync, so a placed item the agent must know about is part of what that sync primes.
-        val placed = placeLeadItems()
+        val moment = momentOfSending()   // also for what leads the message
+        val placed = placeLeadItems(moment)
         if (!mustWait) {
             syncDeferredContext()
         }
@@ -596,7 +609,7 @@ internal class ChatStore(
         val replyRef = if (repliesAllowed) replyTo?.let { makeReplyRef(it) } else null
         val status: MessageStatus? = if (capabilities.readReceipts) MessageStatus.SENDING else null
         val message = ChatMessage(id = itemID, role = ChatRole.LOCAL, text = text, isStreaming = false,
-            status = status, replyTo = replyRef)
+            timestamp = moment, status = status, replyTo = replyRef)
         _items.add(ChatItem.Message(message))
         refreshFindIfNeeded()
         // These three reach the host inline, and it may answer with another transport or transcript.
@@ -607,7 +620,10 @@ internal class ChatStore(
         try {
             emit(ChatHostEvent.Send)
             emit(ChatHostEvent.MessageFinalized)
-            fireEntry("message", itemID, lead = placed) { itemElement(ChatItem.Message(message)) }
+            // The host may have loaded another conversation, which does not have the message, and must not save it there.
+            if (transcriptBefore == transcriptGeneration) {
+                fireEntry("message", itemID, lead = placed) { itemElement(ChatItem.Message(message)) }
+            }
             isTold = true
         } finally {
             // When the host throws: a message left here would be missing from every later prime.
@@ -1441,14 +1457,12 @@ internal class ChatStore(
     }
 
     /** Puts what the lead channel holds at the end of the transcript, for the message about to follow, and returns it as placed. */
-    private fun placeLeadItems(): List<ChatItem> {
+    private fun placeLeadItems(stamp: String): List<ChatItem> {
         if (leadItems.isEmpty()) {
             return emptyList()
         }
         val waiting = leadItems
         leadItems = emptyList()
-        // One stamp for all: they share the moment of the message they lead.
-        val stamp = ChatTimestamp.format(now())
         val placed = mutableListOf<ChatItem>()
         for (held in waiting) {
             // Also when a restore brought it back meanwhile: either way it is done.
@@ -1456,7 +1470,7 @@ internal class ChatStore(
             if (anyItemIndex(held.id) != null) {
                 continue
             }
-            val item = held.stampedIfUnstamped(stamp)
+            val item = held.stampedIfUnstamped(stamp)   // all share the moment of the message they lead
             addHostItem(item)
             placed.add(item)
             if (reachesAgent(item)) {
@@ -1893,10 +1907,15 @@ internal class ChatStore(
      * again, as after a lost connection, changes nothing and is not told to the host a second time. An item with the id
      * of another kind of item is dropped, entry included: the host must not store what the transcript does not show.
      */
-    private fun receive(item: ChatItem, type: String, isLogLine: Boolean = false, hasEntry: (isNew: Boolean) -> Boolean = { true }) {
-        val index = anyItemIndex(item.id)
+    private fun receive(received: ChatItem, type: String, isLogLine: Boolean = false, hasEntry: (isNew: Boolean) -> Boolean = { true }) {
+        val index = anyItemIndex(received.id)
+        var item = received
         if (index != null) {
             val before = items[index]
+            val time = (before as? ChatItem.Message)?.message?.timestamp
+            if (time != null && (received as? ChatItem.Message)?.message?.role == ChatRole.LOCAL) {
+                item = received.stampedIfUnstamped(time)   // the time of sending stays until the server gives one
+            }
             if (before::class != item::class) {
                 logger.log("Chat: a received $type has the id '${item.id}' of another kind of item; ignoring", ChatLogLevel.VERBOSE)
                 return
@@ -1914,10 +1933,12 @@ internal class ChatStore(
             streamBuffers.remove(item.id)
         }
         val generation = transportGeneration
+        val transcript = transcriptGeneration
         if (!isLogLine) {
             emit(ChatHostEvent.MessageFinalized)
         }
-        if (hasEntry(index == null)) {
+        // The host may have loaded another conversation, which does not have the item, and must not save it there.
+        if (transcript == transcriptGeneration && hasEntry(index == null)) {
             fireEntry(type, item.id, updated = index != null) { itemElement(item) }
         }
         if (generation == transportGeneration) maybeScheduleReadMark()
@@ -1941,8 +1962,17 @@ internal class ChatStore(
         confirmedIDs[localID] = serverID
         // The text that is still arriving goes with the message, or away with it.
         val buffered = streamBuffers.remove(localID)
-        if (anyItemIndex(serverID) != null) {
-            _items.removeAt(index)   // server already delivered this as its own item; drop the optimistic duplicate
+        val changed = mutableListOf<String>()
+        val delivered = anyItemIndex(serverID)
+        if (delivered != null) {
+            // The server already delivered this as its own item: drop the optimistic duplicate, but keep its time when
+            // the server has given none.
+            val other = items[delivered] as? ChatItem.Message
+            if (other != null && other.message.timestamp == null && message.timestamp != null) {
+                _items[delivered] = other.stampedIfUnstamped(message.timestamp)
+                changed.add(serverID)
+            }
+            _items.removeAt(index)
             logger.log("Chat messageIDConfirmed serverID '$serverID' already present; dropped optimistic '$localID'", ChatLogLevel.VERBOSE)
         } else {
             _items[index] = ChatItem.Message(message.copy(id = serverID))
@@ -1951,7 +1981,7 @@ internal class ChatStore(
             }
             advanceLocalCounter(listOf(items[index]))   // a server may count "user-2" too
         }
-        val changed = renameQuotes(localID, serverID)
+        changed += renameQuotes(localID, serverID)
 
         // In both cases, so a persisting host renames its optimistic row onto the server one rather than orphaning it.
         val transcript = transcriptGeneration

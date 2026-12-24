@@ -152,6 +152,23 @@ class LocalP2PTransportTest {
     }
 
     @Test
+    fun theReplyHasTheTimeOfTheClock() = runTest {
+        val now = "2026-08-21T06:55:12Z"
+        val config = ChatTransportConfig(protocolName = "local-p2p", settings = buildJsonObject { put("stepMs", 0) })
+        val transport = LocalP2PTransport(config, StandardTestDispatcher(testScheduler), now = { ChatTimestamp.parse(now)!! })
+        transport.start()
+        advanceUntilIdle()
+        transport.events.drain() // discard the seed
+        transport.send(ChatCommand.SendMessage(text = "a", replyTo = null, localID = "user-1"))
+        transport.send(ChatCommand.EditMessage(itemID = "seed-3", newText = "changed"))
+        advanceUntilIdle()
+        val events = transport.events.drain()
+        transport.stop()
+        assertEquals(listOf(now), events.filterIsInstance<ChatEvent.MessageReceived>().map { it.message.timestamp })
+        assertEquals(listOf(now), events.filterIsInstance<ChatEvent.MessageEdited>().map { it.editedAt })
+    }
+
+    @Test
     fun reactionEditDeleteAreEchoed() = runTest {
         val transport = makeTransport("people")
         transport.start()

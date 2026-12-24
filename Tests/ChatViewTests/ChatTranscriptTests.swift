@@ -1094,6 +1094,23 @@ final class ChatLeadChannelTests: XCTestCase {
         XCTAssertTrue(sink.rawJSONs()[0].contains("\"lead\":["), sink.rawJSONs()[0])
     }
 
+    /// The host journals the time of sending with the message, and it is the one of the line in front of it.
+    func testTheMessageEntryCarriesTheMomentOfTheLineBeforeIt() {
+        let sink = EntrySink()
+        let source = FakeContentSource()
+        let store = makeStore(source: source, entrySink: sink)
+        var moment = ChatTimestamp.parse(sendMoment)!
+        store.now = {
+            defer { moment += 1 }
+            return moment
+        }
+        source.lead = markerJSON("se-1", timestamp: nil)
+
+        store.send("what changed?")
+
+        XCTAssertEqual(sink.rawJSONs()[0].components(separatedBy: "\"timestamp\":\"\(sendMoment)\"").count, 3, sink.rawJSONs()[0])
+    }
+
     /// Every other message is persisted byte-for-byte as before: a message nothing led carries no
     /// `lead` key at all, not an empty one.
     func testAMessageNothingLedCarriesNoLeadKey() {

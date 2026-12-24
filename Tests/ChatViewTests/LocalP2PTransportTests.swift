@@ -145,6 +145,28 @@ final class LocalP2PTransportTests: XCTestCase {
                       "the peer's read watermark targets the server id")
     }
 
+    func testTheReplyHasTheTimeOfTheClock() async {
+        let now = "2026-08-21T06:55:12Z"
+        let transport = LocalP2PTransport(config: ChatTransportConfig(protocolName: "local-p2p", settings: ["stepMs": 0]),
+                                          now: { ChatTimestamp.parse(now)! })
+        let sink = consume(transport)
+        await transport.start()
+        await settle()
+        sink.clear()
+        await transport.send(.sendMessage(text: "a", replyTo: nil, localID: "user-1"))
+        await transport.send(.editMessage(itemID: "seed-3", newText: "changed"))
+        await settle()
+        let times = sink.all().compactMap { event -> String? in
+            switch event {
+            case .messageReceived(let message): message.timestamp
+            case .messageEdited(_, _, let editedAt): editedAt
+            default: nil
+            }
+        }
+        await transport.stop()
+        XCTAssertEqual(times, [now, now])
+    }
+
     func testReactionEditDeleteAreEchoed() async {
         let transport = makeTransport(scenario: "people")
         let sink = consume(transport)

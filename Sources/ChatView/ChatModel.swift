@@ -1161,6 +1161,20 @@ enum ChatItemExcerpt {
 }
 
 extension ChatItem {
+    /// The time of the item, for the kinds that have one.
+    var timestamp: String? {
+        switch self {
+        case .message(let message): message.timestamp
+        case .thought(let thought): thought.timestamp
+        case .file(let file): file.timestamp
+        case .image(let image): image.timestamp
+        case .memberEvent(let event): event.timestamp
+        case .callEvent(let event): event.timestamp
+        case .sessionEvent(let event): event.timestamp
+        case .toolCall, .system, .error: nil
+        }
+    }
+
     /// This item carrying `stamp` as its timestamp if it arrived without one, for every kind that
     /// has a timestamp to carry. An item that already has one keeps it, and the kinds that have
     /// none (tool calls, system and error lines) come back unchanged.
