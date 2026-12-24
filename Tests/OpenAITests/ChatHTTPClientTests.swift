@@ -234,6 +234,25 @@ final class ChatHTTPClientTests: XCTestCase {
         XCTAssertEqual(try warnings("http://api.example.com/v1", apiKey: ""), [])
     }
 
+    // MARK: - Addresses in messages
+
+    func testMessagesDoNotShowTheAddress() async throws {
+        let logger = WarningLogger()
+        XCTAssertThrowsError(try OpenAIChatTransport(
+            config: ChatTransportConfig(settings: ["baseURL": "http://user:s3cret@[broken/v1?key=s3cret"]),
+            logger: logger, client: ScriptedHTTPClient(pieces: []))) { error in
+            XCTAssertFalse("\(error)".contains("s3cret"), "\(error)")
+            XCTAssertTrue("\(error)".contains("not a valid URL"), "\(error)")
+        }
+        let transport = try OpenAIChatTransport(
+            config: ChatTransportConfig(settings: ["baseURL": "https://user:s3cret@api.example.com/s3cret/v1"]),
+            logger: logger, client: ScriptedHTTPClient(status: 404, pieces: []))
+        await transport.start()
+        await transport.stop()
+        XCTAssertEqual(logger.warnings.count, 1)
+        XCTAssertTrue(logger.warnings.first?.contains("from api.example.com;") ?? false, logger.warnings.first ?? "")
+    }
+
     // MARK: - The splitter
 
     private func split(_ pieces: [Data], limit: Int = ChatLineSplitter.maximumLineSize) throws -> [String] {

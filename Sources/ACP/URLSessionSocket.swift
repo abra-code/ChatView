@@ -120,12 +120,17 @@ private final class URLSessionSocket: NSObject, ACPRemoteSocket, @unchecked Send
 
     func sendPing(onPong: @escaping @Sendable ((any Error)?) -> Void) {
         task.sendPing { error in
-            onPong(error)
+            onPong(error.map(Self.readable))
         }
     }
 
     func close() {
         finish(error: nil)
+    }
+
+    /// URLSession's own error prints the whole address, which can hold a password or a key.
+    private static func readable(_ error: any Error) -> any Error {
+        ACPRemoteError(code: nil, message: error.localizedDescription)
     }
 
     private func finish(error: (any Error)?) {
@@ -143,7 +148,7 @@ private final class URLSessionSocket: NSObject, ACPRemoteSocket, @unchecked Send
         // Releases the session's strong reference to its delegate. A connection object is
         // single-use, so its session is too.
         session.finishTasksAndInvalidate()
-        delegate.socketDidClose(error: error)
+        delegate.socketDidClose(error: error.map(Self.readable))
     }
 }
 

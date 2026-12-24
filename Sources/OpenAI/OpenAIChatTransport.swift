@@ -73,7 +73,8 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         }
         guard let chatURL = URL(string: trimmedBase + "/chat/completions"),
               let modelsURL = URL(string: trimmedBase + "/models") else {
-            throw OpenAITransportError("transport.baseURL is not a valid URL: \(base)")
+            // Without the address: it can hold a password or a key.
+            throw OpenAITransportError("transport.baseURL is not a valid URL; it has to look like http://127.0.0.1:8080/v1")
         }
         self.chatURL = chatURL
         self.modelsURL = modelsURL
@@ -102,7 +103,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
                 model = resolved
                 lock.withLock { resolvedModel = resolved }
             } else {
-                logger.log("openai-sse: could not resolve a model from \(modelsURL.absoluteString); sending 'auto' (local servers ignore the model field)", .warning)
+                logger.log("openai-sse: could not resolve a model from \(modelsURL.host ?? "the server"); sending 'auto' (local servers ignore the model field)", .warning)
             }
         }
         // A single-choice option renders read-only in the status bar (no menu); v1 does

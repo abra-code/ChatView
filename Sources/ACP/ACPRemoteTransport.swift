@@ -115,11 +115,12 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         guard let rawURL = settings["url"] as? String, !rawURL.isEmpty else {
             throw ACPRemoteError(code: nil, message: "the acp-remote transport requires a 'url' setting")
         }
+        // The errors do not show the address: it can hold a password or a key.
         guard let parsed = URL(string: rawURL), let scheme = parsed.scheme?.lowercased() else {
-            throw ACPRemoteError(code: nil, message: "'\(rawURL)' is not a usable URL")
+            throw ACPRemoteError(code: nil, message: "the acp-remote url cannot be read; it has to look like wss://host:8737/acp")
         }
         guard scheme == "ws" || scheme == "wss" else {
-            throw ACPRemoteError(code: nil, message: "the acp-remote url must be ws:// or wss://, got '\(scheme)://'")
+            throw ACPRemoteError(code: nil, message: "the acp-remote url must start with ws:// or wss://")
         }
         let allowInsecure = ChatHostValue.flag(settings["allowInsecure"]) ?? false
         if scheme == "ws", !allowInsecure, !ChatHost.isPrivate(parsed.host ?? "") {

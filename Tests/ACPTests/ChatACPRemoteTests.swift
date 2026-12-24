@@ -649,6 +649,34 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         XCTAssertThrowsError(try make(["url": "http://mac.local/acp"]), "only ws/wss are transports here")
     }
 
+    func testRefusedAddressIsNotShown() {
+        for url in ["ws://user:s3cret@[broken/acp?key=s3cret", "s3cret", "s3cret:pass@mac.local", "http://user:s3cret@mac.local/acp",
+                    "ws://user:s3cret@public.example/acp?key=s3cret"] {
+            XCTAssertThrowsError(try ACPRemoteTransport(config: ChatTransportConfig(settings: ["url": url]),
+                                                        logger: RemoteTestLogger()), url) { error in
+                XCTAssertFalse("\(error)".contains("s3cret"), "\(error)")
+            }
+        }
+    }
+
+    #if canImport(Darwin)
+    func testConnectionErrorDoesNotShowTheAddress() async throws {
+        // Port 1 refuses the connection.
+        let transport = try ACPRemoteTransport(
+            config: ChatTransportConfig(settings: ["url": "ws://user:s3cret@127.0.0.1:1/acp?key=s3cret", "token": "s3cret"]),
+            logger: RemoteTestLogger())
+        await transport.start()
+        await transport.stop()
+        var errors: [String] = []
+        for await case .error(let message, _) in transport.events {
+            errors.append(message)
+        }
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertFalse(errors.first?.contains("s3cret") ?? true, errors.first ?? "")
+        XCTAssertFalse(errors.first?.contains("UserInfo") ?? true, errors.first ?? "")
+    }
+    #endif
+
     func testHandshakeTimeoutDefaultAndClamping() throws {
         let bridge = ScriptedBridge()
         let (defaulted, _, collector) = try makeTransport(bridge: bridge)
