@@ -337,6 +337,11 @@ public struct ToolCallModel: Identifiable, Equatable, Sendable, Codable {
         self.rawInput = rawInput
         self.rawOutput = rawOutput
     }
+
+    func withID(_ id: String) -> ToolCallModel {
+        ToolCallModel(id: id, title: title, kind: kind, status: status, contentText: contentText,
+                      diff: diff, rawInput: rawInput, rawOutput: rawOutput)
+    }
 }
 
 /// A proposed or applied file change carried inside a tool call's content

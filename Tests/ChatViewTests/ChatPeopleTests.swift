@@ -495,6 +495,114 @@ final class ChatPeopleTests: XCTestCase {
         XCTAssertEqual(entries, ["thought t", "thought t"])
     }
 
+    func testTextOfAThoughtThatComesAfterItsTurnIsDropped() {
+        let ends: [(String, (ChatStore) -> Void)] = [
+            ("the end", { $0.route(.messageEnd(itemID: "m", stopReason: "end_turn")) }),
+            ("a switch", { _ in self.switchTransport() }),
+            ("a close", { $0.teardown() }),
+        ]
+        for (name, end) in ends {
+            let store = makeStore()
+            store.route(.thoughtDelta(itemID: "t", text: "one"))
+            end(store)
+            let items = store.items
+            entries = []
+            store.route(.thoughtDelta(itemID: "t", text: " two"))
+            XCTAssertFalse(store.isStreaming, name)
+
+            store.route(.thoughtDelta(itemID: "u", text: "next"))   // of the next turn
+            store.route(.thoughtDelta(itemID: "t", text: " two"))
+            store.route(.messageEnd(itemID: "n", stopReason: "end_turn"))
+            XCTAssertEqual(Array(store.items.dropLast()), items, name)
+            XCTAssertEqual(entries, ["thought u"], name)
+        }
+    }
+
+    // MARK: - Tool calls
+
+    private func call(_ id: String, _ title: String, _ status: ToolCallModel.Status) -> ToolCallModel {
+        ToolCallModel(id: id, title: title, kind: .read, status: status, contentText: "")
+    }
+
+    private func update(_ id: String, _ status: ToolCallModel.Status) -> ChatEvent {
+        .toolCallUpdate(ToolCallUpdate(id: id, status: status))
+    }
+
+    func testAToolCallWithTheIDOfAnOpenOneTakesItsPlace() {
+        let store = makeStore()
+        store.route(.toolCall(call("t", "one", .pending)))
+        store.route(.messageReceived(message("m")))
+        store.route(.toolCall(call("t", "two", .inProgress)))
+        XCTAssertEqual(store.items, [.toolCall(call("t", "two", .inProgress)), .message(message("m"))])
+
+        store.route(update("t", .completed))
+        XCTAssertEqual(store.items.first, .toolCall(call("t", "two", .completed)))
+        XCTAssertEqual(entries, ["message m", "toolCall t"])
+    }
+
+    func testAToolCallWithTheIDOfAnEndedOneGetsACardOfItsOwn() {
+        let store = makeStore()
+        store.route(.toolCall(call("t", "one", .completed)))
+        store.route(.toolCall(call("t", "two", .pending)))
+        store.route(.permissionRequest(PermissionRequest(id: "p", toolCallID: "t", title: "Allow?", options: [])))
+        XCTAssertEqual(store.pendingPermissions.map(\.toolCallID), ["t-2"])
+        store.route(.toolCall(call("t", "two again", .inProgress)))
+        store.route(update("t", .failed))
+        store.route(.toolCall(call("t", "three", .completed)))
+        XCTAssertEqual(store.items, [
+            .toolCall(call("t", "one", .completed)),
+            .toolCall(call("t-2", "two again", .failed)),
+            .toolCall(call("t-3", "three", .completed)),
+        ])
+        XCTAssertEqual(entries, ["toolCall t", "toolCall t-2", "toolCall t-3"])
+    }
+
+    func testAToolCallWithTheIDThatTheStoreGaveToAnotherOneGetsACardOfItsOwn() {
+        let store = makeStore()
+        store.route(.toolCall(call("t", "one", .completed)))
+        store.route(.toolCall(call("t", "two", .pending)))
+        store.route(.toolCall(call("t-2", "other", .pending)))
+        store.route(update("t", .completed))
+        store.route(update("t-2", .failed))
+        XCTAssertEqual(store.items, [
+            .toolCall(call("t", "one", .completed)),
+            .toolCall(call("t-2", "two", .completed)),
+            .toolCall(call("t-2-2", "other", .failed)),
+        ])
+    }
+
+    func testAnotherTransportStartsAnewWithTheIDsOfToolCalls() {
+        let store = makeStore()
+        store.route(.toolCall(call("t", "one", .completed)))
+        store.route(.toolCall(call("t", "two", .completed)))
+        switchTransport()
+        store.route(.permissionRequest(PermissionRequest(id: "p", toolCallID: "t", title: "Allow?", options: [])))
+        XCTAssertEqual(store.pendingPermissions.map(\.toolCallID), ["t"])
+        store.route(.toolCall(call("t", "three", .completed)))
+        XCTAssertEqual(store.items.map(\.id), ["t", "t-2", "t-3"])
+    }
+
+    func testAToolCallAfterARestoreIsMatchedWithWhatWasRestored() {
+        let store = makeStore()
+        store.route(.toolCall(call("t", "one", .completed)))
+        store.route(.toolCall(call("t", "two", .completed)))
+        let saved: [String: Any] = ["type": "toolCall", "toolCall": [
+            "id": "t", "title": "restored", "kind": "read", "status": "in_progress", "contentText": ""]]
+        store.reconcileRestoredContent(["version": 2, "items": [saved]])
+        store.route(update("t", .completed))
+        store.route(.toolCall(call("t", "new", .completed)))
+        XCTAssertEqual(store.items, [.toolCall(call("t", "restored", .completed)), .toolCall(call("t-2", "new", .completed))])
+    }
+
+    func testAToolCallWithTheIDOfAnotherKindIsDropped() {
+        let store = makeStore()
+        store.route(.messageReceived(message("x")))
+        store.route(.toolCall(call("x", "one", .completed)))
+        XCTAssertEqual(store.items, [.message(message("x"))])
+        XCTAssertEqual(entries, ["message x"])
+        XCTAssertFalse(store.isStreaming)
+    }
+
     func testAnImageOfAnAgentWithAnIDThatIsThereTakesItsPlaceOrIsDropped() {
         let store = makeStore()
         store.route(.image(itemID: "x", role: .remote, image: photo.image))

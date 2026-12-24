@@ -205,6 +205,10 @@ final class ChatStore: ObservableObject {
     // per token (however fast the transport streams).
     private var streamBuffers: [String: String] = [:]
     private var flushTask: Task<Void, Never>?
+    /// The thoughts of the turn in flight. Only these can go on after something has closed them.
+    private var thoughtsOfThisTurn: Set<String> = []
+    /// The card of a tool call whose id the transport has used before, by that id (see showToolCall).
+    private var toolCallCards: [String: String] = [:]
 
     // Session transcript seam. A saved session RESTORES through the content source's
     // content channel at runtime (in an ActionUI host: states["content"] via setElementState /
@@ -1126,12 +1130,17 @@ final class ChatStore: ObservableObject {
                     logger.log("Chat: a thought has the id '\(itemID)' of another kind of item; ignoring", .verbose)
                     return
                 }
+                guard thoughtsOfThisTurn.contains(itemID) else {
+                    logger.log("Chat: text for the thought '\(itemID)', whose turn is over; ignoring", .verbose)
+                    return
+                }
                 thought.isStreaming = true
                 items[index] = .thought(thought)
                 streamBuffers[itemID] = thought.text + text
                 isStreaming = true
             } else {
                 items.append(.thought(ChatMessage(id: itemID, role: .agent, text: "", isStreaming: true)))
+                thoughtsOfThisTurn.insert(itemID)
                 streamBuffers[itemID] = text
                 isStreaming = true
             }
@@ -1143,15 +1152,13 @@ final class ChatStore: ObservableObject {
             if config.surfaces.toolCalls == .hidden {
                 return
             }
-            items.append(.toolCall(call))
-            isStreaming = true
-            fireEntryForCompletedToolCall(call)
+            showToolCall(call)
 
         case .toolCallUpdate(let update):
             if config.surfaces.toolCalls == .hidden {
                 return
             }
-            guard let index = toolCallIndex(update.id) else {
+            guard let index = toolCallIndex(toolCallCards[update.id] ?? update.id) else {
                 logger.log("Chat tool_call_update for unknown call '\(update.id)'; ignoring", .verbose)
                 return
             }
@@ -1183,7 +1190,9 @@ final class ChatStore: ObservableObject {
         case .permissionRequest(let request):
             finalizeOpenThoughts()
             guard generation == transportGeneration else { return }
-            pendingPermissions.append(request)
+            pendingPermissions.append(PermissionRequest(
+                id: request.id, toolCallID: request.toolCallID.map { toolCallCards[$0] ?? $0 },
+                title: request.title, options: request.options))
             isStreaming = true
             emit(.toolApprovalRequested)
 
@@ -1820,6 +1829,8 @@ final class ChatStore: ObservableObject {
     /// empty a finished one with the same id.
     private func discardStreamedText() {
         streamBuffers.removeAll()
+        toolCallCards.removeAll()
+        thoughtsOfThisTurn.removeAll()
         flushTask?.cancel()
         flushTask = nil
     }
@@ -1956,6 +1967,7 @@ final class ChatStore: ObservableObject {
         emit(.messageFinalized)
         if let stopReason, generation == transportGeneration {
             isStreaming = false
+            thoughtsOfThisTurn.removeAll()
             awaitingReply = false
             pendingPermissions.removeAll()
             trackContextAfterTurn(stopReason: stopReason)
@@ -2018,6 +2030,39 @@ final class ChatStore: ObservableObject {
             default:                     return false
             }
         }
+    }
+
+    /// Adds the card of a tool call. A call with an id that is there takes the place of the one that has it
+    /// while that one is open. When it has ended, this is another call: a transport whose server gives no ids
+    /// counts them anew in every turn. It gets a card with an id of its own, which what the transport says
+    /// about its id then goes to.
+    private func showToolCall(_ call: ToolCallModel) {
+        var card = call
+        let id = toolCallCards[call.id] ?? call.id
+        if let index = anyItemIndex(id) {
+            guard case .toolCall(let existing) = items[index] else {
+                logger.log("Chat: a tool call has the id '\(call.id)' of another kind of item; ignoring", .verbose)
+                return
+            }
+            // The store may have given this id to another call of the transport.
+            let isOfAnotherCall = toolCallCards[call.id] == nil && toolCallCards.values.contains(id)
+            if !isOfAnotherCall, existing.status == .pending || existing.status == .inProgress {
+                card = call.withID(existing.id)
+                items[index] = .toolCall(card)
+            } else {
+                var number = 2
+                while anyItemIndex("\(call.id)-\(number)") != nil {
+                    number += 1
+                }
+                card = call.withID("\(call.id)-\(number)")
+                toolCallCards[call.id] = card.id
+                items.append(.toolCall(card))
+            }
+        } else {
+            items.append(.toolCall(card))
+        }
+        isStreaming = true
+        fireEntryForCompletedToolCall(card)
     }
 
     private func toolCallIndex(_ id: String) -> Int? {

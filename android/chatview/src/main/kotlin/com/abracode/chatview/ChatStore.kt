@@ -171,6 +171,12 @@ internal class ChatStore(
     private val streamBuffers = mutableMapOf<String, String>()
     private var flushJob: Job? = null
 
+    /** The thoughts of the turn in flight. Only these can go on after something has closed them. */
+    private val thoughtsOfThisTurn = mutableSetOf<String>()
+
+    /** The card of a tool call whose id the transport has used before, by that id (see showToolCall). */
+    private val toolCallCards = mutableMapOf<String, String>()
+
     // Session transcript seam: restore-in + incremental per-entry persistence.
     private var lastLoadedContent: ChatTranscript? = null
     private var contentCancellable: Cancellable? = null
@@ -1101,11 +1107,16 @@ internal class ChatStore(
                         logger.log("Chat: a thought has the id '${event.itemID}' of another kind of item; ignoring", ChatLogLevel.VERBOSE)
                         return
                     }
+                    if (event.itemID !in thoughtsOfThisTurn) {
+                        logger.log("Chat: text for the thought '${event.itemID}', whose turn is over; ignoring", ChatLogLevel.VERBOSE)
+                        return
+                    }
                     _items[index] = ChatItem.Thought(existing.thought.copy(isStreaming = true))
                     streamBuffers[event.itemID] = existing.thought.text + event.text
                     isStreaming = true
                 } else {
                     _items.add(ChatItem.Thought(ChatMessage(id = event.itemID, role = ChatRole.AGENT, text = "", isStreaming = true)))
+                    thoughtsOfThisTurn.add(event.itemID)
                     streamBuffers[event.itemID] = event.text
                     isStreaming = true
                 }
@@ -1118,16 +1129,14 @@ internal class ChatStore(
                 if (config.surfaces.toolCalls == ChatConfiguration.SurfaceMode.HIDDEN) {
                     return
                 }
-                _items.add(ChatItem.ToolCall(event.call))
-                isStreaming = true
-                fireEntryForCompletedToolCall(event.call)
+                showToolCall(event.call)
             }
 
             is ChatEvent.ToolCallUpdateEvent -> {
                 if (config.surfaces.toolCalls == ChatConfiguration.SurfaceMode.HIDDEN) {
                     return
                 }
-                val index = toolCallIndex(event.update.id)
+                val index = toolCallIndex(toolCallCards[event.update.id] ?: event.update.id)
                 if (index == null) {
                     logger.log("Chat tool_call_update for unknown call '${event.update.id}'; ignoring", ChatLogLevel.VERBOSE)
                     return
@@ -1148,7 +1157,7 @@ internal class ChatStore(
             is ChatEvent.PermissionRequestEvent -> {
                 finalizeOpenThoughts()
                 if (generation != transportGeneration) return
-                _pendingPermissions.add(event.request)
+                _pendingPermissions.add(event.request.copy(toolCallID = event.request.toolCallID?.let { toolCallCards[it] ?: it }))
                 isStreaming = true
                 emit(ChatHostEvent.ToolApprovalRequested)
             }
@@ -1642,6 +1651,8 @@ internal class ChatStore(
      */
     private fun discardStreamedText() {
         streamBuffers.clear()
+        toolCallCards.clear()
+        thoughtsOfThisTurn.clear()
         flushJob?.cancel()
         flushJob = null
     }
@@ -1744,6 +1755,7 @@ internal class ChatStore(
         emit(ChatHostEvent.MessageFinalized)
         if (stopReason != null && generation == transportGeneration) {
             isStreaming = false
+            thoughtsOfThisTurn.clear()
             awaitingReply = false
             _pendingPermissions.clear()
             trackContextAfterTurn(stopReason)
@@ -1794,6 +1806,39 @@ internal class ChatStore(
             }
         }
         return if (index >= 0) index else null
+    }
+
+    /**
+     * Adds the card of a tool call. A call with an id that is there takes the place of the one that has it while that one
+     * is open. When it has ended, this is another call: a transport whose server gives no ids counts them anew in every
+     * turn. It gets a card with an id of its own, which what the transport says about its id then goes to.
+     */
+    private fun showToolCall(call: ToolCallModel) {
+        var card = call
+        val id = toolCallCards[call.id] ?: call.id
+        val index = anyItemIndex(id)
+        if (index == null) {
+            _items.add(ChatItem.ToolCall(card))
+        } else {
+            val existing = (items[index] as? ChatItem.ToolCall)?.call
+            if (existing == null) {
+                logger.log("Chat: a tool call has the id '${call.id}' of another kind of item; ignoring", ChatLogLevel.VERBOSE)
+                return
+            }
+            // The store may have given this id to another call of the transport.
+            val isOfAnotherCall = call.id !in toolCallCards && toolCallCards.containsValue(id)
+            if (isOpen(items[index]) && !isOfAnotherCall) {
+                card = call.copy(id = existing.id)
+                _items[index] = ChatItem.ToolCall(card)
+            } else {
+                val number = generateSequence(2) { it + 1 }.first { anyItemIndex("${call.id}-$it") == null }
+                card = call.copy(id = "${call.id}-$number")
+                toolCallCards[call.id] = card.id
+                _items.add(ChatItem.ToolCall(card))
+            }
+        }
+        isStreaming = true
+        fireEntryForCompletedToolCall(card)
     }
 
     private fun toolCallIndex(id: String): Int? {

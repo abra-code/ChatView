@@ -514,6 +514,135 @@ class ChatPeopleTest {
     }
 
     @Test
+    fun textOfAThoughtThatComesAfterItsTurnIsDropped() {
+        val ends = mapOf<String, (ChatStore) -> Unit>(
+            "the end" to { it.route(ChatEvent.MessageEnd("m", "end_turn")) },
+            "a switch" to { switchTransport() },
+            "a close" to { it.teardown() },
+        )
+        for ((name, end) in ends) {
+            val store = makeStore()
+            store.route(ChatEvent.ThoughtDelta("t", "one"))
+            end(store)
+            val items = store.items.toList()
+            entries.clear()
+            store.route(ChatEvent.ThoughtDelta("t", " two"))
+            assertFalse(name, store.isStreaming)
+
+            store.route(ChatEvent.ThoughtDelta("u", "next"))   // of the next turn
+            store.route(ChatEvent.ThoughtDelta("t", " two"))
+            store.route(ChatEvent.MessageEnd("n", "end_turn"))
+            assertEquals(name, items, store.items.dropLast(1))
+            assertEquals(name, listOf("thought u"), entries)
+        }
+    }
+
+    // --- Tool calls. ---
+
+    private fun call(id: String, title: String, status: ToolCallModel.Status) =
+        ToolCallModel(id = id, title = title, kind = ToolCallModel.Kind.READ, status = status, contentText = "")
+
+    private fun ChatStore.receive(id: String, title: String, status: ToolCallModel.Status) =
+        route(ChatEvent.ToolCall(call(id, title, status)))
+
+    private fun ChatStore.update(id: String, status: ToolCallModel.Status) =
+        route(ChatEvent.ToolCallUpdateEvent(ToolCallUpdate(id = id, status = status)))
+
+    private fun ChatStore.calls() = items.filterIsInstance<ChatItem.ToolCall>().map { it.call }
+
+    @Test
+    fun aToolCallWithTheIDOfAnOpenOneTakesItsPlace() {
+        val store = makeStore()
+        store.receive("t", "one", ToolCallModel.Status.PENDING)
+        store.route(ChatEvent.MessageReceived(message("m")))
+        store.receive("t", "two", ToolCallModel.Status.IN_PROGRESS)
+        assertEquals(
+            listOf(ChatItem.ToolCall(call("t", "two", ToolCallModel.Status.IN_PROGRESS)), ChatItem.Message(message("m"))),
+            store.items.toList(),
+        )
+
+        store.update("t", ToolCallModel.Status.COMPLETED)
+        assertEquals(listOf(call("t", "two", ToolCallModel.Status.COMPLETED)), store.calls())
+        assertEquals(listOf("message m", "toolCall t"), entries)
+    }
+
+    @Test
+    fun aToolCallWithTheIDOfAnEndedOneGetsACardOfItsOwn() {
+        val store = makeStore()
+        store.receive("t", "one", ToolCallModel.Status.COMPLETED)
+        store.receive("t", "two", ToolCallModel.Status.PENDING)
+        store.route(ChatEvent.PermissionRequestEvent(PermissionRequest(id = "p", toolCallID = "t", title = "Allow?", options = emptyList())))
+        assertEquals(listOf<String?>("t-2"), store.pendingPermissions.map { it.toolCallID })
+        store.receive("t", "two again", ToolCallModel.Status.IN_PROGRESS)
+        store.update("t", ToolCallModel.Status.FAILED)
+        store.receive("t", "three", ToolCallModel.Status.COMPLETED)
+        assertEquals(
+            listOf(
+                call("t", "one", ToolCallModel.Status.COMPLETED),
+                call("t-2", "two again", ToolCallModel.Status.FAILED),
+                call("t-3", "three", ToolCallModel.Status.COMPLETED),
+            ),
+            store.calls(),
+        )
+        assertEquals(listOf("toolCall t", "toolCall t-2", "toolCall t-3"), entries)
+    }
+
+    @Test
+    fun aToolCallWithTheIDThatTheStoreGaveToAnotherOneGetsACardOfItsOwn() {
+        val store = makeStore()
+        store.receive("t", "one", ToolCallModel.Status.COMPLETED)
+        store.receive("t", "two", ToolCallModel.Status.PENDING)
+        store.receive("t-2", "other", ToolCallModel.Status.PENDING)
+        store.update("t", ToolCallModel.Status.COMPLETED)
+        store.update("t-2", ToolCallModel.Status.FAILED)
+        assertEquals(
+            listOf(
+                call("t", "one", ToolCallModel.Status.COMPLETED),
+                call("t-2", "two", ToolCallModel.Status.COMPLETED),
+                call("t-2-2", "other", ToolCallModel.Status.FAILED),
+            ),
+            store.calls(),
+        )
+    }
+
+    @Test
+    fun anotherTransportStartsAnewWithTheIDsOfToolCalls() {
+        val store = makeStore()
+        store.receive("t", "one", ToolCallModel.Status.COMPLETED)
+        store.receive("t", "two", ToolCallModel.Status.COMPLETED)
+        switchTransport()
+        store.route(ChatEvent.PermissionRequestEvent(PermissionRequest(id = "p", toolCallID = "t", title = "Allow?", options = emptyList())))
+        assertEquals(listOf<String?>("t"), store.pendingPermissions.map { it.toolCallID })
+        store.receive("t", "three", ToolCallModel.Status.COMPLETED)
+        assertEquals(listOf("t", "t-2", "t-3"), store.items.map { it.id })
+    }
+
+    @Test
+    fun aToolCallAfterARestoreIsMatchedWithWhatWasRestored() {
+        val store = makeStore()
+        store.receive("t", "one", ToolCallModel.Status.COMPLETED)
+        store.receive("t", "two", ToolCallModel.Status.COMPLETED)
+        val saved = """{"id": "t", "title": "restored", "kind": "read", "status": "in_progress", "contentText": ""}"""
+        store.reconcileRestoredContent("""{"version": 2, "items": [{"type": "toolCall", "toolCall": $saved}]}""")
+        store.update("t", ToolCallModel.Status.COMPLETED)
+        store.receive("t", "new", ToolCallModel.Status.COMPLETED)
+        assertEquals(
+            listOf(call("t", "restored", ToolCallModel.Status.COMPLETED), call("t-2", "new", ToolCallModel.Status.COMPLETED)),
+            store.calls(),
+        )
+    }
+
+    @Test
+    fun aToolCallWithTheIDOfAnotherKindIsDropped() {
+        val store = makeStore()
+        store.route(ChatEvent.MessageReceived(message("x")))
+        store.receive("x", "one", ToolCallModel.Status.COMPLETED)
+        assertEquals(listOf(ChatItem.Message(message("x"))), store.items.toList())
+        assertEquals(listOf("message x"), entries)
+        assertFalse(store.isStreaming)
+    }
+
+    @Test
     fun anImageOfAnAgentWithAnIDThatIsThereTakesItsPlaceOrIsDropped() {
         val store = makeStore()
         store.route(ChatEvent.Image("x", ChatRole.REMOTE, photo.image))
