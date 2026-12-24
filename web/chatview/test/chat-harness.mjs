@@ -36,12 +36,12 @@ export class TestTransport extends ChatTransport {
 }
 
 /** A store and all it tells. `onEvent` may be set later, to act as a host that answers. */
-export function make({ properties = {}, emitsEntryEvents = true } = {}) {
+export function make({ properties = {}, emitsEntryEvents = true, attachEnabled = false } = {}) {
     const logger = makeLogger();
     const scheduler = new TestScheduler();
     const chat = { logger, scheduler, events: [], entries: [], changes: [], onEvent: undefined };
     chat.store = new ChatStore({
-        configuration: { ...chatConfiguration(properties, logger), emitsEntryEvents },
+        configuration: { ...chatConfiguration(properties, logger), emitsEntryEvents, attachEnabled },
         logger,
         scheduler,
         onHostEvent: (event) => {
