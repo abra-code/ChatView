@@ -977,8 +977,13 @@ final class ChatConfigInjectionTests: XCTestCase {
         var lastPrimedIDs: [[String]] { last.primedHistories.map { $0.map(\.id) } }
     }
 
-    /// The store sends in a Task, so lets those run.
-    private func settle() async {
+    /// The store's commands begin on another thread, so a test names what it waits for. Without `isDone`, for what is not
+    /// to come.
+    private func settle(until isDone: () -> Bool = { true }) async {
+        let end = ContinuousClock.now + .seconds(5)
+        while !isDone(), ContinuousClock.now < end {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
         for _ in 0..<20 { await Task.yield() }
     }
 
@@ -1017,7 +1022,7 @@ final class ChatConfigInjectionTests: XCTestCase {
             }
 
             store.send("question \(round)")
-            await settle()
+            await settle { !texts(built.last).isEmpty }
 
             XCTAssertEqual(built.lastPrimedIDs, [known])
             XCTAssertEqual(texts(built.last), ["prompt question \(round)"])
@@ -1037,7 +1042,7 @@ final class ChatConfigInjectionTests: XCTestCase {
             onNextEntry(of: sink) { switchTo("B") }
 
             store.send("question")
-            await settle()
+            await settle { !texts(built.last).isEmpty }
 
             XCTAssertEqual(built.lastPrimedIDs, [primed], "\(prime)")
             XCTAssertEqual(texts(built.last), ["prompt question"], "\(prime)")
@@ -1063,7 +1068,7 @@ final class ChatConfigInjectionTests: XCTestCase {
             onNextEntry(of: sink) { source.content = content }
 
             store.send("question")
-            await settle()
+            await settle { !texts(built.last).isEmpty }
 
             XCTAssertEqual(built.lastPrimedIDs.last, ["m0"], "\(prime)")
             XCTAssertEqual(texts(built.last), ["prompt question"], "\(prime)")
@@ -1095,7 +1100,7 @@ final class ChatConfigInjectionTests: XCTestCase {
 
         onNextEntry(of: sink) { store.teardown(); store.start() }
         store.send("again")
-        await settle()
+        await settle { !texts(built.last).isEmpty }
         XCTAssertEqual(built.lastPrimedIDs, [["user-1"]])
         XCTAssertEqual(texts(built.last), ["prompt again"])
         XCTAssertTrue(store.awaitingReply)
@@ -1111,7 +1116,7 @@ final class ChatConfigInjectionTests: XCTestCase {
         onNextEntry(of: sink) { switchTo("B") }
 
         store.send("question", replyTo: "m0")
-        await settle()
+        await settle { !texts(built.last).isEmpty }
 
         guard case .message(let sent)? = store.items.last else { return XCTFail("no message") }
         XCTAssertEqual(sent.replyTo?.itemID, "m0")
@@ -1131,7 +1136,7 @@ final class ChatConfigInjectionTests: XCTestCase {
             }
 
             store.send("first")
-            await settle()
+            await settle { texts(built.last).count == 2 }
 
             XCTAssertEqual(built.lastPrimedIDs, [["m0"]])
             XCTAssertEqual(texts(built.last).sorted(), ["prompt first", "prompt second"])
@@ -1148,7 +1153,7 @@ final class ChatConfigInjectionTests: XCTestCase {
         }
 
         store.send("first")
-        await settle()
+        await settle { !texts(built.last).isEmpty }
 
         XCTAssertEqual(built.lastPrimedIDs, [["m0", "user-2"]])
         XCTAssertEqual(texts(built.last), ["prompt first"])
@@ -1159,7 +1164,7 @@ final class ChatConfigInjectionTests: XCTestCase {
         let sink = InjectionEntrySink()
         let (store, source, built, switchTo) = makeRecordedStore(sink: sink)
         store.stop()
-        await settle()
+        await settle { !texts(built.last).isEmpty }
         XCTAssertEqual(texts(built.last), ["cancel"])
         sink.onEvent = { _ in MainActor.assumeIsolated { switchTo("B") } }
 
@@ -1178,7 +1183,7 @@ final class ChatConfigInjectionTests: XCTestCase {
         store.route(.messageReceived(ChatMessage(id: "o1", role: .local, text: "o1", isStreaming: false, status: .failed)))
         onNextEntry(of: sink) { switchTo("B") }
         store.resendMessage(itemID: "o1")
-        await settle()
+        await settle { !texts(built.last).isEmpty }
         XCTAssertEqual(texts(built.last), ["resend o1"])
         XCTAssertEqual(statuses(store), [.sending])
 
@@ -1240,7 +1245,7 @@ final class ChatConfigInjectionTests: XCTestCase {
         for (name, requests, end) in endings {
             let (store, source, built, switchTo) = makePagingStore()
             store.setNearTop(true)
-            await settle()
+            await settle { !pageRequests(built.last).isEmpty }
             XCTAssertTrue(store.isLoadingEarlier, name)
             store.setNearTop(false)   // the next session would ask at once
 
@@ -1249,7 +1254,7 @@ final class ChatConfigInjectionTests: XCTestCase {
             XCTAssertFalse(store.isLoadingEarlier, name)
             store.start()
             store.setNearTop(true)
-            await settle()
+            await settle { pageRequests(built.last).count == requests.count }
             XCTAssertEqual(pageRequests(built.last), requests, name)
             store.teardown()
         }

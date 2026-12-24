@@ -109,7 +109,13 @@ final class ChatPeopleTests: XCTestCase {
         func log(_ message: String, _ level: ChatLogLevel) {}
     }
 
-    private func settle() async {
+    /// The store's commands begin on another thread, so a test names what it waits for. Without `isDone`, for what is not
+    /// to come.
+    private func settle(until isDone: () -> Bool = { true }) async {
+        let end = ContinuousClock.now + .seconds(5)
+        while !isDone(), ContinuousClock.now < end {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
         for _ in 0..<20 { await Task.yield() }
     }
 
@@ -136,7 +142,7 @@ final class ChatPeopleTests: XCTestCase {
     func testAMessageWithALocalIDWaitsForNoReply() async {
         let store = makeStore()
         store.send("hi")
-        await settle()
+        await settle { !transports[0].commands.isEmpty }
         XCTAssertEqual(transports[0].commands, ["message user-1"])
         XCTAssertFalse(store.awaitingReply)
     }
@@ -197,7 +203,7 @@ final class ChatPeopleTests: XCTestCase {
             store.send("two")
         }
         switchTransport()
-        await settle()
+        await settle { transports.map(\.commands.count) == [1, 2] }
         XCTAssertEqual(transports.map(\.commands), [["prompt"], ["prompt", "prompt"]])
         XCTAssertEqual(transports[1].primed, [["before"]], "each is a prompt, so it is not in the history too")
         XCTAssertTrue(store.awaitingReply)
@@ -217,7 +223,7 @@ final class ChatPeopleTests: XCTestCase {
             }
         }
         switchTransport()
-        await settle()
+        await settle { transports[1].commands.count == 3 }
         XCTAssertEqual(transports[1].commands, ["message user-1", "message user-2", "message user-3"])
     }
 
@@ -229,7 +235,8 @@ final class ChatPeopleTests: XCTestCase {
             source.config = ["protocol": protocolName, "transport": ["model": "C"]]
         }
         switchTransport()
-        await settle()
+        // A transport is stopped after what it was given, so nothing comes to the first two after that.
+        await settle { transports.count == 3 && transports[..<2].allSatisfy(\.isStopped) && !transports[2].commands.isEmpty }
         XCTAssertEqual(transports.map(\.commands), [[], [], ["prompt"]])
     }
 
@@ -241,7 +248,7 @@ final class ChatPeopleTests: XCTestCase {
             store.teardown()
         }
         switchTransport()
-        await settle()
+        await settle { transports.allSatisfy(\.isStopped) }
         XCTAssertEqual(status(of: store, at: 1), .failed)
         XCTAssertTrue(transports.allSatisfy { $0.commands.isEmpty })
         XCTAssertEqual(transports.map(\.isStopped), [true, true], "the chat stays closed")
@@ -268,7 +275,7 @@ final class ChatPeopleTests: XCTestCase {
             store.route(openCall)
             onNextEntry { store.resendMessage(itemID: id) }
             switchTransport()
-            await settle()
+            await settle { !transports[1].commands.isEmpty }
             XCTAssertEqual(transports.map(\.commands), [[], ["resend \(id)"]])
 
             store.route(.messageReceived(ChatMessage(id: "m1", role: .local, text: "hi", isStreaming: false, status: .failed)))
@@ -293,7 +300,7 @@ final class ChatPeopleTests: XCTestCase {
             capabilitiesOfTheNext = ChatTransportCapabilities(readReceipts: reports, messageIdentity: true)
             onNextEntry { store.send("hi") }
             switchTransport()
-            await settle()
+            await settle { !transports[1].commands.isEmpty }
             XCTAssertEqual(transports[1].commands, ["message user-1"])
             XCTAssertEqual(status(of: store, at: 1), reports ? .sending : nil)
             XCTAssertEqual(entries.last, reports ? "message user-1" : "message user-1 updated")
@@ -337,7 +344,7 @@ final class ChatPeopleTests: XCTestCase {
     func testANewTransportIsNotToldOfTheEndOfTypingItNeverHeardOf() async {
         let store = makeStore()
         store.notifyComposerActivity()
-        await settle()
+        await settle { !transports[0].commands.isEmpty }
         switchTransport()
         store.stopTypingSignal()
         await settle()
@@ -345,7 +352,7 @@ final class ChatPeopleTests: XCTestCase {
         XCTAssertEqual(transports[1].commands, [])
 
         store.notifyComposerActivity()   // at once, although the last signal was a moment ago
-        await settle()
+        await settle { !transports[1].commands.isEmpty }
         XCTAssertEqual(transports[1].commands, ["typing true"])
     }
 
@@ -717,7 +724,7 @@ final class ChatPeopleTests: XCTestCase {
             store.route(.connectionStateChanged(state))
             XCTAssertFalse(store.isLoadingEarlier, "\(state)")
             store.route(.connectionStateChanged(.connected))
-            await settle()
+            await settle { transports[0].commands.count == 2 }
             XCTAssertEqual(transports[0].commands, ["load top", "load top"])
             store.teardown()
         }
@@ -735,7 +742,7 @@ final class ChatPeopleTests: XCTestCase {
         }
         store.route(.connectionStateChanged(.connected))
         store.route(.connectionStateChanged(.connected))
-        await settle()
+        await settle { pageRequests(0) == 1 }
         XCTAssertEqual(pageRequests(0), 1)
 
         store.route(.historyPage(items: [], hasMore: true))
@@ -747,7 +754,7 @@ final class ChatPeopleTests: XCTestCase {
         store.setNearTop(true)
         store.reconcileRestoredContent(["version": 2, "items": [["type": "system", "id": "s", "text": "another conversation"]]])
         store.route(.connectionStateChanged(.connected))
-        await settle()
+        await settle { pageRequests(0) == 2 }
         XCTAssertEqual(store.items.map(\.id), ["s"])
         XCTAssertEqual(pageRequests(0), 2, "it opens at its end")
     }
@@ -764,7 +771,7 @@ final class ChatPeopleTests: XCTestCase {
             } else {
                 switchTransport()
             }
-            await settle()
+            await settle { transports.allSatisfy { !$0.commands.isEmpty } }
             XCTAssertEqual(transports.map(\.commands), [["load top"], ["load top"]], "closes: \(closes)")
             XCTAssertTrue(store.isLoadingEarlier)
             store.teardown()
