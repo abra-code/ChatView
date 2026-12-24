@@ -10,7 +10,8 @@
 // changes its value ("value-changed"). While the end is followed, a change of the bounds moves to the new end inside
 // the same layout. The viewport has placed the rows by then and forgets that it has to do so again, so the rows are
 // placed once more after the layout and before the drawing: no frame shows the old place. A scroll up of any size ends
-// the following, and one down that comes near the end starts it again.
+// the following, and one down that comes near the end starts it again. A part that the reader unfolds while the end is
+// followed stays in view from its beginning, even when the end is then out of view and no longer followed.
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -78,6 +79,8 @@ final class ChatGtkTranscript {
     /// The place has changed inside a layout.
     private var mustPlaceRows = false
     private var frameClock: (clock: OpaquePointer, handler: gulong)?
+    /// The top of the row that was unfolded last, until the reader scrolls or an item comes.
+    private var unfoldedTop: Double?
 
     /// Coming this near to the end, going down, starts the following again.
     private static let nearEnd = 24.0
@@ -186,6 +189,9 @@ final class ChatGtkTranscript {
         guard oldEnd > start || newEnd > start else {
             return
         }
+        if items.count != rows.count {
+            unfoldedTop = nil
+        }
 
         var reusable: [String: ChatGtkRow] = [:]
         for row in rows[start..<oldEnd] {
@@ -210,6 +216,11 @@ final class ChatGtkTranscript {
                 row = ChatGtkRow(item, look: look) { [weak self] url in
                     self?.allowsLink(url) ?? false
                 }
+                row.onOpen = { [weak self, weak row] in
+                    if let self, let row {
+                        keepTopInView(of: row)
+                    }
+                }
                 gtk_box_insert_child_after(column, row.widget, previous)
             }
             shown.append(row)
@@ -233,8 +244,19 @@ final class ChatGtkTranscript {
 
     /// Goes to the end and stays there.
     func follow() {
+        unfoldedTop = nil
         setFollowing(true)
         goToEnd()
+    }
+
+    /// For a row that is about to become higher. What is above it stays as it is, so its top holds for the new layout.
+    private func keepTopInView(of row: ChatGtkRow) {
+        var bounds = graphene_rect_t()
+        guard isFollowing, gtk_widget_compute_bounds(row.widget, gtk_widget_get_parent(row.widget), &bounds) != 0 else {
+            return
+        }
+        // In the column's content, which begins below its padding. So as much space stays above the row.
+        unfoldedTop = Double(bounds.origin.y)
     }
 
     private func goToEnd() {
@@ -272,6 +294,16 @@ final class ChatGtkTranscript {
         if lastUpper <= lastPage {
             setFollowing(true)
         }
+        if let top = unfoldedTop {
+            // Each time: the height of a text can go up and down before it is right.
+            let isEndNearer = lastUpper - lastPage <= top
+            setFollowing(isEndNearer)
+            if !isEndNearer {
+                lastValue = top
+                gtk_adjustment_set_value(adjustment, top)
+                mustPlaceRows = true
+            }
+        }
         if isFollowing {
             goToEnd()
         } else {
@@ -287,6 +319,9 @@ final class ChatGtkTranscript {
         let value = gtk_adjustment_get_value(adjustment)
         let moved = value - lastValue
         lastValue = value
+        if moved != 0 {
+            unfoldedTop = nil
+        }
         if moved < 0 {
             setFollowing(false)
         } else if moved > 0 {

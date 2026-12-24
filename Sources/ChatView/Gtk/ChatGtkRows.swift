@@ -1,8 +1,8 @@
 // Sources/ChatView/Gtk/ChatGtkRows.swift
 //
 // The transcript's rows. A message is a tinted card with its role above it, its Markdown drawn by RichText in one text
-// view that can be selected. A notice is a centered caption, an error a red one with an icon. Every other kind is a
-// caption that says what it is.
+// view that can be selected. A thought and a tool call are folded under a line of their own (ChatGtkToolCard.swift). A
+// notice is a centered caption, an error a red one with an icon. Every other kind is a caption that says what it is.
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -19,10 +19,16 @@ struct ChatGtkRowLook: Equatable {
     var labels: [ChatRole: String] = [:]
     var tints: [ChatRole: String] = [:]
     var remoteImages: ChatConfiguration.RemoteImages = .automatic
+    var opensThoughts = false
+    var compactToolCalls = false
+    var showsDiffs = true
 
     init(_ configuration: ChatConfiguration) {
         showsRoleLabels = configuration.showRoleLabels
         remoteImages = configuration.remoteImages
+        opensThoughts = configuration.surfaces.thoughts != .collapsed
+        compactToolCalls = configuration.surfaces.toolCalls == .collapsed
+        showsDiffs = configuration.surfaces.diffs != .hidden
         for role in [ChatRole.local, .agent, .remote, .system] {
             labels[role] = configuration.style(for: role).label
             tints[role] = configuration.style(for: role).tint
@@ -31,10 +37,6 @@ struct ChatGtkRowLook: Equatable {
 }
 
 private extension ChatItem {
-    var isMessage: Bool {
-        if case .message = self { true } else { false }
-    }
-
     var isError: Bool {
         if case .error = self { true } else { false }
     }
@@ -47,6 +49,8 @@ final class ChatGtkRow {
 
     private enum Content {
         case message(ChatGtkMessageCard)
+        case thought(ChatGtkThoughtCard)
+        case tool(ChatGtkToolCard)
         case caption(UnsafeMutablePointer<GtkWidget>)   // its label
     }
     private let content: Content
@@ -56,13 +60,42 @@ final class ChatGtkRow {
         if case .message(let card) = content { card } else { nil }
     }
 
+    var thoughtCard: ChatGtkThoughtCard? {
+        if case .thought(let card) = content { card } else { nil }
+    }
+
+    var toolCard: ChatGtkToolCard? {
+        if case .tool(let card) = content { card } else { nil }
+    }
+
+    /// Told when a folded part of it unfolds, before the layout that makes the row higher.
+    var onOpen: @MainActor () -> Void = {} {
+        didSet {
+            thoughtCard?.disclosure.onOpen = onOpen
+            toolCard?.onOpen = onOpen
+        }
+    }
+
     init(_ item: ChatItem, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
         self.item = item
-        if case .message(let message) = item {
+        switch item {
+        case .message(let message):
             let card = ChatGtkMessageCard(message, look: look, allowsLink: allowsLink)
             widget = card.widget
             content = .message(card)
             return
+        case .thought(let thought):
+            let card = ChatGtkThoughtCard(thought, look: look, allowsLink: allowsLink)
+            widget = card.widget
+            content = .thought(card)
+            return
+        case .toolCall(let call):
+            let card = ChatGtkToolCard(call, look: look, allowsLink: allowsLink)
+            widget = card.widget
+            content = .tool(card)
+            return
+        default:
+            break
         }
         let label = gtk_label_new(Self.caption(item))!
         gtk_label_set_wrap(OpaquePointer(label), 1)
@@ -92,22 +125,32 @@ final class ChatGtkRow {
             guard case .message(let message) = new, card.update(message) else {
                 return false
             }
-        case .caption(let label):
-            // An error has an icon beside its label.
-            guard !new.isMessage, new.isError == item.isError else {
+        case .thought(let card):
+            guard case .thought(let thought) = new else {
                 return false
             }
-            gtk_label_set_text(OpaquePointer(label), Self.caption(new))
+            card.update(thought)
+        case .tool(let card):
+            guard case .toolCall(let call) = new else {
+                return false
+            }
+            card.update(call)
+        case .caption(let label):
+            // An error has an icon beside its label.
+            guard let text = Self.caption(new), new.isError == item.isError else {
+                return false
+            }
+            gtk_label_set_text(OpaquePointer(label), text)
         }
         item = new
         return true
     }
 
-    /// The text of a row that is a caption.
-    static func caption(_ item: ChatItem) -> String {
+    /// The text of a row that is a caption. None for one that has a card.
+    static func caption(_ item: ChatItem) -> String? {
         switch item {
-        case .message(let message):
-            return message.text
+        case .message, .thought, .toolCall:
+            return nil
         case .system(_, let text), .error(_, let text):
             return text
         case .sessionEvent(let event):
@@ -116,10 +159,6 @@ final class ChatGtkRow {
             return MemberEventText.caption(event)
         case .callEvent(let event):
             return CallEventText.caption(event)
-        case .thought(let thought):
-            return thought.isStreaming ? "Thinking..." : "Thoughts"
-        case .toolCall(let call):
-            return "Tool: \(call.title)"
         case .image(let image):
             return "Image: \(ChatItemExcerpt.image(image) { $0 })"
         case .file(let file):
@@ -174,25 +213,19 @@ struct ChatGtkRoleCard {
 @MainActor
 final class ChatGtkMessageCard {
     let widget: UnsafeMutablePointer<GtkWidget>
-    private let card: UnsafeMutablePointer<GtkBox>
     private let role: ChatRole
-    private let remoteImages: RichTextRemoteImages
-    private let allowsLink: @MainActor (URL) -> Bool
+    private let markdown: ChatGtkMarkdown
+
     /// The Markdown, once there is some.
-    private(set) var body: RichTextGtkView?
-    /// Stands in the card of an answer that has no text yet, so the card has a height.
-    private var ellipsis: UnsafeMutablePointer<GtkWidget>?
-    private(set) var shownText: String?
-    private let pace = ChatGtkPace()
+    var body: RichTextGtkView? { markdown.body }
+    var shownText: String? { markdown.shownText }
 
     init(_ message: ChatMessage, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
         role = message.role
-        remoteImages = look.remoteImages.richText
-        self.allowsLink = allowsLink
         let row = ChatGtkRoleCard(role, look: look)
         widget = row.widget
-        card = row.card
-        _ = update(message)
+        markdown = ChatGtkMarkdown(in: row.card, look: look, allowsLink: allowsLink)
+        markdown.show(message)
     }
 
     /// Takes the message, and says no when it is another role's.
@@ -200,100 +233,7 @@ final class ChatGtkMessageCard {
         guard message.role == role else {
             return false
         }
-        if message.text.isEmpty, message.isStreaming {
-            // The first text after the dots does not wait.
-            pace.reset()
-            showEllipsis()
-        } else if message.text == shownText {
-            pace.cancel()
-        } else if message.isStreaming {
-            pace.run { [weak self] in
-                self?.showText(message.text)
-            }
-        } else {
-            // The last text of an answer never waits.
-            pace.cancel()
-            showText(message.text)
-        }
+        markdown.show(message)
         return true
-    }
-
-    private func showEllipsis() {
-        // A restore can bring the message back with no text yet.
-        if let body {
-            gtk_box_remove(card, UnsafeMutablePointer<GtkWidget>(body.widget))
-            self.body = nil
-            shownText = nil
-        }
-        guard ellipsis == nil else {
-            return
-        }
-        let label = gtk_label_new("\u{2026}")!
-        gtk_label_set_xalign(OpaquePointer(label), 0)
-        gtk_widget_add_css_class(label, ChatGtkStyle.secondary)
-        gtk_box_append(card, label)
-        ellipsis = label
-    }
-
-    private func showText(_ markdown: String) {
-        shownText = markdown
-        if let ellipsis {
-            gtk_box_remove(card, ellipsis)
-            self.ellipsis = nil
-        }
-        if let body {
-            body.setMarkdown(markdown)
-            dropLastSpace(body)
-            return
-        }
-        let made = RichTextGtkView(markdown: markdown, remoteImages: remoteImages)
-        let open = made.openLink
-        made.openLink = { [allowsLink] url, view in
-            if allowsLink(url) {
-                open(url, view)
-            }
-        }
-        let text = UnsafeMutablePointer<GtkWidget>(made.widget)
-        gtk_widget_set_hexpand(text, 1)
-        gtk_box_append(card, text)
-        body = made
-        dropLastSpace(made)
-    }
-
-    /// RichText puts the space between two blocks below the first of them, and so also below the last block of all,
-    /// where the card has its own padding.
-    private func dropLastSpace(_ view: RichTextGtkView) {
-        switch view.document.blocks.last {
-        case .paragraph, .heading, .list:
-            break
-        default:
-            // The others have no such space, or draw something in it.
-            return
-        }
-        let buffer = gtk_text_view_get_buffer(UnsafeMutableRawPointer(view.widget).assumingMemoryBound(to: GtkTextView.self))!
-        let table = gtk_text_buffer_get_tag_table(buffer)!
-        // One tag for the life of the buffer: a streamed answer comes here many times.
-        let name = "chat-last-line"
-        let tag: UnsafeMutablePointer<GtkTextTag>
-        if let known = gtk_text_tag_table_lookup(table, name) {
-            tag = known
-        } else {
-            tag = gtk_text_tag_new(name)
-            var none = GValue()
-            g_value_init(&none, GType(6 << G_TYPE_FUNDAMENTAL_SHIFT))   // G_TYPE_INT, a macro Swift does not import
-            g_object_set_property(UnsafeMutableRawPointer(tag).assumingMemoryBound(to: GObject.self), "pixels-below-lines", &none)
-            g_value_unset(&none)
-            gtk_text_tag_table_add(table, tag)
-            g_object_unref(UnsafeMutableRawPointer(tag))
-        }
-        // Above the tags RichText made since.
-        gtk_text_tag_set_priority(tag, gtk_text_tag_table_get_size(table) - 1)
-        var start = GtkTextIter()
-        var end = GtkTextIter()
-        gtk_text_buffer_get_bounds(buffer, &start, &end)
-        gtk_text_buffer_remove_tag(buffer, tag, &start, &end)
-        start = end
-        gtk_text_iter_set_line_offset(&start, 0)
-        gtk_text_buffer_apply_tag(buffer, tag, &start, &end)
     }
 }

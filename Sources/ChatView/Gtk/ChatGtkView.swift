@@ -3,8 +3,9 @@
 // The Linux view, over the same store as the SwiftUI ChatView. A GTK program places `widget` in its widget tree and
 // keeps the object as long as the widget is in use. It takes the space it is given and scrolls inside it.
 //
-// It shows the transcript (messages, notices and errors, and one quiet line for each item of another kind) and under it
-// the composer, unless the configuration says readOnly. A conversation with alignment "dual" is drawn as "single".
+// It shows the transcript (messages, thoughts, tool calls, notices and errors, and one quiet line for each item of another
+// kind) and under it the composer, unless the configuration says readOnly. A conversation with alignment "dual" is drawn
+// as "single".
 //
 // The session starts when the widget first shows in a window and stops when it leaves the window. A hidden page of a
 // stack keeps it.
@@ -25,7 +26,7 @@ public final class ChatGtkView {
     /// The view (a `GtkWidget *`).
     public let widget: OpaquePointer
 
-    /// The configuration. Setting it later changes how the rows look (roles, role labels, remote images) and the
+    /// The configuration. Setting it later changes how the rows look (roles, role labels, remote images, surfaces) and the
     /// composer (placeholder, submitOn, inputEnabled, attachEnabled). What the store reads (readOnly, the initial
     /// content) is taken from the first one, as in the SwiftUI view.
     public var configuration: ChatConfiguration {

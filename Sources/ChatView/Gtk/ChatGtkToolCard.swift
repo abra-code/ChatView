@@ -1,0 +1,338 @@
+// Sources/ChatView/Gtk/ChatGtkToolCard.swift
+//
+// The rows of an agent's work: a thought, and a tool call. Both are folded under a line of their own.
+
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import CChatViewGtk
+import RichText
+
+private typealias Widget = UnsafeMutablePointer<GtkWidget>
+
+@MainActor
+private func label(_ text: String, classes: [String]) -> Widget {
+    let label = gtk_label_new(text)!
+    gtk_label_set_xalign(OpaquePointer(label), 0)
+    gtk_label_set_wrap(OpaquePointer(label), 1)
+    gtk_label_set_wrap_mode(OpaquePointer(label), PANGO_WRAP_WORD_CHAR)
+    for name in classes {
+        gtk_widget_add_css_class(label, name)
+    }
+    return label
+}
+
+/// A thought: "Thinking" or "Thoughts" over its Markdown, which is quieter than an answer.
+@MainActor
+final class ChatGtkThoughtCard {
+    var widget: UnsafeMutablePointer<GtkWidget> { disclosure.widget }
+    private(set) var disclosure: ChatGtkDisclosure!
+    private let title: UnsafeMutablePointer<GtkWidget>
+    private var thought: ChatMessage
+    /// While it is unfolded.
+    private(set) var markdown: ChatGtkMarkdown?
+
+    init(_ thought: ChatMessage, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
+        self.thought = thought
+        title = label("", classes: [ChatGtkStyle.caption, ChatGtkStyle.secondary])
+        disclosure = ChatGtkDisclosure(header: title) { [weak self] in
+            let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+            gtk_widget_add_css_class(box, ChatGtkStyle.thought)
+            if let self {
+                let markdown = ChatGtkMarkdown(in: box.cast(to: GtkBox.self), look: look, allowsLink: allowsLink)
+                markdown.show(self.thought)
+                self.markdown = markdown
+            }
+            return box
+        }
+        disclosure.onFold = { [weak self] in self?.markdown = nil }
+        update(thought)
+        disclosure.isOpen = look.opensThoughts
+    }
+
+    func update(_ new: ChatMessage) {
+        thought = new
+        let line = new.isStreaming ? "Thinking\u{2026}" : "Thoughts"
+        gtk_label_set_text(OpaquePointer(title), line)
+        // The expander is the button a screen reader reads. Without a name of its own it is named after all of its text.
+        disclosure.widget.setAccessibleLabel(line)
+        markdown?.show(new)
+    }
+}
+
+/// A tool call: its kind, title and state in one line, over what went in and what came out.
+@MainActor
+final class ChatGtkToolCard {
+    let widget: UnsafeMutablePointer<GtkWidget>
+    /// Folds the details, once there are some.
+    private(set) var disclosure: ChatGtkDisclosure?
+    /// Told when it unfolds.
+    var onOpen: @MainActor () -> Void = {}
+
+    private let look: ChatGtkRowLook
+    private let allowsLink: @MainActor (URL) -> Bool
+    private let limits = ToolDetailLimits.preview
+    private var call: ToolCallModel
+    private let header: UnsafeMutablePointer<GtkWidget>
+    private let icon: UnsafeMutablePointer<GtkWidget>
+    private let title: UnsafeMutablePointer<GtkWidget>
+    private var status: UnsafeMutablePointer<GtkWidget>?
+    private var shownStatus: ToolCallModel.Status?
+    private let pace = ChatGtkPace()
+
+    /// One part of the details.
+    private enum Part: Equatable {
+        case markdown(String)
+        case changes(path: String)
+        case code(title: String, text: String)
+
+        /// What RichText draws of it.
+        @MainActor var document: RichTextDocument? {
+            switch self {
+            case .markdown(let text): ChatVisibleText.document(markdown: text)
+            case .changes: nil
+            case .code(_, let text): RichTextDocument(blocks: [.codeBlock(language: nil, code: text)])
+            }
+        }
+
+        /// Whether the view of this part can take the other's text.
+        func isLike(_ other: Part) -> Bool {
+            switch (self, other) {
+            case (.markdown, .markdown): true
+            case (.code(let title, _), .code(let otherTitle, _)): title == otherTitle
+            default: false
+            }
+        }
+    }
+
+    private struct ShownPart {
+        var part: Part
+        let widget: UnsafeMutablePointer<GtkWidget>
+        let text: RichTextGtkView?
+    }
+
+    /// The box of the unfolded details, and what is in it.
+    private var details: UnsafeMutablePointer<GtkBox>?
+    private var shown: [ShownPart] = []
+
+    init(_ call: ToolCallModel, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
+        self.call = call
+        self.look = look
+        self.allowsLink = allowsLink
+        widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
+        icon = gtk_image_new()!
+        icon.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
+        gtk_widget_add_css_class(icon, ChatGtkStyle.secondary)
+        title = label("", classes: look.compactToolCalls ? [ChatGtkStyle.caption, ChatGtkStyle.secondary]
+                                                         : [ChatGtkStyle.toolTitle])
+        gtk_label_set_ellipsize(OpaquePointer(title), PANGO_ELLIPSIZE_END)
+        gtk_label_set_lines(OpaquePointer(title), look.compactToolCalls ? 1 : 2)
+        gtk_widget_set_hexpand(title, 1)
+        if !look.compactToolCalls {
+            gtk_widget_add_css_class(widget, ChatGtkStyle.tool)
+        }
+        gtk_box_append(header.cast(to: GtkBox.self), icon)
+        gtk_box_append(header.cast(to: GtkBox.self), title)
+        gtk_box_append(widget.cast(to: GtkBox.self), header)
+        update(call)
+    }
+
+    func update(_ new: ToolCallModel) {
+        call = new
+        let name = ChatVisibleText.visible(new.title)
+        gtk_image_set_from_icon_name(OpaquePointer(icon), Self.iconName(new.kind))
+        // GtkLabel counts the lines of each paragraph by itself, so a title of many lines would get them all.
+        gtk_label_set_text(OpaquePointer(title), name.split(whereSeparator: \.isNewline).joined(separator: " "))
+        showStatus(new.status)
+
+        let hasDetail = new.hasDetail(showsDiff: look.showsDiffs)
+        if hasDetail, disclosure == nil {
+            addDisclosure()
+        }
+        guard let disclosure else {
+            return
+        }
+        disclosure.widget.setAccessibleLabel("\(name), \(Self.text(new.status))")
+        if !hasDetail {
+            disclosure.keepFocus()
+            disclosure.isOpen = false
+            // An expander that cannot be used loses the keyboard, and GTK gives it to no widget. The transcript takes it,
+            // as when a row with the keyboard goes.
+            if gtk_widget_is_focus(disclosure.widget) != 0,
+               let transcript = gtk_widget_get_ancestor(disclosure.widget, gtk_scrolled_window_get_type()) {
+                gtk_widget_grab_focus(transcript)
+            }
+        }
+        gtk_widget_set_sensitive(disclosure.widget, hasDetail ? 1 : 0)
+        guard disclosure.isOpen else {
+            return
+        }
+        switch new.status {
+        case .pending, .inProgress:
+            // An output can grow in many small steps.
+            pace.run { [weak self] in self?.showDetails() }
+        case .completed, .failed:
+            pace.cancel()
+            showDetails()
+        }
+    }
+
+    // MARK: - The line
+
+    /// Moves the line into an expander.
+    private func addDisclosure() {
+        g_object_ref(UnsafeMutableRawPointer(header))
+        gtk_box_remove(widget.cast(to: GtkBox.self), header)
+        let made = ChatGtkDisclosure(header: header) { [weak self] in
+            let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)!
+            if let self {
+                details = box.cast(to: GtkBox.self)
+                shown = []
+                pace.reset()
+                showDetails()
+            }
+            return box
+        }
+        g_object_unref(UnsafeMutableRawPointer(header))
+        made.onOpen = { [weak self] in self?.onOpen() }
+        made.onFold = { [weak self] in
+            self?.details = nil
+            self?.shown = []
+        }
+        gtk_box_append(widget.cast(to: GtkBox.self), made.widget)
+        disclosure = made
+    }
+
+    private func showStatus(_ new: ToolCallModel.Status) {
+        guard new != shownStatus else {
+            return
+        }
+        shownStatus = new
+        if let status {
+            gtk_box_remove(header.cast(to: GtkBox.self), status)
+        }
+        let made: UnsafeMutablePointer<GtkWidget>
+        switch new {
+        case .pending:
+            made = gtk_image_new_from_icon_name("document-open-recent-symbolic")!   // a clock
+            gtk_widget_add_css_class(made, ChatGtkStyle.secondary)
+        case .inProgress:
+            made = gtk_spinner_new()!
+            gtk_spinner_start(OpaquePointer(made))
+        case .completed:
+            made = gtk_image_new_from_icon_name("object-select-symbolic")!   // a check mark
+            gtk_widget_add_css_class(made, ChatGtkStyle.success)
+        case .failed:
+            made = gtk_image_new_from_icon_name("dialog-error-symbolic")!
+            gtk_widget_add_css_class(made, ChatGtkStyle.error)
+        }
+        made.setAccessibleLabel(Self.text(new))
+        gtk_box_append(header.cast(to: GtkBox.self), made)
+        status = made
+    }
+
+    private static func text(_ status: ToolCallModel.Status) -> String {
+        switch status {
+        case .pending: "Waiting"
+        case .inProgress: "Running"
+        case .completed: "Completed"
+        case .failed: "Failed"
+        }
+    }
+
+    static func iconName(_ kind: ToolCallModel.Kind) -> String {
+        switch kind {
+        case .read: "text-x-generic-symbolic"
+        case .edit: "document-edit-symbolic"
+        case .delete: "user-trash-symbolic"
+        case .move: "folder-symbolic"
+        case .search: "system-search-symbolic"
+        case .execute: "utilities-terminal-symbolic"
+        case .think: "dialog-question-symbolic"
+        case .fetch: "network-workgroup-symbolic"
+        case .other: "applications-engineering-symbolic"
+        }
+    }
+
+    // MARK: - The details
+
+    private var parts: [Part] {
+        var parts: [Part] = []
+        let body = ToolDetailText.body(of: call)
+        if !body.isEmpty {
+            parts.append(.markdown(ToolDetailText.capped(body, limit: limits.text)))
+        }
+        if look.showsDiffs, let diff = call.diff {
+            parts.append(.changes(path: ChatVisibleText.visible(diff.path)))
+        }
+        for (title, text) in [("Input", call.rawInput), ("Output", call.rawOutput)] {
+            if let text {
+                parts.append(.code(title: title, text: ChatVisibleText.visible(ToolDetailText.capped(text, limit: limits.text))))
+            }
+        }
+        return parts
+    }
+
+    /// Brings the unfolded details up to date. A part that is the same is left alone, with what is selected in it.
+    private func showDetails() {
+        guard let details else {
+            return
+        }
+        for (index, part) in parts.enumerated() {
+            if index < shown.count {
+                if shown[index].part == part {
+                    continue
+                }
+                if shown[index].part.isLike(part), let text = shown[index].text, let document = part.document {
+                    text.showInChat(document)
+                    shown[index].part = part
+                    continue
+                }
+                removeParts(from: index)
+            }
+            let made = make(part)
+            gtk_box_append(details, made.widget)
+            shown.append(made)
+        }
+        removeParts(from: parts.count)
+    }
+
+    private func removeParts(from index: Int) {
+        guard index < shown.count, let details else {
+            return
+        }
+        disclosure?.keepFocus()
+        for part in shown[index...] {
+            gtk_box_remove(details, part.widget)
+        }
+        shown.removeSubrange(index...)
+    }
+
+    private func make(_ part: Part) -> ShownPart {
+        let caption = [ChatGtkStyle.caption, ChatGtkStyle.secondary]
+        switch part {
+        case .markdown:
+            let text = RichTextGtkView.inChat(part.document!, remoteImages: look.remoteImages.richText, allowsLink: allowsLink)
+            return ShownPart(part: part, widget: UnsafeMutablePointer<GtkWidget>(text.widget), text: text)
+        case .changes(let path):
+            let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)!
+            gtk_box_append(box.cast(to: GtkBox.self), label(path, classes: caption + [ChatGtkStyle.code]))
+            gtk_box_append(box.cast(to: GtkBox.self), label("The changes to this file are not shown here.", classes: caption))
+            return ShownPart(part: part, widget: box, text: nil)
+        case .code(let title, _):
+            let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)!
+            gtk_box_append(box.cast(to: GtkBox.self), label(title, classes: caption))
+            // No space below the block: that is the box's.
+            let theme = RichTextTheme(blockSpacing: 2, syntaxHighlighting: false)
+            let text = RichTextGtkView.inChat(part.document!, theme: theme, allowsLink: allowsLink)
+            let code = UnsafeMutablePointer<GtkWidget>(text.widget)
+            gtk_widget_add_css_class(code, ChatGtkStyle.caption)
+            code.setAccessibleLabel(title)
+            gtk_box_append(box.cast(to: GtkBox.self), code)
+            return ShownPart(part: part, widget: box, text: text)
+        }
+    }
+}

@@ -14,6 +14,11 @@ enum ChatGtkStyle {
     static let caption = "chatview-caption"
     static let secondary = "chatview-secondary"
     static let error = "chatview-error"
+    static let success = "chatview-success"
+    static let thought = "chatview-thought"
+    static let tool = "chatview-tool"
+    static let toolTitle = "chatview-tool-title"
+    static let code = "chatview-code"
     static let composer = "chatview-composer"
     static let field = "chatview-field"
 
@@ -56,10 +61,16 @@ enum ChatGtkStyle {
         gtk_css_provider_load_from_string(provider, """
             .\(transcript) { padding: 12px; }
             .\(card) { border-radius: 12px; padding: 12px; }
-            .\(card) textview, .\(card) textview > text { background: none; }
+            .\(tool) { border: 1px solid alpha(currentColor, 0.12); border-radius: 12px; padding: 9px;
+                background-color: alpha(currentColor, 0.05); }
+            .\(toolTitle) { font-weight: 500; }
+            .\(code) { font-family: monospace; }
+            .\(thought) { opacity: 0.75; }
+            .\(transcript) textview, .\(transcript) textview > text { background: none; }
             .\(caption) { font-size: 82%; }
             .\(secondary) { color: \(quiet); }
             .\(error) { color: var(--error-color, color-mix(in srgb, #e01b24 50%, currentColor)); }
+            .\(success) { color: var(--success-color, color-mix(in srgb, #2ec27e 60%, currentColor)); }
             .\(composer) { padding: 6px 12px 12px 12px; }
             .\(field) { background-color: alpha(currentColor, 0.1); border-radius: 6px;
                 outline: 0 solid transparent; outline-offset: 2px; }

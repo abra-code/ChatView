@@ -47,6 +47,11 @@ private let signalTrampoline: @convention(c) (gpointer?, gpointer?) -> Void = { 
     runHandler(data)
 }
 
+// "notify" (object, the property's description, user data).
+private let notifyTrampoline: @convention(c) (gpointer?, gpointer?, gpointer?) -> Void = { _, _, data in
+    runHandler(data)
+}
+
 private let releaseWithClosure: @convention(c) (gpointer?, UnsafeMutablePointer<GClosure>?) -> Void = { data, _ in
     if let data {
         Unmanaged<Handler>.fromOpaque(data).release()
@@ -68,6 +73,12 @@ enum ChatGtkSignals {
             Unmanaged<Handler>.fromOpaque(data).release()
         }
         return id
+    }
+
+    /// Runs `run` after each change of a property of `object`.
+    static func onNotify(_ object: UnsafeMutableRawPointer, _ property: String, _ run: @escaping @MainActor () -> Void) {
+        g_signal_connect_data(object, "notify::" + property, unsafeBitCast(notifyTrampoline, to: GCallback.self),
+                              Unmanaged.passRetained(Handler(run)).toOpaque(), releaseWithClosure, GConnectFlags(rawValue: 0))
     }
 
     /// The same as `on` for a signal with one string, such as a text view's "preedit-changed".
