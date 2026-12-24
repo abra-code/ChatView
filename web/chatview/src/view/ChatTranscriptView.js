@@ -9,6 +9,7 @@
 // that does not. At the end it is off: there the end is what stays.
 
 import { itemID } from "../ChatModel.js";
+import { setLinksInTabs } from "../ChatLink.js";
 import { ChatPlacement } from "../ChatPlacement.js";
 import { ChatScrollPin } from "../ChatScrollPin.js";
 import { focusedIn } from "./ChatFocus.js";
@@ -90,6 +91,7 @@ export class ChatTranscriptView {
         // To be scrolled by the keyboard. A log is read by a screen reader as it grows, which a streaming answer is not
         // fit for: it would be read again with every word.
         this.#scroller.tabIndex = 0;
+        ctx.enabled.subscribe((isEnabled) => setLinksInTabs(this.#list, isEnabled));
         for (const [name, value] of [["role", "log"], ["aria-live", "off"], ["aria-label", "Conversation"]]) this.#scroller.setAttribute(name, value);
         if (this.#placement) {
             this.#menu = new ChatItemMenu(store, {

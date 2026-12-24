@@ -85,6 +85,28 @@ export function installPage({ width = 1000, height = 800 } = {}) {
     return { document, body, count, tellWindow };
 }
 
+/** As in a browser: the buttons and fields in a disabled <fieldset> are disabled as well, and nothing else is. */
+export function isDisabled(node) {
+    if (!["button", "textarea", "input", "fieldset"].includes(node.localName)) return false;
+    for (let one = node; one; one = one.parentNode) if (one.disabled === true && (one === node || one.localName === "fieldset")) return true;
+    return false;
+}
+
+/**
+ * A chat in a shadow root: the page sees only the element around the root, and the root sees what has the keyboard. Returns
+ * the root. For the time of the page, `document.activeElement = node` puts the keyboard on a node of the chat.
+ */
+export function inShadowRoot(chat, page) {
+    const shadowHost = page.body.appendChild(document.createElement("div"));
+    const inRoot = (node) => (node === page.body ? null : node);
+    const root = { activeElement: inRoot(document.activeElement) };
+    Object.defineProperty(document, "activeElement", {
+        configurable: true, get: () => (root.activeElement ? shadowHost : page.body), set(node) { root.activeElement = inRoot(node); },
+    });
+    chat.getRootNode = () => root;
+    return root;
+}
+
 // What a node of a page has beside that of dom-stub.mjs, for all nodes.
 function extended(node) {
     const prototype = Object.getPrototypeOf(node);
@@ -111,7 +133,7 @@ function extended(node) {
             return false;
         } },
         getBoundingClientRect: { value() { return PLACES.get(this) ?? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; } },
-        focus: { value() { if (isShown(this)) document.activeElement = this; } },
+        focus: { value() { if (isShown(this) && !isDisabled(this)) document.activeElement = this; } },
         // As in a browser, the keyboard goes to the page with what is taken away.
         remove: { value() {
             if (isShown(this) && this.contains(document.activeElement)) document.activeElement = document.body;

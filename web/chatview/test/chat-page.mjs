@@ -3,7 +3,7 @@
 
 import { makeLogger } from "./dom-stub.mjs";
 import { TestTransport, make } from "./chat-harness.mjs";
-import { installPage, send } from "./view-page.mjs";
+import { installPage, isDisabled, send } from "./view-page.mjs";
 import { ChatEnabled } from "../src/ChatEnabled.js";
 import { ChatTranscriptView } from "../src/view/ChatTranscriptView.js";
 
@@ -87,11 +87,6 @@ export async function openTranscript({
 
 // MARK: - What a node has beside that of view-page.mjs
 
-// As in a browser: the nodes in a disabled <fieldset> are disabled as well.
-const isDisabled = (node) => {
-    for (let one = node; one; one = one.parentNode) if (one.disabled === true && (one === node || one.localName === "fieldset")) return true;
-    return false;
-};
 const matches = (node, part) => {
     if (part === ":disabled") return isDisabled(node);
     const [, tag, name, attribute] = /^([\w-]*)(?:\.([\w-]+))?(?:\[([\w-]+)\])?$/.exec(part);

@@ -394,3 +394,15 @@ test("in a disabled chat no link opens, and it does afterwards", async () => {
     chat.ctx.enabled.isEnabled = true;
     assert.equal(link.fire("click").defaultPrevented, false);
 });
+
+test("the links of a chat that is disabled are not in the order of Tab, also one that comes later", async () => {
+    const chat = await placed({}, {});
+    chat.load(message("a", "[web](https://a.example/)"));
+    const tabs = () => chat.all(".cv-link").map((link) => link.getAttribute("tabindex"));
+    chat.ctx.enabled.isEnabled = false;
+    assert.deepEqual(tabs(), ["-1"]);
+    chat.store.state.append(message("b", "[web](https://b.example/)"));
+    assert.deepEqual(tabs(), ["-1", "-1"]);
+    chat.ctx.enabled.isEnabled = true;
+    assert.deepEqual(tabs(), [null, null]);
+});

@@ -14,6 +14,7 @@
 // else the menu. Tab closes all. The keys work wherever the keyboard is, as it stays in the text field when a finger has opened
 // the menu.
 
+import { focusedIn, isLostAfterReturn } from "./ChatFocus.js";
 import { ignoreHeldKey } from "./ChatHeldKey.js";
 import { isOnTheWay, menuPlace, submenuPlace } from "./ChatMenuPlace.js";
 import { icon, make, prose } from "./ChatParts.js";
@@ -34,8 +35,9 @@ export class ChatMenu {
     #levels = []; // { panel, rows: [{ node, entry, group }], current }, the menu and then the submenu that is open
     #isOpen = true;
     #isRTL;
-    #root;   // the document or the shadow root of the chat, which knows what has the keyboard in the chat
-    #before;
+    #host;
+    #before; // what had the keyboard
+    #unsubscribe;
     #hasPressed = false; // whether a press began since the menu is there
     #pointer;            // where it was last
     #letters = "";
@@ -51,7 +53,8 @@ export class ChatMenu {
      *                `isRow` too, the entries stand in one row in a compact chat. `isChecked`, true or false, makes the entry one
      *                choice of several. `icon` is an element
      *   label        what a screen reader calls the menu
-     *   host         an element of the chat, in the page: the menu has its font, its colors and its direction
+     *   enabled      the ChatEnabled of the chat, in the page: the menu goes into its node, has the font, the colors and the
+     *                direction there, and closes when the chat becomes disabled
      *   anchor       { left, top, right, bottom } in the window: a point, or the box the menu stands at
      *   align        "start", "center" or "end" of that box
      *   isCompact    the look of an iPhone
@@ -59,14 +62,15 @@ export class ChatMenu {
      *                "none" for a finger, as the keyboard of the screen would go
      *   scheduler    the timers of the chat
      *   onClose      called when the menu is gone, before the `run` of what was chosen. `{ isFocusLost }` tells that the keyboard was
-     *                in the menu, and what had it before is not there any more
+     *                in the menu, and what had it before is gone or cannot take it any more
      */
     constructor(options) {
         this.#options = options;
-        const { host, entries, label, focus = "menu" } = options;
+        const { enabled, entries, label, focus = "menu" } = options;
         const layer = this.#layer;
-        this.#root = host.getRootNode?.() ?? document;
-        this.#before = this.#root.activeElement ?? document.activeElement; // the second is outside of the shadow root
+        const host = enabled.node;
+        this.#host = host;
+        this.#before = focusedIn(host);
         this.#isRTL = getComputedStyle(host).direction === "rtl";
         layer.classList.toggle("cv-layer-compact", options.isCompact === true);
         layer.classList.toggle("cv-layer-rtl", this.#isRTL);
@@ -88,6 +92,7 @@ export class ChatMenu {
         globalThis.addEventListener?.("resize", this.#pageResized);
         globalThis.visualViewport?.addEventListener("resize", this.#pageResized);
         globalThis.addEventListener?.("blur", this.#pageLeft);
+        this.#unsubscribe = enabled.subscribe((isEnabled) => { if (!isEnabled) this.close(); });
         if (focus === "first") {
             ignoreHeldKey();
             this.#choose(level, level.rows.indexOf(first));
@@ -113,12 +118,12 @@ export class ChatMenu {
         globalThis.removeEventListener?.("resize", this.#pageResized);
         globalThis.visualViewport?.removeEventListener("resize", this.#pageResized);
         globalThis.removeEventListener?.("blur", this.#pageLeft);
-        const hadFocus = this.#layer.contains(this.#root.activeElement);
+        this.#unsubscribe();
+        const hadFocus = this.#layer.contains(focusedIn(this.#host));
         if (isInPress) for (const { panel } of this.#levels) panel.remove();
         else this.#layer.remove();
-        const isThere = this.#before?.isConnected === true && this.#before !== document.body;
-        if (hadFocus && isThere) this.#before.focus({ preventScroll: true });
-        onClose?.({ isFocusLost: hadFocus && !isThere });
+        const isFocusLost = hadFocus && isLostAfterReturn(this.#before, this.#host);
+        onClose?.({ isFocusLost });
     }
 
     // MARK: - The panels
@@ -129,21 +134,22 @@ export class ChatMenu {
         panel.setAttribute("aria-label", label);
         panel.tabIndex = -1;
         const level = { panel, rows: [], current: -1, parent };
-        for (const entry of entries) {
-            if (entry.entries && entry.isRow && this.#options.isCompact) panel.append(this.#group(level, entry));
-            else panel.append(this.#row(level, entry));
-        }
+        const isGroup = (entry) => Boolean(entry.entries && entry.isRow && this.#options.isCompact);
+        // All titles begin in one column: a row without a check or an icon has the room for it when another one has it.
+        const rows = entries.filter((entry) => !isGroup(entry));
+        const columns = { check: rows.some(({ isChecked }) => isChecked !== undefined), icon: rows.some((entry) => entry.icon) };
+        for (const entry of entries) panel.append(isGroup(entry) ? this.#group(level, entry) : this.#row(level, entry, columns));
         this.#levels.push(level);
         this.#layer.append(panel);
         this.#place();
         return level;
     }
 
-    #row(level, entry) {
+    #row(level, entry, columns) {
         const { title, icon: sign, isDestructive, isChecked, entries } = entry;
         const node = make("button", "cv-menu-row");
-        if (isChecked !== undefined) node.append(make("span", "cv-menu-check", ...(isChecked ? [icon(CHECK)] : [])));
-        if (sign) node.append(make("span", "cv-menu-icon", sign));
+        if (columns.check) node.append(make("span", "cv-menu-check", ...(isChecked ? [icon(CHECK)] : [])));
+        if (columns.icon) node.append(make("span", "cv-menu-icon", ...(sign ? [sign] : [])));
         node.append(prose("span", "cv-menu-title", title));
         if (entries) {
             node.append(make("span", "cv-menu-chevron", icon(CHEVRON)));
@@ -230,13 +236,13 @@ export class ChatMenu {
         if (depth === this.#levels.length - 1) return;
         for (const { panel, parent } of this.#levels.splice(depth + 1).reverse()) {
             parent.node.setAttribute("aria-expanded", "false");
-            if (panel.contains(this.#root.activeElement)) level.rows[level.current].node.focus({ preventScroll: true });
+            if (panel.contains(focusedIn(this.#host))) level.rows[level.current].node.focus({ preventScroll: true });
             panel.remove();
         }
     }
 
     #run({ node, entry }, isInPress = false) {
-        // In a chat that is disabled (ChatEnabled.js) the keys and the end of a press do nothing either, as a click does.
+        // The page can have disabled a fieldset around the chat. The keys and the end of a press do nothing then, as a click does.
         if (node.matches?.(":disabled")) return;
         this.#close({ isInPress });
         entry.run();

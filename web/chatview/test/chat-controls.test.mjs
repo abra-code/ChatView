@@ -5,7 +5,7 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { makeLogger } from "./dom-stub.mjs";
 import { TestScheduler } from "./chat-scheduler.mjs";
-import { all, at, click, installPage, key, send, words } from "./view-page.mjs";
+import { all, at, click, inShadowRoot, installPage, key, send, words } from "./view-page.mjs";
 import { allowedLinkSchemes } from "../../richtext/RichTextURLPolicy.js";
 import { ChatEnabled } from "../src/ChatEnabled.js";
 import { chatLink } from "../src/ChatLink.js";
@@ -120,7 +120,8 @@ test("a button of a card", () => {
 // MARK: - The question
 
 function ask({ isCompact = false } = {}) {
-    const chat = page.body.appendChild(document.createElement("div"));
+    const enabled = new ChatEnabled();
+    const chat = page.body.appendChild(enabled.node);
     const before = chat.appendChild(document.createElement("button"));
     before.focus();
     const told = [];
@@ -128,12 +129,12 @@ function ask({ isCompact = false } = {}) {
     chat.addEventListener("keydown", (event) => seenAround.push(event.key));
     const scheduler = new TestScheduler();
     const question = new ChatQuestion({
-        host: chat, title: "Delete this message?", action: "Delete", isCompact, scheduler,
-        onAction: () => told.push("action"), onClose: () => told.push("closed"),
+        enabled, title: "Delete this message?", action: "Delete", isCompact, scheduler,
+        onAction: () => told.push("action"), onClose: ({ isFocusLost }) => told.push(isFocusLost ? "closed, lost" : "closed"),
     });
     const [dialog] = all(chat, "dialog");
     const button = (title) => all(dialog, "button").find((one) => one.textContent === title);
-    return { chat, before, told, seenAround, scheduler, question, dialog, button, isAsking: () => all(chat, "dialog").length > 0 };
+    return { enabled, chat, before, told, seenAround, scheduler, question, dialog, button, isAsking: () => all(chat, "dialog").length > 0 };
 }
 
 test("a question names what will be done, and the keyboard is on Cancel", () => {
@@ -231,18 +232,12 @@ test("the press that was meant for the menu does not take the keyboard from Canc
 });
 
 test("in a shadow root the question knows what has the keyboard, and gives it back", () => {
-    const shadowHost = page.body.appendChild(document.createElement("div"));
-    const chat = page.body.appendChild(document.createElement("div"));
+    const enabled = new ChatEnabled();
+    const chat = page.body.appendChild(enabled.node);
     const before = chat.appendChild(document.createElement("button"));
     before.focus();
-    // The document sees only the element around the shadow root; the root sees what has the keyboard.
-    const root = { activeElement: undefined };
-    Object.defineProperty(document, "activeElement", {
-        configurable: true, get: () => (root.activeElement ? shadowHost : page.body), set(node) { root.activeElement = node; },
-    });
-    root.activeElement = before;
-    chat.getRootNode = () => root;
-    const question = new ChatQuestion({ host: chat, title: "Delete?", action: "Delete", scheduler: new TestScheduler(), onAction() {} });
+    const root = inShadowRoot(chat, page);
+    const question = new ChatQuestion({ enabled, title: "Delete?", action: "Delete", scheduler: new TestScheduler(), onAction() {} });
     const [cancel, go] = all(chat, "button").slice(1);
     assert.ok(root.activeElement === cancel);
     send(root.activeElement, "keydown", { key: "Tab" }); // a key goes to what has the keyboard in the shadow root
@@ -259,6 +254,24 @@ test("a question is taken back, by the chat or by the browser, and tells of it o
     const second = ask();
     second.before.remove();
     second.dialog.close();
-    assert.deepEqual([second.told, second.isAsking()], [["closed"], false]);
+    assert.deepEqual([second.told, second.isAsking()], [["closed, lost"], false]);
     assert.ok(document.activeElement === page.body);
+    const third = ask();
+    third.enabled.isEnabled = false;
+    assert.deepEqual([third.told, third.isAsking()], [["closed, lost"], false], "the button before is disabled too");
+    third.enabled.isEnabled = true;
+    third.enabled.isEnabled = false;
+    assert.equal(third.told.length, 1);
+});
+
+test("the question lets no event of the pointer or the keys out", () => {
+    const { chat, dialog, button } = ask();
+    const seen = [];
+    const types = ["pointerdown", "pointermove", "pointerup", "pointercancel", "mousedown", "mousemove", "mouseup", "click", "auxclick", "dblclick",
+        "contextmenu", "touchstart", "touchmove", "touchend", "touchcancel", "wheel", "keydown", "keypress", "keyup"];
+    for (const type of types) {
+        chat.addEventListener(type, () => seen.push(type));
+        for (const node of [dialog, button("Delete")]) assert.equal(send(node, type, { detail: 1, key: "a" }).isStopped, true, type);
+    }
+    assert.deepEqual(seen, []);
 });

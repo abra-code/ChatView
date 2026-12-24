@@ -2,16 +2,18 @@
 
    A host sets any --cv-* variable on the chat or an ancestor:
      --cv-font-size    the size of the body text (13px, compact 17px); the font family is the page's
-     --cv-accent       buttons and links               --cv-red         what refuses or removes, and errors
+     --cv-accent       buttons                         --cv-red         what refuses or removes, and errors
      --cv-secondary    text of less weight             --cv-separator   lines and borders
      --cv-fill         buttons without a color         --cv-focus       the ring around what has the keyboard
      --cv-selection    the row chosen in a menu        --cv-surface     menus and questions
+     --cv-link         links
    The defaults are the system colors of macOS 27 and iOS 27. The rules read private copies (--cv-i-*), so the defaults can
-   follow dark mode and the size class while a value of the host wins in all of them. */
+   follow dark mode and the size class while a value of the host wins in all of them. Links have the colors of RichText. */
 
 .cv-view {
     --cv-i-font-size: var(--cv-font-size, 13px);
     --cv-i-accent: var(--cv-accent, rgb(0, 122, 255));
+    --cv-i-link: var(--cv-link, #0068da);
     --cv-i-red: var(--cv-red, rgb(255, 56, 60));
     --cv-i-secondary: var(--cv-secondary, rgba(0, 0, 0, 0.5));
     --cv-i-separator: var(--cv-separator, rgba(0, 0, 0, 0.1));
@@ -21,10 +23,18 @@
     --cv-i-surface: var(--cv-surface, rgba(250, 250, 250, 0.94));
     --cv-i-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 8px 24px rgba(0, 0, 0, 0.2);
     color-scheme: light dark;
+    /* The style of the text begins here. Only its family is that of the page. */
     font-size: var(--cv-i-font-size);
+    font-weight: 400;
+    font-style: normal;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-transform: none;
+    text-indent: 0;
 }
 .cv-view.cv-compact {
     --cv-i-font-size: var(--cv-font-size, 17px);
+    --cv-i-link: var(--cv-link, rgb(0, 122, 255));
     --cv-i-secondary: var(--cv-secondary, rgba(60, 60, 67, 0.6));
     --cv-i-separator: var(--cv-separator, rgba(60, 60, 67, 0.12));
     --cv-i-fill: var(--cv-fill, rgba(120, 120, 128, 0.16));
@@ -32,6 +42,7 @@
 @media (prefers-color-scheme: dark) {
     .cv-view {
         --cv-i-accent: var(--cv-accent, rgb(0, 122, 255));
+        --cv-i-link: var(--cv-link, #419cff);
         --cv-i-red: var(--cv-red, rgb(255, 66, 69));
         --cv-i-secondary: var(--cv-secondary, rgba(255, 255, 255, 0.55));
         --cv-i-separator: var(--cv-separator, rgba(255, 255, 255, 0.12));
@@ -42,6 +53,7 @@
         --cv-i-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.2), 0 8px 24px rgba(0, 0, 0, 0.5);
     }
     .cv-view.cv-compact {
+        --cv-i-link: var(--cv-link, rgb(9, 132, 255));
         --cv-i-secondary: var(--cv-secondary, rgba(235, 235, 245, 0.6));
         --cv-i-separator: var(--cv-separator, rgba(84, 84, 88, 0.5));
         --cv-i-fill: var(--cv-fill, rgba(120, 120, 128, 0.32));
@@ -56,7 +68,7 @@
 :is(.cv-button, .cv-question, .cv-question-title) { all: revert; }
 
 /* A link looks the same when it does not open anything, as on Apple. Visited or not, whatever the page says of its links. */
-.cv-link, .cv-link:is(:link, :visited, :hover, :active) { color: var(--cv-i-accent); text-decoration: none; }
+.cv-link, .cv-link:is(:link, :visited, :hover, :active) { color: var(--cv-i-link); text-decoration: none; }
 .cv-link[href] { cursor: pointer; }
 .cv-link:focus-visible { outline: 3px solid var(--cv-i-focus); outline-offset: 1px; border-radius: 3px; }
 
@@ -284,7 +296,7 @@
     --cv-i-pink: rgb(255, 45, 85);
     --cv-i-gray: rgb(142, 142, 147);
     /* RichText has the same defaults, so it is given only what the host has set. */
-    --rt-link: var(--cv-accent, inherit);
+    --rt-link: var(--cv-link, inherit);
     --rt-secondary: var(--cv-secondary, inherit);
     --rt-separator: var(--cv-separator, inherit);
 
@@ -330,7 +342,7 @@
 .cv-compact .cv-diff { --dv-line-height: 16px; }
 .cv-richtext { min-width: 0; -webkit-user-select: text; user-select: text; }
 /* A link in a text is underlined, as on Apple. */
-.cv-richtext .rt-link.cv-link { color: var(--rt-i-link); text-decoration: underline; }
+.cv-richtext .rt-link.cv-link { text-decoration: underline; }
 /* The rules of the page for its own buttons, fields, lists and pictures stop here too, as for the controls above. */
 :is(.cv-tool-header, .cv-disclosure-header, .cv-option-button, .cv-latest, .cv-quote, .cv-reaction, .cv-failed, .cv-file-cancel, .cv-voice-button,
     .cv-replying-cancel, .cv-command, .cv-composer-button, .cv-field, :where(.cv-digest) :is(ul, li)) { all: revert; }

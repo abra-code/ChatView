@@ -37,7 +37,6 @@ export class ChatStatusBar {
             if (name === "configOptions") this.#updateOptions();
             this.#update();
         });
-        ctx.enabled.subscribe((isEnabled) => { if (!isEnabled) this.close(); });
     }
 
     /** Closes a menu that is open, as the chat leaves the page: the menu would go on taking its presses and keys. */
@@ -112,7 +111,7 @@ function optionMenu(store, { enabled, sizeClass }, choose) {
         close();
         trigger.setAttribute("aria-expanded", "true");
         menu = new ChatMenu({
-            host: enabled.node,
+            enabled,
             label: shown.name,
             entries: shown.options.map(({ value, name }) => ({ title: name, isChecked: value === shown.currentValue, run: () => choose(value) })),
             anchor: trigger.getBoundingClientRect(),

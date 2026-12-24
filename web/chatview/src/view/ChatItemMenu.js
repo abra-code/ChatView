@@ -44,8 +44,8 @@ export class ChatItemMenu {
 
     /**
      * For the items in `list`. `targets()` are those with a box, in their order: `[{ box, item, isOwn, label }]`. `reply(id)` and
-     * `edit(id)` begin one. `onFocusLost()` is called when a menu has closed and what had the keyboard before is gone. `ctx` is as
-     * for ChatRows.
+     * `edit(id)` begin one. `onFocusLost()` is called when a menu or a question has closed and what had the keyboard before is
+     * gone, or when the handle goes while it has the keyboard. `ctx` is as for ChatRows.
      */
     constructor(store, { list, targets, reply, edit, onFocusLost, ctx }) {
         this.#store = store;
@@ -106,6 +106,8 @@ export class ChatItemMenu {
         const stop = targets.find((target) => isHeld(target) && this.#isReachable(target))
             ?? targets.findLast((target) => this.#isReachable(target));
         this.#setStop(stop, hasFocus && stop?.box !== this.#stop); // a message that is deleted has no menu
+        // No item is reached any more, as in a chat that has become disabled: the handle has gone with the keyboard.
+        if (hasFocus && !stop) this.#onFocusLost();
     }
 
     /** The message with the id `from` has the id `to` from now on: what is open for it stays open. */
@@ -171,10 +173,13 @@ export class ChatItemMenu {
         const question = { id, isFromStop };
         this.#question = question;
         question.dialog = new ChatQuestion({
-            host: this.#ctx.enabled.node, title: "Delete this message?", action: "Delete", isCompact: this.#ctx.sizeClass.isCompact,
+            enabled: this.#ctx.enabled, title: "Delete this message?", action: "Delete", isCompact: this.#ctx.sizeClass.isCompact,
             scheduler: this.#store.scheduler,
             onAction: () => this.#store.people.deleteMessage(question.id),
-            onClose: () => { if (this.#question === question) this.#question = undefined; },
+            onClose: ({ isFocusLost }) => {
+                if (this.#question === question) this.#question = undefined;
+                if (isFocusLost) this.#onFocusLost();
+            },
         });
     }
 
@@ -192,7 +197,7 @@ export class ChatItemMenu {
         const open = { id: itemID(target.item), key: keyOf(entries), isFromStop: focusedIn(this.#list) === this.#handle };
         this.#open = open;
         open.menu = new ChatMenu({
-            host: enabled.node,
+            enabled,
             label: "Actions",
             entries: entries.map((entry) => menuEntry(entry, open)),
             anchor: point ? { left: point.x, top: point.y, right: point.x, bottom: point.y } : target.box.getBoundingClientRect(),

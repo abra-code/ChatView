@@ -510,6 +510,35 @@ test("a disabled chat has no menu, and has it again", async () => {
     assert.deepEqual(chat.stops(), [0]);
 });
 
+test("a question that closes leaves the keyboard in the conversation when what had it is gone", async () => {
+    const chat = await shown([own("a"), own("b")]);
+    chat.click(chat.box(0));
+    chat.choose("Delete");
+    assert.equal(chat.isAsking(), true);
+    chat.ctx.enabled.isEnabled = false;
+    assert.deepEqual([chat.isAsking(), document.activeElement === chat.scroller], [false, true]);
+
+    const other = await shown([own("a")]);
+    other.handle().focus();
+    other.key("Enter");
+    other.choose("Delete");
+    assert.equal(textOf(document.activeElement), "Cancel");
+    other.handle().remove(); // what had the keyboard before
+    other.key("Escape");
+    assert.ok(document.activeElement === other.scroller);
+});
+
+test("a chat that becomes disabled leaves the keyboard in the conversation when the handle had it, or what it opened", async () => {
+    for (const steps of [[], ["menu"], ["menu", "question"]]) {
+        const chat = await shown([own("a")]);
+        chat.handle().focus();
+        if (steps.includes("menu")) chat.key("Enter");
+        if (steps.includes("question")) chat.choose("Delete");
+        chat.ctx.enabled.isEnabled = false;
+        assert.ok(document.activeElement === chat.scroller, steps.join() || "the handle");
+    }
+});
+
 test("a long press selects no text where there is a menu", async () => {
     const classesOf = async (options) => {
         const [list] = (await shown([message("a")], options)).view.node.querySelectorAll(".cv-list");

@@ -3,7 +3,8 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { TestScheduler } from "./chat-scheduler.mjs";
-import { all, at, click, installPage, key, moveTo, send, words } from "./view-page.mjs";
+import { all, at, click, inShadowRoot, installPage, key, moveTo, send, words } from "./view-page.mjs";
+import { ChatEnabled } from "../src/ChatEnabled.js";
 import { ChatMenu } from "../src/view/ChatMenu.js";
 import { isOnTheWay, menuPlace, submenuPlace } from "../src/view/ChatMenuPlace.js";
 
@@ -15,7 +16,8 @@ beforeEach(() => { page = installPage(); });
  * the menu 100 wide at 100, 100 and the submenu at its right.
  */
 function open(options = {}) {
-    const chat = page.body.appendChild(document.createElement("div"));
+    const enabled = new ChatEnabled();
+    const chat = page.body.appendChild(enabled.node);
     const before = chat.appendChild(document.createElement("button"));
     before.focus();
     const told = [];
@@ -28,7 +30,7 @@ function open(options = {}) {
     ];
     const scheduler = new TestScheduler();
     const menu = new ChatMenu({
-        host: chat, entries, label: "Actions", anchor: { left: 100, top: 100, right: 100, bottom: 100 }, scheduler,
+        enabled, entries, label: "Actions", anchor: { left: 100, top: 100, right: 100, bottom: 100 }, scheduler,
         onClose: (reason) => told.push(reason.isFocusLost ? "closed, lost" : "closed"), ...options,
     });
     const layer = () => all(chat, "cv-layer")[0];
@@ -40,7 +42,7 @@ function open(options = {}) {
     });
     const row = (title) => { lay(); return panels().flatMap((_, index) => rows(index)).find((node) => node.textContent === title); };
     return {
-        chat, before, told, seenAround, scheduler, menu, layer, panels, rows, row,
+        enabled, chat, before, told, seenAround, scheduler, menu, layer, panels, rows, row,
         isSubmenuOpen: () => panels().length === 2,
         /** The rows with the mark, that of the menu first. */
         marked: () => words(all(chat, "cv-menu-current")),
@@ -372,22 +374,25 @@ test("what the keyboard was on is gone meanwhile", () => {
     const elsewhere = open({ focus: "none" });
     elsewhere.menu.close();
     assert.deepEqual(elsewhere.told, ["closed"], "the keyboard was not in the menu");
+    document.activeElement = document.body;
+    const nowhere = [];
+    new ChatMenu({
+        enabled: elsewhere.enabled, entries: [], label: "x", anchor: {}, focus: "none", scheduler: new TestScheduler(),
+        onClose: ({ isFocusLost }) => nowhere.push(isFocusLost),
+    }).close();
+    assert.deepEqual(nowhere, [false], "nor anywhere else");
 });
 
 test("in a shadow root the keyboard goes back to where it was", () => {
-    const shadowHost = page.body.appendChild(document.createElement("div"));
-    const chat = page.body.appendChild(document.createElement("div"));
+    const enabled = new ChatEnabled();
+    const chat = page.body.appendChild(enabled.node);
     const before = chat.appendChild(document.createElement("button"));
-    // The document sees only the element around the shadow root; the root sees what has the keyboard.
-    const root = { activeElement: undefined };
-    Object.defineProperty(document, "activeElement", {
-        configurable: true, get: () => (root.activeElement ? shadowHost : page.body), set(node) { root.activeElement = node; },
-    });
     before.focus();
-    chat.getRootNode = () => root;
+    const root = inShadowRoot(chat, page);
     const told = [];
     const entries = [{ title: "React", entries: [{ title: "A", run() {} }] }, { title: "Reply", run() {} }];
-    const menu = new ChatMenu({ host: chat, entries, label: "x", anchor: {}, focus: "first", scheduler: new TestScheduler(), onClose: (reason) => told.push(reason) });
+    const onClose = (reason) => told.push(reason);
+    const menu = new ChatMenu({ enabled, entries, label: "x", anchor: {}, focus: "first", scheduler: new TestScheduler(), onClose });
     const name = () => root.activeElement?.textContent;
     send(root.activeElement, "keydown", { key: "ArrowRight" });
     assert.equal(name(), "A");
@@ -397,9 +402,9 @@ test("in a shadow root the keyboard goes back to where it was", () => {
     assert.deepEqual([menu.isOpen, root.activeElement === before, told], [false, true, [{ isFocusLost: false }]]);
 });
 
-test("in a chat that is disabled nothing is chosen, with the keys or the end of a press", () => {
+test("in a page that has disabled the chat nothing is chosen, with the keys or the end of a press", () => {
     const { row, told, menu } = open({ focus: "first" });
-    for (const title of ["Reply", "Edit"]) row(title).matches = (selector) => selector === ":disabled"; // in a fieldset that is disabled
+    for (const title of ["Reply", "Edit"]) row(title).matches = (selector) => selector === ":disabled"; // in a fieldset of the page
     key("ArrowDown");
     key("Enter");
     moveTo(row("Edit"));
@@ -410,9 +415,47 @@ test("in a chat that is disabled nothing is chosen, with the keys or the end of 
     assert.deepEqual(told, ["closed", "Copy"]);
 });
 
+test("a chat that becomes disabled closes its menu, and tells when nothing can have the keyboard", () => {
+    const { enabled, told, layer } = open();
+    enabled.isEnabled = true; // no change
+    assert.deepEqual(told, []);
+    enabled.isEnabled = false;
+    assert.deepEqual([told, layer(), document.activeElement === page.body], [["closed, lost"], undefined, true], "the button before is disabled too");
+    enabled.isEnabled = true;
+    enabled.isEnabled = false;
+    assert.deepEqual([told.length, page.count()], [1, 0]);
+    let count = 0;
+    const counting = { node: enabled.node, subscribe() { count += 1; return () => { count -= 1; }; } };
+    const menu = new ChatMenu({ enabled: counting, entries: [], label: "x", anchor: {}, scheduler: new TestScheduler() });
+    assert.equal(count, 1);
+    menu.close();
+    assert.equal(count, 0, "it does not listen any more");
+});
+
+test("all titles begin in one column when a row has an icon or a check", () => {
+    const parts = (entries, options) => {
+        const { rows, menu } = open({ entries: entries.map((entry) => ({ title: "x", run() {}, ...entry })), ...options });
+        const partOf = (node) => `${node.className.split("-").at(-1)}${node.children.length > 0 ? "+" : ""}`;
+        const seen = rows().map((row) => row.children.map(partOf).join(" "));
+        menu.close();
+        return seen;
+    };
+    const icon = () => document.createElement("svg");
+    for (const isCompact of [false, true]) {
+        assert.deepEqual(parts([{}, {}], { isCompact }), ["title", "title"]);
+        assert.deepEqual(parts([{ icon: icon() }, {}], { isCompact }), ["icon+ title", "icon title"]);
+        assert.deepEqual(parts([{}, { isChecked: true }, { isChecked: false }], { isCompact }), ["check title", "check+ title", "check title"]);
+        assert.deepEqual(parts([{ icon: icon() }, { isChecked: true }], { isCompact }), ["check icon+ title", "check+ icon title"]);
+    }
+    // The reactions stand beside each other on an iPhone, and the icon of their entry is not shown.
+    const react = { icon: icon(), isRow: true, entries: [{ title: "A", run() {} }] };
+    assert.deepEqual(parts([react, {}], { isCompact: true }), ["title", "title"]);
+    assert.deepEqual(parts([react, {}]), ["icon+ title chevron+", "icon title"]);
+});
+
 test("what is chosen opens another menu", () => {
-    const next = () => new ChatMenu({ host: chat, entries: [{ title: "Next", run() {} }], label: "x", anchor: {}, scheduler: new TestScheduler() });
-    const { chat, told } = open({ entries: [{ title: "More", run: next }] });
+    const next = () => new ChatMenu({ enabled, entries: [{ title: "Next", run() {} }], label: "x", anchor: {}, scheduler: new TestScheduler() });
+    const { chat, enabled, told } = open({ entries: [{ title: "More", run: next }] });
     key("ArrowDown");
     key("Enter");
     assert.deepEqual([told, words(all(chat, "cv-menu"))], [["closed"], ["Next"]]);
