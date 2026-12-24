@@ -2,7 +2,6 @@
 //
 // Registration entry point for the OpenAI SSE transport module.
 
-import Foundation
 import ChatView
 
 public enum ChatViewOpenAI {

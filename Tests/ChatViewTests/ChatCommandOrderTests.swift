@@ -3,7 +3,7 @@
 // The transport gets the commands in the order in which the store gives them, and none waits for another to
 // be done. Each test runs also with what the sender does on systems that have no task executors.
 
-import Combine
+import Foundation
 import XCTest
 @testable import ChatView
 
@@ -224,10 +224,10 @@ private final class OrderSource: ChatContentSource {
     }
     private var observer: ((Any?) -> Void)?
 
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable { AnyCancellable {} }
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation { ChatObservation {} }
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         observer = handler
         handler(config)
-        return AnyCancellable {}
+        return ChatObservation {}
     }
 }

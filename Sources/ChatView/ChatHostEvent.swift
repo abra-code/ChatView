@@ -5,7 +5,11 @@
 // In the ActionUI add-on, the Chat element installs a sink that maps each case to its
 // configured *ActionID and dispatches through ActionUIModel.actionHandler.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// One host-facing chat event. Cases without payload correspond to the former fire-and-
 /// forget action IDs; the payload-carrying cases hand the host a JSON string. `.entry`

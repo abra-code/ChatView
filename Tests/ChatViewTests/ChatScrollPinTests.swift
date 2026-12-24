@@ -16,18 +16,18 @@ import XCTest
 @MainActor
 final class ChatScrollPinTests: XCTestCase {
 
-    private let threshold: CGFloat = 24
-    private let container: CGFloat = 100
+    private let threshold: ChatLength = 24
+    private let container: ChatLength = 100
 
     /// Seeds the tracker with an at-bottom sample so later samples have a prior to diff against.
-    private func seededTracker(content: CGFloat = 200) -> ChatScrollPinTracker {
+    private func seededTracker(content: ChatLength = 200) -> ChatScrollPinTracker {
         let t = ChatScrollPinTracker()
         XCTAssertEqual(decide(t, pinned: true, distance: 0, content: content), .keep, "seed should be a no-op keep")
         return t
     }
 
-    private func decide(_ t: ChatScrollPinTracker, pinned: Bool, distance: CGFloat,
-                        content: CGFloat, container: CGFloat? = nil) -> ChatScrollPinDecision {
+    private func decide(_ t: ChatScrollPinTracker, pinned: Bool, distance: ChatLength,
+                        content: ChatLength, container: ChatLength? = nil) -> ChatScrollPinDecision {
         t.decide(isPinned: pinned, distanceFromBottom: distance, contentHeight: content,
                  containerHeight: container ?? self.container, threshold: threshold)
     }
@@ -38,7 +38,7 @@ final class ChatScrollPinTests: XCTestCase {
         let t = seededTracker(content: 200)
         // Five streaming flushes, each grows content 60pt while the offset lags (distance jumps to 60),
         // then the caller chases (distance back to 0). Must chase on growth, keep at bottom, never unpin.
-        var content: CGFloat = 200
+        var content: ChatLength = 200
         for _ in 0..<5 {
             content += 60
             XCTAssertEqual(decide(t, pinned: true, distance: 60, content: content), .chase,
@@ -240,8 +240,8 @@ final class ChatScrollPinTests: XCTestCase {
     /// Feeds one sample the way ChatView does, including that feedback: on `.chase` the transcript
     /// scrolls to the bottom (distance 0), tells the tracker the move was ours, and the sample that
     /// scroll produces goes back in. Mutates `pinned` / `distance` like the view's `@State`.
-    private func drive(_ t: ChatScrollPinTracker, pinned: inout Bool, distance: inout CGFloat,
-                       content: CGFloat, scrolls: inout Int) {
+    private func drive(_ t: ChatScrollPinTracker, pinned: inout Bool, distance: inout ChatLength,
+                       content: ChatLength, scrolls: inout Int) {
         switch decide(t, pinned: pinned, distance: distance, content: content) {
         case .unpin:
             pinned = false
@@ -267,7 +267,7 @@ final class ChatScrollPinTests: XCTestCase {
         let t = seededTracker(content: 2000)
         t.noteProgrammaticScroll()   // the previous answer's last chase; then the reader just reads
         var pinned = true
-        var distance: CGFloat = 0
+        var distance: ChatLength = 0
         var scrolls = 0
         for _ in 0..<8 where pinned {
             distance += 12           // one wheel notch, content and container dead steady
@@ -284,7 +284,7 @@ final class ChatScrollPinTests: XCTestCase {
         let t = seededTracker(content: 2000)
         t.noteProgrammaticScroll()
         var pinned = true
-        var distance: CGFloat = 900
+        var distance: ChatLength = 900
         var scrolls = 0
         drive(t, pinned: &pinned, distance: &distance, content: 2000, scrolls: &scrolls)
         XCTAssertEqual(scrolls, 0, "the jump must not be chased back to the bottom")
@@ -296,7 +296,7 @@ final class ChatScrollPinTests: XCTestCase {
     /// confirmation the re-measure window asks for and the transcript wins forever.
     func testDragDuringStreamingUnpinsDespiteTheFollowScrollingBack() {
         let t = seededTracker(content: 1000)
-        var content: CGFloat = 1000
+        var content: ChatLength = 1000
         var pinned = true
         for round in 1...4 where pinned {
             // The stream grows the content and the items-follow scrolls to the bottom.
@@ -394,6 +394,7 @@ final class ChatScrollPinTests: XCTestCase {
         XCTAssertEqual(decide(t, pinned: false, distance: .greatestFiniteMagnitude, content: 0, container: 0), .ignore)
     }
 
+    #if canImport(SwiftUI)
     /// The transcript's rows contribute the preference default implicitly, and SwiftUI combines them
     /// AFTER the stack's own background that emits the real sample. A last-wins reduce let that default
     /// overwrite every sample, so the pin never saw one (no follow, no unpin): the default must never
@@ -409,6 +410,7 @@ final class ChatScrollPinTests: XCTestCase {
         SentinelMetricsKey.reduce(value: &value) { newer }
         XCTAssertEqual(value, newer)
     }
+    #endif
 
     // MARK: - First sample
 

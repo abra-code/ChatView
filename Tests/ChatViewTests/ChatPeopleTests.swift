@@ -3,8 +3,8 @@
 // What the store does with items that arrive more than once, and with what people were doing when a
 // session ends: typing, sending, or loading earlier history.
 
+import Foundation
 import XCTest
-import Combine
 @testable import ChatView
 
 @MainActor
@@ -14,14 +14,14 @@ private final class PeopleSource: ChatContentSource {
     }
     private var configObserver: ((Any?) -> Void)?
 
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
 
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         configObserver = handler
         handler(config)
-        return AnyCancellable { MainActor.assumeIsolated { self.configObserver = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.configObserver = nil } }
     }
 }
 

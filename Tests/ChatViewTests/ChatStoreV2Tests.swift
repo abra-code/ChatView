@@ -8,7 +8,6 @@
 // The v1 store suites (ChatRouterTests, ChatTranscriptSeamTests) are untouched and stay green.
 
 import XCTest
-import Combine
 @testable import ChatView
 
 private final class P3Logger: ChatLogger {
@@ -94,14 +93,14 @@ private final class FakeConfigSource: ChatContentSource {
         self.config = config
     }
 
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         handler(nil)
-        return AnyCancellable {}
+        return ChatObservation {}
     }
 
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         handler(config)
-        return AnyCancellable {}
+        return ChatObservation {}
     }
 }
 

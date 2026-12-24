@@ -20,6 +20,9 @@ final class OpenAISSEParsingTests: XCTestCase {
         XCTAssertEqual(OpenAIChatTransport.ssePayload("data:{\"a\":1}"), "{\"a\":1}", "the space after the colon is optional")
         XCTAssertEqual(OpenAIChatTransport.ssePayload("data: [DONE]"), "[DONE]")
         XCTAssertEqual(OpenAIChatTransport.ssePayload("data: x\r"), "x", "a trailing CR (CRLF framing) is trimmed")
+        XCTAssertEqual(OpenAIChatTransport.ssePayload("data:  \t a \u{A0} \t\r"), "a \u{A0}", "only spaces, tabs and CR are trimmed")
+        XCTAssertEqual(OpenAIChatTransport.ssePayload("data: \u{301}x"), "\u{301}x", "a space with a mark on it is trimmed too")
+        XCTAssertEqual(OpenAIChatTransport.ssePayload("data: \r"), "")
     }
 
     func testSSEPayloadIgnoresNonDataLines() {

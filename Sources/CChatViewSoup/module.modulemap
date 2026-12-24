@@ -1,0 +1,4 @@
+module CChatViewSoup [system] {
+    header "CChatViewSoup.h"
+    export *
+}

@@ -6,8 +6,6 @@
 // appending a live turn, and the readOnly / properties.content config parsing.
 
 import XCTest
-import CoreGraphics
-import Combine
 @testable import ChatView
 
 private final class HistoryTestLogger: ChatLogger {
@@ -30,7 +28,7 @@ final class ChatTranscriptCodableTests: XCTestCase {
                                         rawInput: "{}", rawOutput: nil)),
                 .image(ChatImageItem(id: "i1", role: .agent,
                                      image: ChatImage(url: URL(string: "https://example.test/i.png")!, alt: "pic",
-                                                      pixelSize: CGSize(width: 100, height: 50)))),
+                                                      pixelSize: ChatSize(width: 100, height: 50)))),
                 .system(id: "s1", text: "system note"),
                 .error(id: "e1", text: "boom"),
             ],
@@ -69,7 +67,7 @@ final class ChatTranscriptCodableTests: XCTestCase {
     }
 
     func testImageSerializesByReferenceWithSize() throws {
-        let image = ChatImage(url: URL(string: "https://example.test/p.jpg")!, alt: "a", pixelSize: CGSize(width: 480, height: 320))
+        let image = ChatImage(url: URL(string: "https://example.test/p.jpg")!, alt: "a", pixelSize: ChatSize(width: 480, height: 320))
         let json = String(data: try JSONEncoder().encode(image), encoding: .utf8) ?? ""
         XCTAssertTrue(json.contains("\"pixelWidth\":480"))
         XCTAssertTrue(json.contains("\"pixelHeight\":320"))
@@ -266,36 +264,36 @@ private final class FakeContentSource: ChatContentSource {
         self.config = config
     }
 
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         contentObservers[id] = handler
         handler(content)   // immediate current-value delivery, like @Published
-        return AnyCancellable { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
     }
 
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         configObservers[id] = handler
         handler(config)
-        return AnyCancellable { MainActor.assumeIsolated { self.configObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.configObservers[id] = nil } }
     }
 
-    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         appendObservers[id] = handler
         handler(appended)   // immediate current-value delivery, like the other two
-        return AnyCancellable { MainActor.assumeIsolated { self.appendObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.appendObservers[id] = nil } }
     }
 
-    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         leadObservers[id] = handler
         handler(lead)
-        return AnyCancellable { MainActor.assumeIsolated { self.leadObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.leadObservers[id] = nil } }
     }
 }
 
@@ -493,8 +491,15 @@ final class ChatSessionEventRoundTripTests: XCTestCase {
         XCTAssertNotNil(data["sessionEvent"], "the payload must sit under the case key")
 
         // The half that matters: a host that stored this can restore it.
+        let content: [String: Any] = ["version": 1, "items": [data]]
+        #if canImport(Darwin)
+        let stored: Any = content
+        #else
+        // JSONSerialization's numbers are NSNumbers, which the store reads only on Apple platforms.
+        let stored: Any = try JSONSerialization.data(withJSONObject: content)
+        #endif
         let restored = try XCTUnwrap(
-            ChatTranscript.decode(from: ["version": 1, "items": [data]] as [String: Any]),
+            ChatTranscript.decode(from: stored),
             "a transcript built from the emitted entry must decode - one item that does not takes "
                 + "the whole conversation with it")
         XCTAssertEqual(restored.items.count, 1)
@@ -916,25 +921,25 @@ private final class AppendConfigSource: ChatContentSource {
     private var leadObservers: [Int: (Any?) -> Void] = [:]
     private var nextID = 0
     init(config: Any? = nil) { self.config = config }
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1; let id = nextID
         contentObservers[id] = handler; handler(content)
-        return AnyCancellable { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
     }
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1; let id = nextID
         configObservers[id] = handler; handler(config)
-        return AnyCancellable { MainActor.assumeIsolated { self.configObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.configObservers[id] = nil } }
     }
-    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1; let id = nextID
         appendObservers[id] = handler; handler(appended)
-        return AnyCancellable { MainActor.assumeIsolated { self.appendObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.appendObservers[id] = nil } }
     }
-    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1; let id = nextID
         leadObservers[id] = handler; handler(lead)
-        return AnyCancellable { MainActor.assumeIsolated { self.leadObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.leadObservers[id] = nil } }
     }
 }
 

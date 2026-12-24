@@ -12,7 +12,11 @@
 // the coalescing timer's intent but is injectable, so that the typing
 // expiry / debounce / throttle all run on an injectable clock.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 @MainActor
 protocol ChatScheduler: AnyObject {

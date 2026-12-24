@@ -15,9 +15,14 @@
 // optimistically, emits the host-facing ChatHostEvents, and hands a normalized
 // `ChatCommand` to the transport.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
-import SwiftUI
+#endif
+#if canImport(Combine)
 import Combine
+#endif
 import RichText
 
 /// The component's content channel. In an ActionUI host this is `states["content"]`, the same
@@ -31,10 +36,10 @@ import RichText
 public protocol ChatContentSource: AnyObject {
     /// Observes the session-content channel; the handler is called with the current value on
     /// subscription and on every subsequent change (matching @Published semantics). Cancel to stop.
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation
     /// Observes the operational-config channel - the host-injected config (protocol + transport) -
     /// with the same current-value-on-subscription-and-on-change semantics. Cancel to stop.
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation
     /// Observes the single-item append channel: one `ChatItem` JSON at a time, added to the END of
     /// the live transcript without replacing it.
     ///
@@ -49,7 +54,7 @@ public protocol ChatContentSource: AnyObject {
     /// item it just wrote to its own store would otherwise get it back and write it twice.
     ///
     /// Defaulted to a channel that never delivers, so existing hosts compile unchanged.
-    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> ChatObservation
 
     /// Observes the lead channel: items HELD until the user sends, then placed in front of that
     /// message. One `ChatItem` JSON per line, and the value is the whole waiting list - a host
@@ -78,7 +83,7 @@ public protocol ChatContentSource: AnyObject {
     /// owns it.
     ///
     /// Defaulted to a channel that never delivers, so existing hosts compile unchanged.
-    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> ChatObservation
 
     /// Observes the search channel: a query String for the transcript find. A non-empty value runs
     /// the search, highlights the hits and (when the configuration enables the find bar) presents
@@ -95,18 +100,18 @@ public protocol ChatContentSource: AnyObject {
     /// then the term again.
     ///
     /// Defaulted to a channel that never delivers, so existing hosts compile unchanged.
-    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> AnyCancellable
+    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> ChatObservation
 }
 
 public extension ChatContentSource {
-    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatAppend(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
-    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatLead(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
-    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        AnyCancellable {}
+    func observeChatSearch(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        ChatObservation {}
     }
 }
 
@@ -201,7 +206,7 @@ final class ChatStore: ObservableObject {
     private var isReconfiguring = false
     private var deferredConfigInjection: Any?
     private var resolvedTransportConfig: ChatTransportConfig?
-    private var configCancellable: AnyCancellable?
+    private var configCancellable: ChatObservation?
 
     // Coalescing: streaming deltas accumulate per item here and are flushed to the published
     // transcript at most ~20 Hz, so the Markdown re-parse runs on a fixed cadence instead of once
@@ -220,13 +225,13 @@ final class ChatStore: ObservableObject {
     // event sink's `.entry` event - the store never writes the content channel back.
     private weak var contentSource: (any ChatContentSource)?
     private var lastLoadedContent: ChatTranscript?
-    private var contentCancellable: AnyCancellable?
-    private var appendCancellable: AnyCancellable?
+    private var contentCancellable: ChatObservation?
+    private var appendCancellable: ChatObservation?
     // The ids appended through the append channel, so the subscription's immediate delivery of a
     // value already applied (a reappearance re-subscribes) does not double it.
     private var appendedItemIDs: Set<String> = []
-    private var leadCancellable: AnyCancellable?
-    private var searchCancellable: AnyCancellable?
+    private var leadCancellable: ChatObservation?
+    private var searchCancellable: ChatObservation?
     // What the lead channel is holding for the next message: the host's current list, minus
     // anything already promoted out of it. Mirrors the channel rather than accumulating from it,
     // so a re-delivery of an unchanged value (the bridge republishes every channel on any state
@@ -524,7 +529,7 @@ final class ChatStore: ObservableObject {
         // states change; the resolved config only re-applies when it actually CHANGED.
         if didConfigure, let resolved = resolvedTransportConfig,
            resolved.protocolName == protocolName,
-           NSDictionary(dictionary: resolved.settings).isEqual(to: transportSettings) {
+           ChatHostValue.isEqual(resolved.settings, transportSettings) {
             return
         }
         guard let built = ChatTransportRegistry.shared.makeIfViable(
@@ -582,18 +587,7 @@ final class ChatStore: ObservableObject {
     /// string, or JSON Data (whatever the host's injection path delivers). A missing `protocol` defaults to
     /// "local"; a missing `transport` is an empty object. Returns nil when there is no config object.
     private static func parseTransportConfig(_ raw: Any?) -> (protocolName: String, transport: [String: Any])? {
-        let dict: [String: Any]?
-        switch raw {
-        case let value as [String: Any]:
-            dict = value
-        case let string as String:
-            dict = (string.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
-        case let data as Data:
-            dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        default:
-            dict = nil
-        }
-        guard let dict else {
+        guard let dict = ChatHostValue.object(from: raw, keys: ["protocol", "transport"]) else {
             return nil
         }
         let protocolName = (dict["protocol"] as? String) ?? ChatTransportRegistry.reservedLocalName
@@ -729,7 +723,7 @@ final class ChatStore: ObservableObject {
 
     /// Submits the current composer draft, if non-empty. `replyTo` (set by the reply flow) quotes a message.
     func submitDraft(replyTo: String? = nil) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.trimmingWhitespaceAndNewlines()
         guard !text.isEmpty else { return }
         draft = ""
         stopTypingSignal()                 // sending ends the typing state
@@ -899,7 +893,7 @@ final class ChatStore: ObservableObject {
         guard config.features.editing, capabilities.editing else {
             return
         }
-        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = newText.trimmingWhitespaceAndNewlines()
         guard !trimmed.isEmpty else {
             return
         }
@@ -1355,9 +1349,9 @@ final class ChatStore: ObservableObject {
     /// from a malformed transcript, which is worth a warning.
     private static func isEmptyContent(_ value: Any?) -> Bool {
         guard let value else { return true }
-        if value is NSNull { return true }
+        if ChatHostValue.isNull(value) { return true }
         if let string = value as? String {
-            return string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return string.trimmingWhitespaceAndNewlines().isEmpty
         }
         if let data = value as? Data { return data.isEmpty }
         return false
@@ -1509,7 +1503,7 @@ final class ChatStore: ObservableObject {
         var rejected = 0
         for element in raw {
             if let string = element as? String,
-               string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+               string.trimmingWhitespaceAndNewlines().isEmpty {
                 continue
             }
             if let item = ChatItem.decode(from: element) {
@@ -1623,17 +1617,17 @@ final class ChatStore: ObservableObject {
         guard let body = ask as? [String: Any] else {
             // `"condense": true` is a reasonable thing for a host to write, and refusing it over
             // a type mismatch would be pedantry: it means the same as an empty object.
-            return (ask as? Bool) == true ? PrimeCondense() : nil
+            return ChatHostValue.flag(ask) == true ? PrimeCondense() : nil
         }
         // Trimmed, and empty means ABSENT rather than a request for a summarizer named "". A host
         // that stores the user's choice as a string has an empty one before they have chosen, and
         // forwarding that would ask the agent for a summarizer nobody named - which agents are
         // entitled to refuse, turning "no preference" into a conversation that primes whole.
         var backend = (body["backend"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingWhitespaceAndNewlines()
         if backend?.isEmpty == true { backend = nil }
-        return PrimeCondense(keepRecentTurns: (body["keepRecentTurns"] as? NSNumber)?.intValue,
-                             maxDigestTokens: (body["maxDigestTokens"] as? NSNumber)?.intValue,
+        return PrimeCondense(keepRecentTurns: ChatHostValue.int(body["keepRecentTurns"]),
+                             maxDigestTokens: ChatHostValue.int(body["maxDigestTokens"]),
                              backend: backend)
     }
 
@@ -1644,28 +1638,15 @@ final class ChatStore: ObservableObject {
     /// The three shapes a host can inject content as, reduced to a dictionary. Shared by both
     /// transient-directive readers so they cannot come to disagree about what counts as content.
     private static func contentDictionary(_ raw: Any?) -> [String: Any]? {
-        switch raw {
-        case let value as [String: Any]:
-            return value
-        case let string as String:
-            return (string.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
-        case let data as Data:
-            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        default:
-            return nil
-        }
+        ChatHostValue.object(from: raw, keys: ["prime", "condense"])
     }
 
     private static func parsePrimeDirective(_ raw: Any?) -> ChatPrimeDirective {
-        let dict = Self.contentDictionary(raw)
-        switch dict?["prime"] {
-        case let flag as Bool:
+        let prime = Self.contentDictionary(raw)?["prime"]
+        if let flag = ChatHostValue.flag(prime) {
             return flag ? .resume : .fresh
-        case let mode as String where mode == "defer":
-            return .deferred
-        default:
-            return .resume
         }
+        return prime as? String == "defer" ? .deferred : .resume
     }
 
     /// Replaces the session state with a loaded transcript: items render in their final states
@@ -2414,7 +2395,7 @@ final class ChatStore: ObservableObject {
     }
 
     private func replyExcerpt(_ text: String) -> String {
-        let oneLine = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let oneLine = text.replacingScalar("\n", with: " ").trimmingWhitespaceAndNewlines()
         return oneLine.count > 200 ? String(oneLine.prefix(200)) : oneLine
     }
 
@@ -2515,7 +2496,7 @@ struct ChatFindState: Equatable {
     /// "3 of 12", "No matches", or "" for an empty (or blank) query; "Invalid expression" for a regular
     /// expression that does not compile, which is not the same as the conversation lacking it.
     var summary: String {
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if query.trimmingWhitespaceAndNewlines().isEmpty {
             return ""
         }
         if !RichTextSearch.isValidQuery(query, options: options) {
@@ -2529,11 +2510,11 @@ struct ChatFindState: Equatable {
 
     /// The ranges to paint in one field of one item, and which of them is the current hit (an index
     /// into the returned ranges, not into `hits`). nil when the item has no hit in that field.
-    func ranges(for itemID: String, field: ChatSearchField) -> (ranges: [NSRange], current: Int?)? {
+    func ranges(for itemID: String, field: ChatSearchField) -> (ranges: [ChatTextRange], current: Int?)? {
         guard let indices = hitIndicesByItem[itemID] else {
             return nil
         }
-        var ranges: [NSRange] = []
+        var ranges: [ChatTextRange] = []
         var current: Int?
         for index in indices where hits[index].field == field {
             if index == currentIndex {
@@ -2542,15 +2523,6 @@ struct ChatFindState: Equatable {
             ranges.append(hits[index].range)
         }
         return ranges.isEmpty ? nil : (ranges, current)
-    }
-
-    /// The same, as what `RichText.findHighlights` takes.
-    func highlights(for itemID: String, field: ChatSearchField = .body,
-                    style: RichTextHighlightStyle) -> RichTextHighlights? {
-        guard let found = ranges(for: itemID, field: field) else {
-            return nil
-        }
-        return RichTextHighlights(ranges: found.ranges, current: found.current, style: style)
     }
 
     /// Replace the hits, keeping the reader on the hit they were on when it survived (the same item,
@@ -2673,7 +2645,7 @@ extension ChatStore {
             return
         }
         lastAppliedSearchQuery = query
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if query.trimmingWhitespaceAndNewlines().isEmpty {
             if find.isPresented || !find.query.isEmpty {
                 dismissFind()
             }

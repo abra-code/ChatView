@@ -1,6 +1,6 @@
 # ChatView
 
-A standalone, transport-pluggable chat component for SwiftUI (macOS / iOS / visionOS).
+A standalone, transport-pluggable chat component for SwiftUI (macOS / iOS / visionOS), with a GTK view for Linux.
 
 A transcript above a composer. A `ChatTransport` (the only layer that knows a wire protocol) emits normalized `ChatEvent`s and accepts normalized `ChatCommand`s; the store routes them onto the transcript and the agentic surfaces, and the same view backs AI-agent chat and person-to-person / group chat - the transport and appearance differ, not the view.
 
@@ -16,6 +16,8 @@ A transcript above a composer. A `ChatTransport` (the only layer that knows a wi
 ## Platforms
 
 macOS 14.6+, iOS 17.6+, visionOS 2.6+. Swift 6.
+
+Linux: `ChatGtkView` (GTK 4) shows the transcript of the same store: messages, system notices and errors, with the end followed and a button back to it. Items of other kinds show one short line. Under it is the composer: Return sends, Shift+Return makes a new line, and Escape stops an answer. It has no find bar or permission card yet, and draws the dual alignment as the single one. The program has to run Swift's main queue along with GLib's main loop, since the store applies streamed text in tasks; an ActionUI application does.
 
 ## Usage
 

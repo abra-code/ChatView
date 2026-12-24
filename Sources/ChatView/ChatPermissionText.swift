@@ -4,8 +4,14 @@
 // are the agent's words, so nothing in them may hide: a character without a look of its own is shown by its number, two
 // options that read the same are told apart, and the card tells what is not to be seen. Pure functions, no views.
 
+#if canImport(DiffView)
 import DiffView
+#endif
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import RichText
 
 // MARK: - Characters without a look of their own
@@ -116,6 +122,8 @@ enum ChatVisibleText {
 
 // MARK: - Markdown that leaves something out
 
+#if canImport(DiffView)   // regular expressions of the full Foundation, for isShownWhole
+
 /// Markdown does not draw everything: where a link leads, the title of one, the definition of a reference.
 enum ChatMarkdownCoverage {
     /// Whether `blocks`, which the parser has made of `source`, show all of its words, and the address of every link. The
@@ -207,6 +215,7 @@ enum ChatMarkdownCoverage {
         (try! NSRegularExpression(pattern: pattern, options: .anchorsMatchLines), template)
     }
 }
+#endif
 
 // MARK: - The call that is asked about
 
@@ -225,6 +234,7 @@ extension ToolCallModel {
         !contentText.isEmpty || (showsDiff && diff != nil) || rawInput != nil || rawOutput != nil
     }
 
+    #if canImport(DiffView)
     /// Whether the open card of a call that is asked about leaves out nothing of what the call is going to do.
     func isShownWhole(showsDiff: Bool) -> Bool {
         let limits = ToolDetailLimits.asked
@@ -247,8 +257,10 @@ extension ToolCallModel {
         return body.isEmpty
             || ChatMarkdownCoverage.isAllDrawn(ChatVisibleText.visible(body), ChatVisibleText.document(markdown: body).blocks)
     }
+    #endif
 }
 
+#if canImport(DiffView)
 /// `isShownWhole` of the last call it was asked for: it reads the Markdown and works out the diff, and the view asks with
 /// each change of anything.
 final class ToolCallCoverage {
@@ -267,6 +279,7 @@ final class ToolCallCoverage {
         return isWhole
     }
 }
+#endif
 
 // MARK: - The permission card
 

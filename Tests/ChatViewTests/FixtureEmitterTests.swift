@@ -23,8 +23,6 @@
 // decoder is written against that README, not against this file. Keep the two in lockstep.
 
 import XCTest
-import CoreGraphics
-import Combine
 @testable import ChatView
 
 // MARK: - Shared support
@@ -595,7 +593,7 @@ final class FixtureEmitterTests: XCTestCase {
                                         rawInput: "{\"path\":\"ChatModel.kt\"}", rawOutput: "1 file changed")),
                 .image(ChatImageItem(id: "i1", role: .agent,
                                      image: ChatImage(url: URL(string: "https://example.test/diagram.png")!, alt: "architecture",
-                                                      pixelSize: CGSize(width: 800, height: 600)))),
+                                                      pixelSize: ChatSize(width: 800, height: 600)))),
                 .system(id: "s1", text: "Session started"),
                 .error(id: "e1", text: "transient hiccup"),
                 .memberEvent(MemberEvent(id: "mv1", timestamp: "2026-07-10T15:01:00Z", kind: .joined, subjectName: "Sam")),
@@ -637,11 +635,11 @@ final class FixtureEmitterTests: XCTestCase {
 private final class EmitterConfigSource: ChatContentSource {
     private let config: Any?
     init(config: Any?) { self.config = config }
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        handler(nil); return AnyCancellable {}
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        handler(nil); return ChatObservation {}
     }
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
-        handler(config); return AnyCancellable {}
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
+        handler(config); return ChatObservation {}
     }
 }
 

@@ -19,7 +19,11 @@
 // The reconnect loop lives here rather than in ACPRemoteConnection: a connection object is
 // single-use, and this owns the policy for making new ones.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import ChatView
 
 final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
@@ -36,7 +40,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private let configuredResumeAfterSeq: Int?
     private let socketFactory: any ACPRemoteSocketFactory
 
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var connection: ACPRemoteConnection?
     private var sessionID: String?
     private var sessionOptions: [SessionConfigOption] = []
@@ -124,22 +128,23 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
 
     init(config: ChatTransportConfig,
          logger: any ChatLogger,
-         socketFactory: (any ACPRemoteSocketFactory)? = nil) throws {
+         socketFactory: any ACPRemoteSocketFactory) throws {
         self.logger = logger
-        self.socketFactory = socketFactory ?? URLSessionSocketFactory()
+        self.socketFactory = socketFactory
 
         let settings = config.settings
         guard let rawURL = settings["url"] as? String, !rawURL.isEmpty else {
             throw ACPRemoteError(code: nil, message: "the acp-remote transport requires a 'url' setting")
         }
+        // The errors do not show the address: it can hold a password or a key.
         guard let parsed = URL(string: rawURL), let scheme = parsed.scheme?.lowercased() else {
-            throw ACPRemoteError(code: nil, message: "'\(rawURL)' is not a usable URL")
+            throw ACPRemoteError(code: nil, message: "the acp-remote url cannot be read; it has to look like wss://host:8737/acp")
         }
         guard scheme == "ws" || scheme == "wss" else {
-            throw ACPRemoteError(code: nil, message: "the acp-remote url must be ws:// or wss://, got '\(scheme)://'")
+            throw ACPRemoteError(code: nil, message: "the acp-remote url must start with ws:// or wss://")
         }
-        let allowInsecure = (settings["allowInsecure"] as? Bool) ?? false
-        if scheme == "ws", !allowInsecure, !Self.isPrivateHost(parsed.host ?? "") {
+        let allowInsecure = ChatHostValue.flag(settings["allowInsecure"]) ?? false
+        if scheme == "ws", !allowInsecure, !ChatHost.isPrivate(parsed.host ?? "") {
             // Cleartext to a public host would put a token that is remote code execution on
             // the wire. Refuse at construction, the way `acp` refuses a missing command.
             throw ACPRemoteError(code: nil, message: "refusing ws:// to the non-private host "
@@ -155,7 +160,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // minted for: with "new" or "latest" there is nothing for it to line up with, and a
         // cursor applied to the wrong session silently skips that session's history.
         if let raw = settings["resumeAfterSeq"] {
-            let value = (raw as? NSNumber)?.intValue
+            let value = ChatHostValue.int(raw)
             if sessionSelector == "new" || sessionSelector == "latest" {
                 logger.log("acp-remote: ignoring resumeAfterSeq with session '\(sessionSelector)'; "
                            + "a checkpoint only means something against an explicit session id", .warning)
@@ -179,89 +184,8 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
     }
 
-    /// Loopback, `.local`, RFC 1918, link-local, CGNAT (Tailscale), and their IPv6 twins.
-    /// Internal for tests.
-    ///
-    /// This gate decides whether a token that is remote code execution on the bridge host may
-    /// travel in cleartext, so it fails CLOSED and parses strictly. An earlier version split on
-    /// "." and dropped the labels that were not numbers, which made `127.0.0.1.evil.com` look
-    /// like 127.0.0.1 - an attacker who registers that name gets the token over plain ws://.
-    /// Every label must parse, or the host is public.
-    static func isPrivateHost(_ host: String) -> Bool {
-        var name = host.lowercased()
-        // Strip one trailing root dot ("mac.local." is the same name as "mac.local").
-        if name.hasSuffix(".") {
-            name.removeLast()
-        }
-        if name.isEmpty {
-            return false
-        }
-        if name == "localhost" || name.hasSuffix(".local") || name.hasSuffix(".localhost") {
-            return true
-        }
-        if name.contains(":") {
-            return isPrivateIPv6(name)
-        }
-
-        // Exactly four labels, every one a plain decimal 0...255. No octal, no hex, no
-        // shorthand forms, and crucially no non-numeric labels sneaking through.
-        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.count == 4 else {
-            return false
-        }
-        var parts: [Int] = []
-        for label in labels {
-            guard (1...3).contains(label.count),
-                  label.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  label.count == 1 || label.first != "0",   // 0177 must not read as 127
-                  let value = Int(label), value <= 255 else {
-                return false
-            }
-            parts.append(value)
-        }
-
-        switch (parts[0], parts[1]) {
-        case (127, _), (10, _):
-            return true
-        case (192, 168):
-            return true
-        case (169, 254):
-            return true
-        case (172, let second) where second >= 16 && second <= 31:
-            return true
-        case (100, let second) where second >= 64 && second <= 127:   // CGNAT / Tailscale
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// IPv6 loopback, unique-local (fc00::/7), and link-local (fe80::/10). Foundation hands us
-    /// the address without its brackets, and a zone id ("fe80::1%en0") is stripped first.
-    private static func isPrivateIPv6(_ name: String) -> Bool {
-        let address = name.split(separator: "%", maxSplits: 1).first.map(String.init) ?? name
-        // Anything that is not hex digits and colons is not an address literal at all.
-        guard address.allSatisfy({ $0 == ":" || ($0.isASCII && $0.isHexDigit) }) else {
-            return false
-        }
-        if address == "::1" {
-            return true
-        }
-        let head = address.split(separator: ":", omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        guard let leading = UInt16(head, radix: 16) else {
-            return false
-        }
-        if leading & 0xFE00 == 0xFC00 {      // fc00::/7, unique local
-            return true
-        }
-        if leading & 0xFFC0 == 0xFE80 {      // fe80::/10, link local
-            return true
-        }
-        return false
-    }
-
     private static func clampedTimeout(_ raw: Any?, default fallback: TimeInterval) -> TimeInterval {
-        guard let seconds = (raw as? NSNumber)?.doubleValue else {
+        guard let seconds = ChatHostValue.double(raw) else {
             return fallback
         }
         guard seconds.isFinite, seconds > 0 else {
@@ -458,8 +382,8 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         let options = (result["configOptions"] as? [[String: Any]]).map { raw in
             ACPWire.parseConfigOptions(["configOptions": raw])
         } ?? []
-        let turn = result["activeTurn"] as? Int
-        let latest = (result["latestSeq"] as? Int) ?? 0
+        let turn = ChatHostValue.wholeNumber(result["activeTurn"])
+        let latest = ChatHostValue.wholeNumber(result["latestSeq"]) ?? 0
         lock.withLock {
             sessionID = target
             isAttached = true
@@ -535,7 +459,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         let task = Task { [weak self] in
             var attempt = 0
             while let self, !self.lock.withLock({ self.stopped }) {
-                let base = min(pow(2.0, Double(attempt)) * 0.5, 30.0)
+                let base = min(Double(1 << min(attempt, 6)) * 0.5, 30.0)
                 let jitter = Double.random(in: 0.8...1.2)
                 try? await Task.sleep(nanoseconds: UInt64(base * jitter * 1_000_000_000))
                 if Task.isCancelled || self.lock.withLock({ self.stopped }) {
@@ -608,7 +532,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 "echoKey": echoKey,
             ])
             lock.withLock {
-                guard let turn = result["turn"] as? Int else {
+                guard let turn = ChatHostValue.wholeNumber(result["turn"]) else {
                     return
                 }
                 learnTurn(turn, of: echoKey)
@@ -887,10 +811,10 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         return AgentSessionInfo(sessionId: sessionID,
                                 agentName: info?["name"] as? String,
                                 agentVersion: info?["version"] as? String,
-                                protocolVersion: identity["protocolVersion"] as? Int,
+                                protocolVersion: ChatHostValue.wholeNumber(identity["protocolVersion"]),
                                 agentPid: nil,
-                                canLoadSession: (capabilities?["loadSession"] as? Bool) ?? false,
-                                canPrime: (capabilities?["sessionPrime"] as? Bool) ?? false,
+                                canLoadSession: ChatHostValue.flag(capabilities?["loadSession"]) ?? false,
+                                canPrime: ChatHostValue.flag(capabilities?["sessionPrime"]) ?? false,
                                 resumed: resumed)
     }
 
@@ -921,7 +845,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     }
 
     private func handleNotification(method: String, params: [String: Any]) {
-        guard let seq = params["seq"] as? Int else {
+        guard let seq = ChatHostValue.wholeNumber(params["seq"]) else {
             logger.log("acp-remote: dropping '\(method)' with no seq", .warning)
             return
         }
@@ -1004,7 +928,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 return false
             }
             mintedEchoKeys.remove(at: index)
-            if let turn = params["turn"] as? Int {
+            if let turn = ChatHostValue.wholeNumber(params["turn"]) {
                 learnTurn(turn, of: echoKey)
                 // Of a replayed one the bridge has said whether its turn still runs.
                 if isAttached, seq > attachedSeq, turn > lastEndedTurn {
@@ -1033,7 +957,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private func routeTurnEnded(_ params: [String: Any], seq: Int) {
         let stopReason = (params["stopReason"] as? String) ?? "end_turn"
         lock.withLock {
-            if let turn = params["turn"] as? Int {
+            if let turn = ChatHostValue.wholeNumber(params["turn"]) {
                 lastEndedTurn = max(lastEndedTurn, turn)
                 if pendingStop?.turn == turn {
                     pendingStop?.turn = nil
@@ -1094,7 +1018,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // A whitespace-only chunk never OPENS a bubble (it may extend one) - carried over from
         // the stdio transport, where agents emit leading whitespace before real content.
         let existing: String? = lock.withLock { openMessageID }
-        if existing == nil, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if existing == nil, text.trimmingWhitespaceAndNewlines().isEmpty {
             return
         }
         if lock.withLock({ openThoughtID != nil }) {
@@ -1167,7 +1091,18 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         eventSink.yield(.resumeCheckpoint(sessionID: session, afterSeq: seq))
     }
 
-    private static func secondsText(_ seconds: TimeInterval) -> String {
-        seconds == seconds.rounded() ? "\(Int(seconds))s" : String(format: "%.1fs", seconds)
+    /// "15s", or with one decimal as "%.1fs" writes it, "2.5s". Internal for tests.
+    static func secondsText(_ seconds: TimeInterval) -> String {
+        if seconds == seconds.rounded() {
+            return "\(Int(seconds))s"
+        }
+        // The product can round onto a half that the exact value is just beside: `error` says on which side.
+        let product = seconds * 10
+        let error = (-product).addingProduct(seconds, 10)
+        var tenths = product.rounded(.toNearestOrEven)
+        if abs(product - product.rounded(.down)) == 0.5, error != 0 {
+            tenths = product.rounded(error > 0 ? .up : .down)
+        }
+        return "\(Int(tenths) / 10).\(Int(tenths) % 10)s"
     }
 }

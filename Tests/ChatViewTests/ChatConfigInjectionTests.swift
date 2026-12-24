@@ -10,7 +10,6 @@
 // (isConfigured == false, no transport); readOnly never builds a transport.
 
 import XCTest
-import Combine
 @testable import ChatView
 
 private final class InjectionTestLogger: ChatLogger {
@@ -36,20 +35,20 @@ private final class FakeConfigSource: ChatContentSource {
         self.config = config
     }
 
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         contentObservers[id] = handler
         handler(content)
-        return AnyCancellable { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
     }
 
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1
         let id = nextID
         configObservers[id] = handler
         handler(config)
-        return AnyCancellable { MainActor.assumeIsolated { self.configObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.configObservers[id] = nil } }
     }
 }
 

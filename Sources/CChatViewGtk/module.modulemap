@@ -1,0 +1,4 @@
+module CChatViewGtk [system] {
+    header "CChatViewGtk.h"
+    export *
+}

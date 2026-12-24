@@ -16,7 +16,11 @@
 // query as a pattern (ICU here, java.util.regex on Android; the common ECMAScript subset behaves the
 // same on both) and is applied field by field, so `^` and `$` bound lines within one field's text.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import RichText
 
 /// Which parts of a transcript a search looks at. Message bodies and the transcript's captions are the
@@ -52,14 +56,23 @@ public enum ChatSearchField: String, Sendable, Codable {
     case output     // a tool call's raw output (the card's monospaced Output block)
 }
 
-/// One hit: the item, the field, the UTF-16 range in that field's displayed text, and a snippet.
+#if os(Linux) || os(Windows)
+/// A range in displayed text, in the units RichText's search gives: Unicode scalars on Linux, as
+/// GtkTextBuffer counts, and UTF-16 on Windows. NSRange on Apple platforms.
+public typealias ChatTextRange = Range<Int>
+#else
+/// A UTF-16 range in displayed text: NSRange, as RichText's search gives. Range<Int> on Linux and Windows.
+public typealias ChatTextRange = NSRange
+#endif
+
+/// One hit: the item, the field, the range in that field's displayed text, and a snippet.
 public struct ChatSearchHit: Equatable, Hashable, Sendable {
     public let itemID: String
     public let field: ChatSearchField
-    public let range: NSRange
+    public let range: ChatTextRange
     public let snippet: String
 
-    public init(itemID: String, field: ChatSearchField, range: NSRange, snippet: String) {
+    public init(itemID: String, field: ChatSearchField, range: ChatTextRange, snippet: String) {
         self.itemID = itemID
         self.field = field
         self.range = range
@@ -91,7 +104,7 @@ public enum ChatSearch {
     static func matches(in items: [ChatItem], query: String, options: RichTextSearchOptions,
                         scope: ChatSearchScope, cache: ChatSearchTextCache?,
                         askedToolCalls: Set<String> = []) -> [ChatSearchHit] {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !query.trimmingWhitespaceAndNewlines().isEmpty else {
             return []
         }
         var hits: [ChatSearchHit] = []
@@ -116,12 +129,11 @@ public enum ChatSearch {
         return hits
     }
 
-    /// The Markdown body as the message's text view renders it. The view draws with RichText's default
-    /// theme and engine, and the two engines render identical text (they differ only in table drawing),
-    /// so this is the string the view's highlight ranges refer to.
+    /// The Markdown body as the message's text view renders it, so this is the string the view's highlight
+    /// ranges refer to. The view draws with RichText's default theme and engine.
     static func renderedText(markdown: String, isToolCall: Bool = false) -> String {
         let document = isToolCall ? ChatVisibleText.document(markdown: markdown) : RichTextDocument(markdown: markdown)
-        return RichTextAttributedString.make(document, theme: .default, engine: .textKit1).string
+        return document.renderedText
     }
 
     /// The (field, displayed text) pairs `scope` covers for `item`, in display order. Empty text is

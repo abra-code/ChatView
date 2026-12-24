@@ -127,13 +127,22 @@ package final class BridgeClientConnection: @unchecked Sendable {
 
     // MARK: - Outbound
 
-    package func send(_ object: [String: Any]) {
+    /// Returns why the message cannot be sent, or nil. On a closed connection it is dropped, and that is nil too.
+    @discardableResult
+    package func send(_ object: [String: Any]) -> ACPConnectionError? {
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
             logger.log("acp-bridge: refusing to send an unserializable message to client \(id)", .error)
-            return
+            return ACPConnectionError(code: nil, message: "the message cannot be written as JSON")
+        }
+        // The client would close the connection over it, reconnect, and ask for the same again.
+        guard data.count <= ACPBridgeProtocol.maximumMessageSize else {
+            logger.log("acp-bridge: refusing to send a message of \(data.count) bytes to client \(id)", .error)
+            return ACPConnectionError(code: nil, message:
+                "the message is longer than \(ACPBridgeProtocol.maximumMessageText)")
         }
         sendRaw(data)
+        return nil
     }
 
     /// Sends bytes that are already a serialized JSON-RPC message. Replay uses this so a
@@ -161,13 +170,19 @@ package final class BridgeClientConnection: @unchecked Sendable {
         guard let value = messageID.value else {
             return
         }
-        send(["jsonrpc": "2.0", "id": value, "result": result])
+        if let failure = send(["jsonrpc": "2.0", "id": value, "result": result]) {
+            sendError(id: messageID, code: -32003, message: "The answer cannot be sent: \(failure.message)")
+        }
     }
 
     package func sendError(id messageID: JSONRPCID, code: Int, message: String) {
         var envelope: [String: Any] = ["jsonrpc": "2.0", "error": ["code": code, "message": message]]
         envelope["id"] = messageID.value ?? NSNull()
-        send(envelope)
+        // An agent's error text or a name the client sent can make it too long, and the request would wait forever.
+        if let failure = send(envelope) {
+            envelope["error"] = ["code": code, "message": "The error cannot be sent: \(failure.message)"]
+            send(envelope)
+        }
     }
 
     package func sendError(id messageID: Any?, code: Int, message: String) {
@@ -198,7 +213,11 @@ package final class BridgeClientConnection: @unchecked Sendable {
                 continuation.resume(throwing: ACPConnectionError(code: nil, message: "client disconnected"))
                 return
             }
-            send(["jsonrpc": "2.0", "id": requestID, "method": method, "params": params])
+            // Not sent, so no answer will come: fail it here, unless a close already did.
+            if let failure = send(["jsonrpc": "2.0", "id": requestID, "method": method, "params": params]),
+               let waiting = lock.withLock({ pending.removeValue(forKey: requestID) }) {
+                waiting.resume(throwing: failure)
+            }
         }
     }
 
@@ -284,7 +303,7 @@ package final class BridgeWebSocketServer: @unchecked Sendable {
                                                      port: NWEndpoint.Port(rawValue: port) ?? .any)
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
-        websocket.maximumMessageSize = 16 * 1024 * 1024
+        websocket.maximumMessageSize = ACPBridgeProtocol.maximumMessageSize
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
 
         let listener = try NWListener(using: parameters)

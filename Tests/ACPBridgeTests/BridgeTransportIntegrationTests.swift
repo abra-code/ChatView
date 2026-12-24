@@ -103,6 +103,24 @@ private final class Events: @unchecked Sendable {
         }
     }
 
+    var recoverableErrors: [String] {
+        all.compactMap {
+            if case .error(let message, let recoverable) = $0, recoverable {
+                return message
+            }
+            return nil
+        }
+    }
+
+    var reconnected: Bool {
+        all.contains {
+            if case .connectionStateChanged(.reconnecting) = $0 {
+                return true
+            }
+            return false
+        }
+    }
+
     func wait(_ description: String, timeout: TimeInterval = 10,
               file: StaticString = #filePath, line: UInt = #line,
               until predicate: () -> Bool) {
@@ -237,6 +255,40 @@ final class BridgeTransportIntegrationTests: XCTestCase {
         // Our own message must not be echoed back into the transcript.
         XCTAssertEqual(events.messageIDs.count, 1, "only the agent's bubble; the user's is the store's")
 
+        await transport.stop()
+    }
+
+    /// A message longer than URLSession's default limit of 1 MB, which used to close the socket on every replay.
+    func testMessageOverOneMegabyteArrivesWithoutAReconnect() async throws {
+        let length = 2_000_000
+        try startBridge(promptBody: """
+              printf '%s' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'
+              /usr/bin/head -c \(length) /dev/zero | /usr/bin/tr '\\0' a
+              printf '%s\\n' '"}}}}'
+              printf '%s\\n' "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
+        """)
+        let (transport, events) = try makeTransport()
+        defer { events.stop() }
+
+        await transport.start()
+        await transport.send(.prompt(text: "a long answer"))
+        events.wait("the turn to end") { events.hasTurnEnd(stopReason: "end_turn") }
+        XCTAssertEqual(events.text.utf8.count, length)
+        XCTAssertFalse(events.reconnected, "the connection must not drop")
+        await transport.stop()
+    }
+
+    func testPromptOverTheLimitIsRefusedWithoutAReconnect() async throws {
+        try startBridge()
+        let (transport, events) = try makeTransport()
+        defer { events.stop() }
+
+        await transport.start()
+        await transport.send(.prompt(text: String(repeating: "a", count: ACPBridgeProtocol.maximumMessageSize)))
+        await transport.send(.prompt(text: "short"))
+        events.wait("the turn to end") { events.hasTurnEnd(stopReason: "end_turn") }
+        XCTAssertEqual(events.recoverableErrors, ["The message is too long to send. The limit is 16 MB."])
+        XCTAssertFalse(events.reconnected, "the connection must not drop")
         await transport.stop()
     }
 

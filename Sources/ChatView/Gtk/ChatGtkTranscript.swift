@@ -1,0 +1,229 @@
+// Sources/ChatView/Gtk/ChatGtkTranscript.swift
+//
+// The scrolling transcript: one row for each item, and the rule for following its end.
+//
+// Every row is built. A GtkListView makes only those near the visible part, but it guesses the height of the others,
+// and with rows of very different heights its scroll bar and its end are far off. 2,000 rows are on screen in about a
+// second.
+//
+// Following: a change of the content or of the window changes the adjustment's bounds ("changed"), and a scroll
+// changes its value ("value-changed"). While the end is followed, a change of the bounds moves to the new end inside
+// the same layout, so no frame shows the old place. A scroll up of any size ends the following, and one down that
+// comes near the end starts it again.
+
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import CChatViewGtk
+
+@MainActor
+final class ChatGtkTranscript {
+    /// The scrolled rows, with the "Jump to latest" button over them (a GtkOverlay).
+    let widget: UnsafeMutablePointer<GtkWidget>
+
+    /// How the rows look. A new look makes every row anew.
+    var look: ChatGtkRowLook {
+        didSet {
+            guard look != oldValue else {
+                return
+            }
+            let items = rows.map(\.item)
+            show([])
+            show(items)
+        }
+    }
+
+    var allowsLink: @MainActor (URL) -> Bool = { _ in true }
+
+    /// Told each time the following starts or ends.
+    var onFollowingChanged: @MainActor (Bool) -> Void = { _ in }
+
+    /// Whether the end is followed. It is at first.
+    private(set) var isFollowing = true
+
+    private(set) var rows: [ChatGtkRow] = []
+    let adjustment: UnsafeMutablePointer<GtkAdjustment>
+    let jumpButton: UnsafeMutablePointer<GtkWidget>
+    private let scrolled: UnsafeMutablePointer<GtkWidget>
+    private let column: UnsafeMutablePointer<GtkBox>
+    /// The place at the last signal, to tell which way a scroll went.
+    private var lastValue = 0.0
+    /// The bounds at the last "changed", to tell a scroll from a move that new bounds caused.
+    private var lastUpper = 0.0
+    private var lastPage = 0.0
+
+    /// Coming this near to the end, going down, starts the following again.
+    private static let nearEnd = 24.0
+
+    init(look: ChatGtkRowLook) {
+        self.look = look
+        ChatGtkStyle.install()
+        let columnWidget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12)!
+        column = columnWidget.cast(to: GtkBox.self)
+        gtk_widget_add_css_class(columnWidget, ChatGtkStyle.transcript)
+        columnWidget.setRole(GTK_ACCESSIBLE_ROLE_LOG)
+
+        scrolled = gtk_scrolled_window_new()!
+        // While it has the focus, Page Up, Page Down, Home, End, and Control with an arrow scroll.
+        gtk_widget_set_focusable(scrolled, 1)
+        gtk_scrolled_window_set_policy(OpaquePointer(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
+        gtk_scrolled_window_set_min_content_height(OpaquePointer(scrolled), 96)
+        gtk_scrolled_window_set_child(OpaquePointer(scrolled), columnWidget)
+        gtk_widget_set_hexpand(scrolled, 1)
+        gtk_widget_set_vexpand(scrolled, 1)
+        adjustment = gtk_scrolled_window_get_vadjustment(OpaquePointer(scrolled))!
+
+        jumpButton = gtk_button_new_from_icon_name("go-bottom-symbolic")!
+        gtk_widget_add_css_class(jumpButton, "circular")
+        gtk_widget_add_css_class(jumpButton, "osd")
+        gtk_widget_set_halign(jumpButton, GTK_ALIGN_END)
+        gtk_widget_set_valign(jumpButton, GTK_ALIGN_END)
+        gtk_widget_set_margin_end(jumpButton, 18)
+        gtk_widget_set_margin_bottom(jumpButton, 12)
+        // A click leaves the keyboard where it is.
+        gtk_widget_set_focus_on_click(jumpButton, 0)
+        gtk_widget_set_tooltip_text(jumpButton, "Jump to latest")
+        jumpButton.setAccessibleLabel("Jump to latest")
+        gtk_widget_set_visible(jumpButton, 0)
+
+        widget = gtk_overlay_new()!
+        gtk_overlay_set_child(OpaquePointer(widget), scrolled)
+        gtk_overlay_add_overlay(OpaquePointer(widget), jumpButton)
+
+        ChatGtkSignals.on(UnsafeMutableRawPointer(adjustment), "changed") { [weak self] in
+            self?.boundsChanged()
+        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(adjustment), "value-changed") { [weak self] in
+            self?.valueChanged()
+        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(jumpButton), "clicked") { [weak self] in
+            self?.follow()
+        }
+    }
+
+    /// Whether the transcript itself, not something in it, has the keyboard.
+    var hasFocus: Bool {
+        gtk_widget_is_focus(scrolled) != 0
+    }
+
+    func takeFocus() {
+        gtk_widget_grab_focus(scrolled)
+    }
+
+    // MARK: - Rows
+
+    /// Shows the items. A row whose item is the same is left alone, one with the same id and kind takes the new item,
+    /// and only the others are made or removed.
+    func show(_ items: [ChatItem]) {
+        var start = 0
+        while start < rows.count, start < items.count, rows[start].item == items[start] {
+            start += 1
+        }
+        var oldEnd = rows.count
+        var newEnd = items.count
+        while oldEnd > start, newEnd > start, rows[oldEnd - 1].item == items[newEnd - 1] {
+            oldEnd -= 1
+            newEnd -= 1
+        }
+        guard oldEnd > start || newEnd > start else {
+            return
+        }
+
+        var reusable: [String: ChatGtkRow] = [:]
+        for row in rows[start..<oldEnd] {
+            // Should two rows have one id, the second is made anew.
+            if reusable[row.item.id] == nil {
+                reusable[row.item.id] = row
+            } else {
+                remove(row)
+            }
+        }
+        var shown: [ChatGtkRow] = []
+        var previous = start > 0 ? rows[start - 1].widget : nil
+        for item in items[start..<newEnd] {
+            let row: ChatGtkRow
+            if let known = reusable[item.id], known.update(item) {
+                reusable[item.id] = nil
+                row = known
+                if gtk_widget_get_prev_sibling(row.widget) != previous {
+                    gtk_box_reorder_child_after(column, row.widget, previous)
+                }
+            } else {
+                row = ChatGtkRow(item, look: look) { [weak self] url in
+                    self?.allowsLink(url) ?? false
+                }
+                gtk_box_insert_child_after(column, row.widget, previous)
+            }
+            shown.append(row)
+            previous = row.widget
+        }
+        for row in reusable.values {
+            remove(row)
+        }
+        rows.replaceSubrange(start..<oldEnd, with: shown)
+    }
+
+    private func remove(_ row: ChatGtkRow) {
+        // GTK gives the focus of a removed widget to the first one it finds, the first message, and scrolls there.
+        if gtk_widget_get_focus_child(row.widget) != nil {
+            takeFocus()
+        }
+        gtk_box_remove(column, row.widget)
+    }
+
+    // MARK: - Following the end
+
+    /// Goes to the end and stays there.
+    func follow() {
+        setFollowing(true)
+        goToEnd()
+    }
+
+    private func goToEnd() {
+        let end = gtk_adjustment_get_upper(adjustment) - gtk_adjustment_get_page_size(adjustment)
+        lastValue = max(end, gtk_adjustment_get_lower(adjustment))
+        gtk_adjustment_set_value(adjustment, lastValue)
+    }
+
+    private func boundsChanged() {
+        lastUpper = gtk_adjustment_get_upper(adjustment)
+        lastPage = gtk_adjustment_get_page_size(adjustment)
+        // A transcript that fits has its end in sight.
+        if lastUpper <= lastPage {
+            setFollowing(true)
+        }
+        if isFollowing {
+            goToEnd()
+        } else {
+            lastValue = gtk_adjustment_get_value(adjustment)
+        }
+    }
+
+    private func valueChanged() {
+        // A shorter content moves the place, and says so before it reports the new bounds. That is not the reader.
+        guard gtk_adjustment_get_upper(adjustment) == lastUpper, gtk_adjustment_get_page_size(adjustment) == lastPage else {
+            return
+        }
+        let value = gtk_adjustment_get_value(adjustment)
+        let moved = value - lastValue
+        lastValue = value
+        if moved < 0 {
+            setFollowing(false)
+        } else if moved > 0 {
+            if lastUpper - lastPage - value <= Self.nearEnd {
+                setFollowing(true)
+            }
+        }
+    }
+
+    private func setFollowing(_ following: Bool) {
+        guard following != isFollowing else {
+            return
+        }
+        isFollowing = following
+        gtk_widget_set_visible(jumpButton, following ? 0 : 1)
+        onFollowingChanged(following)
+    }
+}

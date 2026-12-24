@@ -8,7 +8,6 @@
 // between the injected content and the prime looks exactly like an agent that chose not to
 // condense - full fidelity, no error, just a slower turn nobody attributes to a bug.
 
-import Combine
 import XCTest
 @testable import ChatView
 
@@ -53,15 +52,15 @@ private final class CondenseConfigSource: ChatContentSource {
     private var configObservers: [Int: (Any?) -> Void] = [:]
     private var nextID = 0
     init(config: Any? = nil) { self.config = config }
-    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatContent(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1; let id = nextID
         contentObservers[id] = handler; handler(content)
-        return AnyCancellable { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.contentObservers[id] = nil } }
     }
-    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> AnyCancellable {
+    func observeChatConfig(_ handler: @escaping (Any?) -> Void) -> ChatObservation {
         nextID += 1; let id = nextID
         configObservers[id] = handler; handler(config)
-        return AnyCancellable { MainActor.assumeIsolated { self.configObservers[id] = nil } }
+        return ChatObservation { MainActor.assumeIsolated { self.configObservers[id] = nil } }
     }
 }
 

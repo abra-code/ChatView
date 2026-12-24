@@ -14,8 +14,94 @@
 // this package. Extracted from the ActionUI ActionUIChat add-on, which now wraps this package
 // as its `Chat` element.
 
+// On Linux and Windows the ChatView module holds everything but the SwiftUI view: the model, the configuration,
+// the store, the search and the two scripted transports, over FoundationEssentials only. On Linux it has a GTK 4 view
+// too (Gtk/: ChatGtkView). On Windows a host draws them.
+// On Linux the ChatViewOpenAI and ChatViewACP products are there too, the second with acp-remote only, and with
+// libsoup 3 for the network. Building them needs libsoup's development package, and https and wss need glib-networking
+// when they run. The core needs neither.
+
 import PackageDescription
 
+#if os(Linux) || os(Windows)
+#if os(Linux)
+// GTK 4's C API, for the view. RichText needs GTK as well.
+let viewTargets: [Target] = [.systemLibrary(name: "CChatViewGtk", pkgConfig: "gtk4")]
+let viewDependencies: [Target.Dependency] = ["CChatViewGtk"]
+let otherPlatformsView: [String] = []
+let transportProducts: [Product] = [
+    .library(name: "ChatViewACP", targets: ["ChatViewACP"]),
+    .library(name: "ChatViewOpenAI", targets: ["ChatViewOpenAI"]),
+]
+let transportTargets: [Target] = [
+    // libsoup 3's C API. Linked dynamically.
+    .systemLibrary(name: "CChatViewSoup", path: "Sources/CChatViewSoup", pkgConfig: "libsoup-3.0"),
+    // libsoup on a thread of its own, for the network transports.
+    .target(name: "ChatViewNetwork", dependencies: ["CChatViewSoup"], path: "Sources/Network"),
+    .target(name: "ChatViewACP", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/ACP"),
+    .target(name: "ChatViewOpenAI", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/OpenAI"),
+    // The server for the tests of the two.
+    .target(name: "ChatViewLoopback", dependencies: ["CChatViewSoup"], path: "Tests/Loopback"),
+    .testTarget(
+        name: "ChatViewACPTests",
+        dependencies: ["ChatViewACP", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
+        path: "Tests/ACPTests"
+    ),
+    .testTarget(
+        name: "ChatViewOpenAITests",
+        dependencies: ["ChatViewOpenAI", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
+        path: "Tests/OpenAITests",
+        exclude: [   // over URLSession
+            "OpenAITransportTests.swift",
+            "StubURLProtocol.swift",
+        ]
+    ),
+]
+#else
+let viewTargets: [Target] = []
+let viewDependencies: [Target.Dependency] = []
+let otherPlatformsView = ["Gtk"]   // the Linux view and its tests
+let transportProducts: [Product] = []
+let transportTargets: [Target] = []
+#endif
+
+let package = Package(
+    name: "ChatView",
+    products: [
+        .library(name: "ChatView", targets: ["ChatView"]),
+    ] + transportProducts,
+    dependencies: [
+        // The Markdown parser and the search engine. 0.6.3 adds RichTextDocument.renderedText.
+        .package(url: "https://github.com/abra-code/RichText", from: "0.6.3"),
+    ],
+    targets: [
+        .target(
+            name: "ChatView",
+            dependencies: [.product(name: "RichText", package: "RichText")] + viewDependencies,
+            path: "Sources/ChatView",
+            exclude: [   // the SwiftUI view
+                "ChatDualTranscript.swift",
+                "ChatFindBar.swift",
+                "ChatPermissionCard.swift",
+                "ChatTranscriptScroller.swift",
+                "ChatView.swift",
+                "ChatViewDiagnostics.swift",
+            ] + otherPlatformsView
+        ),
+        .testTarget(
+            name: "ChatViewTests",
+            dependencies: ["ChatView", .product(name: "RichText", package: "RichText")] + viewDependencies,
+            path: "Tests/ChatViewTests",
+            exclude: [   // the view's tests
+                "ChatDualSnapshotTests.swift",
+                "ChatPermissionCardTests.swift",
+                "ChatPermissionTextTests.swift",
+                "ChatTranscriptScrollerTests.swift",
+            ] + otherPlatformsView
+        ),
+    ] + viewTargets + transportTargets
+)
+#else
 let package = Package(
     name: "ChatView",
     platforms: [
@@ -39,8 +125,8 @@ let package = Package(
         // RichText 0.2 adds the find engine, the draw-only highlights and the current-match anchor the
         // transcript find is built on; a host that stays below it has no ChatSearch and no find bar.
         // 0.2.4 adds remoteImages, which ChatConfiguration.remoteImages hands to every RichText it renders.
-        // 0.6.2 is the version ActionUI depends on, so a host of both resolves one RichText.
-        .package(url: "https://github.com/abra-code/RichText", from: "0.6.2"),          // renders message Markdown
+        // 0.6.3 adds RichTextDocument.renderedText, the text ChatSearch searches.
+        .package(url: "https://github.com/abra-code/RichText", from: "0.6.3"),          // renders message Markdown
         // DO NOT COMMIT: local path dependency so an unreleased RichText can be built
         // .package(path: "../RichText"),
         .package(url: "https://github.com/abra-code/DiffView", from: "0.1.0"),          // renders tool-card diffs
@@ -55,7 +141,8 @@ let package = Package(
                 .product(name: "AsyncImageCache", package: "AsyncImageCache"),
                 .product(name: "DiffView", package: "DiffView"),
             ],
-            path: "Sources/ChatView"
+            path: "Sources/ChatView",
+            exclude: ["Gtk"]   // the Linux view
         ),
         // The ACP transport: launches an Agent Client Protocol agent as a subprocess (macOS).
         // Depends on ChatView for the transport contract; registers the `acp` factory.
@@ -84,7 +171,7 @@ let package = Package(
         // re-implementing stdio framing. Every file inside is `#if os(macOS)`.
         .target(name: "ACPBridgeCore", dependencies: ["ChatView", "ChatViewACP"], path: "Sources/ACPBridge"),
         .executableTarget(name: "chatview-acp-bridge", dependencies: ["ACPBridgeCore"], path: "Sources/ACPBridgeCLI"),
-        .testTarget(name: "ChatViewTests", dependencies: ["ChatView"], path: "Tests/ChatViewTests"),
+        .testTarget(name: "ChatViewTests", dependencies: ["ChatView"], path: "Tests/ChatViewTests", exclude: ["Gtk"]),
         // The demo screen is the REFERENCE host implementation of the checkpoint contract, and
         // a non-atomic host is the one failure the design cannot close in code. A
         // reference that is only checked by eye is not a reference, so its persistence is tested.
@@ -95,3 +182,4 @@ let package = Package(
         .testTarget(name: "ChatViewOpenAITests", dependencies: ["ChatViewOpenAI", "ChatView"], path: "Tests/OpenAITests"),
     ]
 )
+#endif

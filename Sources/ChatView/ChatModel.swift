@@ -20,8 +20,11 @@
 // `public` with explicit `public init`s. The render model that never crosses the
 // transport boundary (ChatMessage, ChatItem) stays internal.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
-import CoreGraphics
+#endif
 
 /// The party a transcript item belongs to. A transport maps its own participants
 /// onto these keys; the JSON `roles` map then resolves each key to a side / label
@@ -189,9 +192,9 @@ public struct ChatMessage: Identifiable, Equatable, Sendable, Codable {
 public struct ChatImage: Sendable, Equatable, Codable {
     public let url: URL
     public let alt: String
-    public let pixelSize: CGSize?
+    public let pixelSize: ChatSize?
 
-    public init(url: URL, alt: String = "", pixelSize: CGSize? = nil) {
+    public init(url: URL, alt: String = "", pixelSize: ChatSize? = nil) {
         self.url = url
         self.alt = alt
         self.pixelSize = pixelSize
@@ -209,7 +212,7 @@ public struct ChatImage: Sendable, Equatable, Codable {
         self.alt = try container.decodeIfPresent(String.self, forKey: .alt) ?? ""
         if let width = try container.decodeIfPresent(Double.self, forKey: .pixelWidth),
            let height = try container.decodeIfPresent(Double.self, forKey: .pixelHeight) {
-            self.pixelSize = CGSize(width: width, height: height)
+            self.pixelSize = ChatSize(width: width, height: height)
         } else {
             self.pixelSize = nil
         }
@@ -1121,21 +1124,7 @@ public struct ChatTranscript: Equatable, Sendable, Codable {
         if let transcript = value as? ChatTranscript {
             return transcript
         }
-        let data: Data?
-        switch value {
-        case let string as String:
-            data = string.data(using: .utf8)
-        case let raw as Data:
-            data = raw
-        case let object as [String: Any]:
-            data = try? JSONSerialization.data(withJSONObject: object)
-        default:
-            data = nil
-        }
-        guard let data else {
-            return nil
-        }
-        return try? JSONDecoder().decode(ChatTranscript.self, from: data)
+        return ChatHostValue.decode(ChatTranscript.self, from: value)
     }
 }
 
@@ -1147,21 +1136,7 @@ public extension ChatItem {
         if let item = value as? ChatItem {
             return item
         }
-        let data: Data?
-        switch value {
-        case let string as String:
-            data = string.data(using: .utf8)
-        case let raw as Data:
-            data = raw
-        case let object as [String: Any]:
-            data = try? JSONSerialization.data(withJSONObject: object)
-        default:
-            data = nil
-        }
-        guard let data else {
-            return nil
-        }
-        return try? JSONDecoder().decode(ChatItem.self, from: data)
+        return ChatHostValue.decode(ChatItem.self, from: value)
     }
 }
 

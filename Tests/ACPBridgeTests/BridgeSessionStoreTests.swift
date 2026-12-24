@@ -10,6 +10,7 @@
 import XCTest
 @testable import ACPBridgeCore
 import ChatView
+import ChatViewACP
 
 private final class SilentLogger: ChatLogger, @unchecked Sendable {
     func log(_ message: String, _ level: ChatLogLevel) {}
@@ -36,6 +37,18 @@ private final class Collector: @unchecked Sendable {
         }
     }
 
+    var all: [Data] {
+        lock.withLock { lines }
+    }
+
+    /// The params of each line.
+    var params: [[String: Any]] {
+        all.map {
+            let object = (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+            return (object?["params"] as? [String: Any]) ?? [:]
+        }
+    }
+
     var count: Int {
         lock.withLock { lines.count }
     }
@@ -55,8 +68,10 @@ final class BridgeSessionStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func makeStore(maxEntries: Int = 200_000) -> BridgeSessionStore {
-        BridgeSessionStore(logDirectory: directory, maxLogEntriesPerSession: maxEntries, logger: SilentLogger())
+    private func makeStore(maxEntries: Int = 200_000,
+                           maximumMessageSize: Int = ACPBridgeProtocol.maximumMessageSize) -> BridgeSessionStore {
+        BridgeSessionStore(logDirectory: directory, maxLogEntriesPerSession: maxEntries,
+                           maximumMessageSize: maximumMessageSize, logger: SilentLogger())
     }
 
     // MARK: - One critical section per append
@@ -186,6 +201,132 @@ final class BridgeSessionStoreTests: XCTestCase {
         // tell it from live traffic, and re-serializing could reorder keys.
         XCTAssertEqual(live.count, 1)
         XCTAssertEqual(replayed.count, 1)
+    }
+
+    // MARK: - The message limit
+
+    private func replay(_ store: BridgeSessionStore) throws -> Collector {
+        let collector = Collector()
+        let attached = try store.attach(sessionID: "s1", afterSeq: 0, sink: collector.sink)
+        store.replayAndGoLive(sessionID: "s1", subscriber: attached.subscriber,
+                              afterSeq: 0, throughSeq: attached.snapshot.latestSeq)
+        return collector
+    }
+
+    func testMessageOverTheLimitBecomesANotice() throws {
+        let store = makeStore(maximumMessageSize: 500)
+        store.register(sessionID: "s1")
+        let live = try replay(store)
+        let long = String(repeating: "a", count: 500)
+        store.append(sessionID: "s1", method: "session/update", params: ["update": [
+            "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "completed", "rawOutput": ["text": long],
+        ]])
+        store.append(sessionID: "s1", method: "session/update", params: ["update": [
+            "sessionUpdate": "agent_thought_chunk", "content": ["type": "text", "text": long],
+        ]])
+        store.append(sessionID: "s1", method: "session/update", params: ["update": [
+            "sessionUpdate": "plan", "entries": [["content": long]],
+        ]])
+        store.append(sessionID: "s1", method: "bridge/user_message", params: [
+            "turn": 7, "echoKey": "key", "content": [["type": "text", "text": long]],
+        ])
+        store.append(sessionID: "s1", method: "bridge/turn_ended", params: ["turn": 7, "stopReason": "end_turn"])
+
+        XCTAssertEqual(live.seqs, [1, 2, 3, 4, 5], "the notices take the numbers of what they stand for")
+        XCTAssertTrue(live.all.allSatisfy { $0.count <= 500 })
+        let params = live.params
+        XCTAssertTrue(params.allSatisfy { $0["sessionId"] as? String == "s1" })
+
+        let toolCall = params[0]["update"] as? [String: Any]
+        XCTAssertEqual(toolCall?["toolCallId"] as? String, "call-1")
+        XCTAssertEqual(toolCall?["status"] as? String, "completed", "the call must still complete")
+        XCTAssertNil(toolCall?["rawOutput"])
+        let block = (toolCall?["content"] as? [[String: Any]])?.first?["content"] as? [String: Any]
+        XCTAssertEqual(block?["text"] as? String, BridgeNotice.text)
+
+        let thought = params[1]["update"] as? [String: Any]
+        XCTAssertEqual(thought?["sessionUpdate"] as? String, "agent_thought_chunk")
+        XCTAssertEqual((thought?["content"] as? [String: Any])?["text"] as? String, BridgeNotice.text)
+        XCTAssertEqual((params[2]["update"] as? [String: Any])?["sessionUpdate"] as? String, "agent_message_chunk")
+
+        XCTAssertEqual(params[3]["echoKey"] as? String, "key", "the sender must still know its own prompt")
+        XCTAssertEqual(params[3]["turn"] as? Int, 7)
+        XCTAssertEqual((params[3]["content"] as? [[String: Any]])?.first?["text"] as? String, BridgeNotice.text)
+        XCTAssertEqual(params[4]["stopReason"] as? String, "end_turn")
+
+        XCTAssertEqual(try replay(store).all, live.all, "the replay sends what a live client got")
+    }
+
+    func testNoticeKeepsWhyATurnOrASessionEnded() throws {
+        let store = makeStore(maximumMessageSize: 500)
+        store.register(sessionID: "s1")
+        let long = String(repeating: "a", count: 500)
+        let entries: [(method: String, params: [String: String])] = [
+            ("bridge/turn_ended", ["stopReason": "error"]),
+            ("bridge/permission_resolved", ["requestKey": "perm-1", "outcome": "timeout", "optionId": "deny"]),
+            ("bridge/session_ended", ["reason": "agent_exit"]),
+        ]
+        for entry in entries {
+            store.append(sessionID: "s1", method: entry.method, params: entry.params.merging(["detail": long]) { $1 })
+        }
+        let sent = try replay(store).params
+        XCTAssertEqual(sent.count, entries.count)
+        for (params, entry) in zip(sent, entries) {
+            for (key, value) in entry.params {
+                XCTAssertEqual(params[key] as? String, value, "\(entry.method) \(key)")
+            }
+            XCTAssertNil(params["detail"])
+        }
+    }
+
+    func testMessageAtTheLimitIsUnchanged() throws {
+        let params: [String: Any] = ["update": ["sessionUpdate": "agent_message_chunk",
+                                                "content": ["type": "text", "text": "some text"]]]
+        let probe = makeStore()
+        probe.register(sessionID: "s1")
+        let size = try XCTUnwrap(probe.append(sessionID: "s1", method: "session/update", params: params)).line.count
+
+        for (limit, isNotice) in [(size, false), (size - 1, true)] {
+            let store = makeStore(maximumMessageSize: limit)
+            store.register(sessionID: "s1")
+            let line = try XCTUnwrap(store.append(sessionID: "s1", method: "session/update", params: params)).line
+            XCTAssertEqual(line.count != size, isNotice, "\(limit)")
+        }
+    }
+
+    func testLongLineOfAnOlderLogIsReplayedAsANotice() throws {
+        let earlier = makeStore()
+        earlier.register(sessionID: "s1")
+        let long = String(repeating: "a", count: 500)
+        for text in ["one", long, "three"] {
+            earlier.append(sessionID: "s1", method: "session/update", params: [
+                "update": ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": text]],
+            ])
+        }
+        earlier.closeAll()
+
+        let store = makeStore(maximumMessageSize: 500)
+        store.loadFromDisk()
+        let replayed = try replay(store)
+        XCTAssertEqual(replayed.seqs, [1, 2, 3])
+        XCTAssertEqual(replayed.params.map { (($0["update"] as? [String: Any])?["content"] as? [String: Any])?["text"] as? String },
+                       ["one", BridgeNotice.text, "three"])
+    }
+
+    func testPermissionRequestOverTheLimitKeepsItsQuestion() throws {
+        let options = [["optionId": "allow", "name": "Allow", "kind": "allow_once"]]
+        let toolCall: [String: Any] = ["toolCallId": "call-1", "title": "Write a file", "kind": "edit",
+                                       "rawInput": ["text": String(repeating: "a", count: 1000)]]
+        let params: [String: Any] = ["sessionId": "s1", "requestKey": "perm-1", "options": options, "toolCall": toolCall]
+        XCTAssertNil(BridgeNotice.replacing(permission: params), "within the limit")
+
+        let short = try XCTUnwrap(BridgeNotice.replacing(permission: params, limit: 1000))
+        XCTAssertEqual(short["requestKey"] as? String, "perm-1")
+        XCTAssertEqual(short["options"] as? [[String: String]], options)
+        let call = try XCTUnwrap(short["toolCall"] as? [String: Any])
+        XCTAssertEqual(call["title"] as? String, "Write a file")
+        XCTAssertNil(call["rawInput"])
+        XCTAssertNotNil(call["content"], "the card must say that something is missing")
     }
 
     func testAttachUnknownSessionThrows() {

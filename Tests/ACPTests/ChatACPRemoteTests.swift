@@ -28,6 +28,19 @@ private final class Counter: @unchecked Sendable {
     }
 }
 
+private final class ACPRemoteResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: String?
+
+    func set(_ text: String) {
+        lock.withLock { stored = text }
+    }
+
+    var text: String? {
+        lock.withLock { stored }
+    }
+}
+
 private final class RemoteTestLogger: ChatLogger, @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
@@ -167,6 +180,15 @@ private final class ScriptedSocketFactory: ACPRemoteSocketFactory, @unchecked Se
     func socket(_ index: Int) -> ScriptedSocket? {
         let all = sockets
         return index < all.count ? all[index] : nil
+    }
+}
+
+final class ACPRemoteSecondsTextTests: XCTestCase {
+    func testWholeAndFractionalSeconds() {
+        for (seconds, text) in [(15, "15s"), (2.5, "2.5s"), (0.25, "0.2s"), (0.35, "0.3s"), (0.75, "0.8s"), (0.04, "0.0s"),
+                                (0.96, "1.0s"), (86_399.95, "86399.9s"), (59.99, "60.0s")] as [(TimeInterval, String)] {
+            XCTAssertEqual(ACPRemoteTransport.secondsText(seconds), text)
+        }
     }
 }
 
@@ -422,6 +444,90 @@ final class ChatACPRemoteConnectionTests: XCTestCase {
         }
     }
 
+    /// What a request ends with: "answered", or the message of its error. nil when it still waits after a second.
+    private func outcome(of connection: ACPRemoteConnection, _ method: String, _ params: [String: Any]) async throws -> String? {
+        let parameters = ACPRemoteBox(params)
+        let result = ACPRemoteResult()
+        Task {
+            do {
+                _ = try await connection.request(method, parameters.value)
+                result.set("answered")
+            } catch {
+                result.set((error as? ACPRemoteError)?.message ?? "\(error)")
+            }
+        }
+        for _ in 0..<100 where result.text == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return result.text
+    }
+
+    func testRequestThatJSONCannotHoldFailsInsteadOfWaiting() async throws {
+        let socket = ScriptedSocket()
+        let connection = makeConnection(socket: socket)
+        let outcome = try await outcome(of: connection, "session/prompt", ["value": Double.nan])
+        XCTAssertEqual(outcome, "The message cannot be written as JSON")
+        XCTAssertFalse(connection.isClosed)
+        connection.close()
+    }
+
+    func testRequestOverTheLimitIsRefusedAndTheConnectionStays() async throws {
+        let socket = ScriptedSocket()
+        socket.onSend = { socket, message in
+            socket.deliver(["jsonrpc": "2.0", "id": message["id"] ?? 0, "result": ["turn": 1]])
+        }
+        let connection = makeConnection(socket: socket)
+        // The text around the prompt, for the request ids 1 to 3, which have the same length.
+        let overhead = #"{"id":1,"jsonrpc":"2.0","method":"prompt","params":{"text":""}}"#.utf8.count
+        let most = ACPBridgeProtocol.maximumMessageSize - overhead
+        let fits = try await outcome(of: connection, "prompt", ["text": String(repeating: "a", count: most)])
+        XCTAssertEqual(fits, "answered")
+        let over = try await outcome(of: connection, "prompt", ["text": String(repeating: "a", count: most + 1)])
+        XCTAssertEqual(over, "The message is too long to send. The limit is 16 MB.")
+        XCTAssertEqual(socket.sentFrames.count, 1, "the long message must not reach the socket")
+        let next = try await outcome(of: connection, "prompt", ["text": "short"])
+        XCTAssertEqual(next, "answered")
+        connection.close()
+    }
+
+    func testAnswerThatNestsTooDeepEndsItsRequest() async throws {
+        let deep = String(repeating: "[", count: 100) + String(repeating: "]", count: 100)
+        let socket = ScriptedSocket()
+        socket.onSend = { socket, message in
+            socket.deliverRaw(#"{"jsonrpc":"2.0","id":\#(message["id"] ?? 0),"result":{"value":\#(deep)}}"#)
+        }
+        let connection = makeConnection(socket: socket)
+        let result = try await outcome(of: connection, "bridge/sessions", [:])
+        #if canImport(Darwin)
+        XCTAssertEqual(result, "answered", "Foundation reads 100 levels")
+        #else
+        XCTAssertEqual(result, "The answer from the agent bridge cannot be read")
+        #endif
+        connection.close()
+    }
+
+    func testUnreadableAnswerFailsOnlyItsRequest() async throws {
+        // What the connection does with an unreadable message, tried directly: Foundation reads the one above.
+        let socket = ScriptedSocket()
+        let connection = makeConnection(socket: socket)
+        socket.onSend = { [weak connection] _, message in
+            let id = message["id"] as? Int ?? 0
+            connection?.failRequest(answeredBy: "not JSON")
+            connection?.failRequest(answeredBy: #"{"id":\#(id),"method":"session/request_permission"}"#)
+            connection?.failRequest(answeredBy: #"{"id":\#(id + 1),"result":{}}"#)
+            if message["method"] as? String == "bridge/sessions" {
+                connection?.failRequest(answeredBy: #"{"id":\#(id),"result":{}}"#)
+            } else {
+                socket.deliver(["jsonrpc": "2.0", "id": id, "result": [:] as [String: Any]])
+            }
+        }
+        let other = try await outcome(of: connection, "session/new", [:])
+        XCTAssertEqual(other, "answered")
+        let unreadable = try await outcome(of: connection, "bridge/sessions", [:])
+        XCTAssertEqual(unreadable, "The answer from the agent bridge cannot be read")
+        connection.close()
+    }
+
     func testNotificationsReachTheHandler() {
         let socket = ScriptedSocket()
         let box = RemoteTestLogger()
@@ -543,15 +649,33 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         XCTAssertThrowsError(try make(["url": "http://mac.local/acp"]), "only ws/wss are transports here")
     }
 
-    func testPrivateHostClassification() {
-        for host in ["127.0.0.1", "localhost", "mac.local", "10.0.0.5", "192.168.1.2",
-                     "172.16.0.1", "172.31.255.255", "169.254.1.1", "100.64.0.1"] {
-            XCTAssertTrue(ACPRemoteTransport.isPrivateHost(host), "\(host) should be private")
-        }
-        for host in ["example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", ""] {
-            XCTAssertFalse(ACPRemoteTransport.isPrivateHost(host), "\(host) should NOT be private")
+    func testRefusedAddressIsNotShown() {
+        for url in ["ws://user:s3cret@[broken/acp?key=s3cret", "s3cret", "s3cret:pass@mac.local", "http://user:s3cret@mac.local/acp",
+                    "ws://user:s3cret@public.example/acp?key=s3cret"] {
+            XCTAssertThrowsError(try ACPRemoteTransport(config: ChatTransportConfig(settings: ["url": url]),
+                                                        logger: RemoteTestLogger()), url) { error in
+                XCTAssertFalse("\(error)".contains("s3cret"), "\(error)")
+            }
         }
     }
+
+    #if canImport(Darwin)
+    func testConnectionErrorDoesNotShowTheAddress() async throws {
+        // Port 1 refuses the connection.
+        let transport = try ACPRemoteTransport(
+            config: ChatTransportConfig(settings: ["url": "ws://user:s3cret@127.0.0.1:1/acp?key=s3cret", "token": "s3cret"]),
+            logger: RemoteTestLogger())
+        await transport.start()
+        await transport.stop()
+        var errors: [String] = []
+        for await case .error(let message, _) in transport.events {
+            errors.append(message)
+        }
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertFalse(errors.first?.contains("s3cret") ?? true, errors.first ?? "")
+        XCTAssertFalse(errors.first?.contains("UserInfo") ?? true, errors.first ?? "")
+    }
+    #endif
 
     func testHandshakeTimeoutDefaultAndClamping() throws {
         let bridge = ScriptedBridge()
@@ -866,22 +990,6 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         XCTAssertTrue(collector.log.contains { $0.contains("timed out") },
                       "a returning user must see why the request is gone, not a silent disappearance")
         await transport.stop()
-    }
-
-    func testPrivateHostRejectsSpoofedAndMalformedNames() {
-        // The gate that decides whether an RCE token may travel in cleartext must fail closed.
-        // Splitting on "." and keeping only the numeric labels made every one of these look
-        // private, which handed the token to whoever registered the name.
-        for host in ["127.0.0.1.evil.com", "10.0.0.1.attacker.example", "100.64.0.1.evil.net",
-                     "a.10.b.0.c.0.d.1.evil.com", "0177.0.0.1", "10.0.0",
-                     "10.0.0.1.2", "127.0.0.01", "10.0.0.256", "192.168.1.evil"] {
-            XCTAssertFalse(ACPRemoteTransport.isPrivateHost(host), "\(host) must NOT count as private")
-        }
-        // A trailing root dot is the fully-qualified spelling of the same name, not a trick.
-        for host in ["127.0.0.1", "127.0.0.1.", "10.0.0.5", "mac.local.",
-                     "::1", "fd00::1", "fe80::1%en0"] {
-            XCTAssertTrue(ACPRemoteTransport.isPrivateHost(host), "\(host) should be private")
-        }
     }
 
     func testSpoofedHostIsRefusedByTheFactory() {

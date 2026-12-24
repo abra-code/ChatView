@@ -15,8 +15,11 @@
 // `@unchecked Sendable`: all mutable state is guarded by `lock`; the AsyncStream
 // continuation is safe to yield from any context.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
-import CoreGraphics
+#endif
 
 final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
@@ -29,7 +32,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
     private let scenario: String            // "people" | "group"
     private let stepDelay: UInt64           // ns between scripted beats (0 in tests)
-    private let lock = NSLock()
+    private let lock = ChatLock()
     private var replyCounter = 0            // peer / generated / own server ids (peer-N, srv-N)
     private var tasks: [Task<Void, Never>] = []
 
@@ -152,7 +155,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
     }
 
     private func scriptedReply(to text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingWhitespaceAndNewlines()
         if trimmed.lowercased().contains("?") {
             return "Good question - let me check and get back to you."
         }
@@ -298,7 +301,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
 
     // A stable clock for the scripted timestamps: a fixed "now" so the seeded conversation is
     // deterministic (the demo shows dated day separators; tests get reproducible times).
-    private static let base: Date = ISO8601DateFormatter().date(from: "2026-07-10T15:00:00Z")!
+    private static let base: Date = ChatTimestamp.parse("2026-07-10T15:00:00Z")!
 
     private static func stamp(daysAgo: Int = 0, minute: Int = 0, minutesAgo: Int? = nil) -> String {
         let seconds: TimeInterval
@@ -308,12 +311,6 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
             seconds = -Double(daysAgo) * 86_400 + Double(minute) * 60
         }
         let date = base.addingTimeInterval(seconds)
-        return isoFormatter.string(from: date)
+        return ChatTimestamp.format(date)
     }
-
-    nonisolated(unsafe) private static let isoFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
 }

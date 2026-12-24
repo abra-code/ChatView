@@ -17,6 +17,7 @@
 
 import Foundation
 import ChatView
+import ChatViewACP
 
 /// Where a session's live traffic goes. One per attached client connection.
 package typealias BridgeEventSink = @Sendable (Data) -> Void
@@ -126,6 +127,7 @@ package final class BridgeSessionStore: @unchecked Sendable {
 
     private let logDirectory: URL
     private let maxLogEntriesPerSession: Int
+    private let maximumMessageSize: Int
     private let logger: any ChatLogger
 
     /// Force-ending a session because its log hit the cap has to happen OUTSIDE the append
@@ -139,9 +141,11 @@ package final class BridgeSessionStore: @unchecked Sendable {
 
     package init(logDirectory: URL,
                  maxLogEntriesPerSession: Int,
+                 maximumMessageSize: Int = ACPBridgeProtocol.maximumMessageSize,
                  logger: any ChatLogger) {
         self.logDirectory = logDirectory
         self.maxLogEntriesPerSession = maxLogEntriesPerSession
+        self.maximumMessageSize = maximumMessageSize
         self.logger = logger
     }
 
@@ -333,7 +337,8 @@ package final class BridgeSessionStore: @unchecked Sendable {
         stamped["seq"] = seq
         let envelope: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": stamped]
         guard JSONSerialization.isValidJSONObject(envelope),
-              let data = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]) else {
+              let full = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]),
+              let data = withinLimit(full, sessionID: sessionID) else {
             // Do not burn a seq on a payload we cannot serialize: a client detecting loss by a
             // sequence gap would false-positive forever after.
             logger.log("acp-bridge: dropping unserializable '\(method)' for session '\(sessionID)'", .error)
@@ -367,6 +372,20 @@ package final class BridgeSessionStore: @unchecked Sendable {
         }
 
         return AppendResult(seq: seq, line: data, overflowed: seq >= maxLogEntriesPerSession)
+    }
+
+    /// `line`, or what stands for it when it is over the limit. A client closes the connection over a longer message
+    /// and asks for it again after each reconnect, so its session would never get past it.
+    private func withinLimit(_ line: Data, sessionID: String) -> Data? {
+        guard line.count > maximumMessageSize else {
+            return line
+        }
+        logger.log("acp-bridge: a message of \(line.count) bytes for session '\(sessionID)' is over the limit; "
+                   + "clients get a notice instead", .warning)
+        guard let envelope = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            return nil
+        }
+        return try? JSONSerialization.data(withJSONObject: BridgeNotice.replacing(envelope), options: [.sortedKeys])
     }
 
     // MARK: - Attach and replay
@@ -408,7 +427,10 @@ package final class BridgeSessionStore: @unchecked Sendable {
                 guard seq > afterSeq, seq <= throughSeq else {
                     return
                 }
-                sink(line)
+                // A log from an earlier version can hold a longer line.
+                if let line = withinLimit(line, sessionID: sessionID) {
+                    sink(line)
+                }
                 replayedThrough = max(replayedThrough, seq)
             }
         }
