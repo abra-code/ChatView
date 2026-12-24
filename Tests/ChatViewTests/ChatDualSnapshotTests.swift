@@ -1,8 +1,8 @@
 // Tests/ChatViewTests/ChatDualSnapshotTests.swift
 //
-// A developer snapshot harness (NOT a CI assertion): renders a synthesized dual-alignment
+// Where a failure is shown in a run, and a developer snapshot harness (NOT a CI assertion): it renders a synthesized dual-alignment
 // transcript to a PNG via ImageRenderer, for eyeballing the layout without the
-// local-p2p transport. Gated on the CHAT_SNAPSHOT env var so a normal test run
+// local-p2p transport. The harness is gated on the CHAT_SNAPSHOT env var so a normal test run
 // skips it. Run with: CHAT_SNAPSHOT=<dir> swift test --filter ChatDualSnapshotTests
 
 import XCTest
@@ -14,6 +14,31 @@ final class ChatDualSnapshotTests: XCTestCase {
 
     private final class SnapLogger: ChatLogger {
         func log(_ message: String, _ level: ChatLogLevel) {}
+    }
+
+    /// The height of a message row, as the text of a status cannot be read from it.
+    private func height(_ status: MessageStatus?, isLast: Bool, isShown: Bool = true) throws -> CGFloat {
+        let message = ChatMessage(id: "m", role: .local, text: "hi", isStreaming: false, status: status)
+        let row = DualRowContext(id: "m", item: .message(message),
+                                 info: ChatTranscriptLayout.Info(isFirstInRun: true, isLastInRun: isLast, startsNewDay: false),
+                                 isSelf: true, senderName: nil, avatarURL: nil, timestamp: nil)
+        let config = ChatConfiguration(dictionary: ["appearance": ["alignment": "dual", "showDeliveryStatus": isShown]],
+                                       logger: SnapLogger())
+        let view = DualTranscriptRow(ctx: row, config: config, maxBubbleWidth: 300, showsSenderNames: true,
+                                     actions: DualRowActions(canReply: false, canEdit: false, canDelete: false, canReact: false),
+                                     highlighted: false, audio: ChatAudioController(), onResend: { _ in }).frame(width: 460)
+        return CGFloat(try XCTUnwrap(ImageRenderer(content: view).cgImage).height)
+    }
+
+    func testAFailureIsShownUnderItsOwnMessageAnywhereInARun() throws {
+        let plain = try height(nil, isLast: false)
+        for status in [MessageStatus.sending, .sent, .delivered, .read] {
+            XCTAssertEqual(try height(status, isLast: false), plain, "\(status) stays under the last message")
+            XCTAssertGreaterThan(try height(status, isLast: true), plain)
+        }
+        XCTAssertGreaterThan(try height(.failed, isLast: false), plain)
+        XCTAssertGreaterThan(try height(.failed, isLast: true), plain)
+        XCTAssertEqual(try height(.failed, isLast: false, isShown: false), plain)
     }
 
     func testRenderDualTranscriptSnapshot() throws {
@@ -60,6 +85,10 @@ final class ChatDualSnapshotTests: XCTestCase {
                 isSelf: false, name: "Alex", time: "2026-07-10T10:18:00Z"),
             ctx("m6", msg("m6", .local, "", time: "2026-07-10T10:19:00Z", status: .failed),
                 isSelf: true, name: nil, time: "2026-07-10T10:19:00Z"),
+            ctx("m8", msg("m8", .local, "This one was not sent.", time: "2026-07-10T10:19:10Z", status: .failed),
+                isSelf: true, name: nil, time: "2026-07-10T10:19:10Z", last: false),
+            ctx("m9", msg("m9", .local, "This one was.", time: "2026-07-10T10:19:20Z", status: .delivered),
+                isSelf: true, name: nil, time: "2026-07-10T10:19:20Z", first: false),
             ctx("m7", msg("m7", .remote, "", name: "Alex", time: "2026-07-10T10:20:00Z", deleted: true),
                 isSelf: false, name: "Alex", time: "2026-07-10T10:20:00Z"),
             ctx("ev1", .memberEvent(MemberEvent(id: "ev1", kind: .joined, subjectName: "Sam")),

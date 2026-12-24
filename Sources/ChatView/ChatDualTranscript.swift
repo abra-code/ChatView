@@ -8,7 +8,8 @@
 //   - a sender-name label above the FIRST message of a run (groups / showRoleLabels),
 //   - an avatar (or initials disc) beside the LAST message of an incoming run,
 //   - a timestamp caption (+ an "(edited)" badge) below the LAST message of a run,
-//   - a delivery-status caption under the last OWN message of a run (Failed -> tap to retry),
+//   - a delivery-status caption under the last OWN message of a run, and under each one that has failed
+//     (Failed -> tap to retry),
 //   - a "Message deleted" tombstone, and a quoted-excerpt block for a reply.
 // Member/call/file/voice rows and the reaction chips / interactive reply-quote are later stages.
 
@@ -171,6 +172,10 @@ private struct DualMessageRow: View {
             if isLastInRun {
                 captionRow
                     .padding(.leading, contentIndent)
+            } else if isSelf, message.status == .failed {
+                // The status of the last message says nothing about this one, and only here can it be sent again.
+                deliveryStatus
+                    .padding(.horizontal, 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: isSelf ? .trailing : .leading)
@@ -276,9 +281,7 @@ private struct DualMessageRow: View {
                 if let timeText {
                     Text(timeText).font(.caption2).foregroundStyle(.secondary)
                 }
-                if config.showDeliveryStatus, let status = message.status {
-                    DeliveryStatusCaption(status: status) { onResend(message.id) }
-                }
+                deliveryStatus
             }
             .padding(.horizontal, 4)
         } else if let timeText {
@@ -286,6 +289,13 @@ private struct DualMessageRow: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var deliveryStatus: some View {
+        if config.showDeliveryStatus, let status = message.status {
+            DeliveryStatusCaption(status: status) { onResend(message.id) }
         }
     }
 

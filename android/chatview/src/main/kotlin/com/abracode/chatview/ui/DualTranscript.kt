@@ -198,7 +198,7 @@ private val REACTION_INSET = REACTION_RISE + 2.dp
 /**
  * The leading / trailing bubble skeleton. A sender label (first of an incoming run) sits above a bottom-aligned
  * avatar + bubble row - the avatar meets the bubble's BOTTOM edge, never sinking to the reactions / caption below
- * it - and the caption (last of a run) sits underneath, indented to line up with the bubble. A reaction, when
+ * it - and the caption sits underneath, indented to line up with the bubble. A reaction, when
  * present, overlays the bubble's top-OUTER corner (Apple-style), decoupled from the bottom caption stack so it
  * never collides with the time / delivery status (which live on the inner / trailing side of an own message).
  */
@@ -278,7 +278,7 @@ private fun DualRowScaffold(
                 Spacer(Modifier.weight(1f, fill = false).widthIn(min = 40.dp))
             }
         }
-        if (info.isLastInRun && caption != null) {
+        if (caption != null) {
             Box(
                 modifier = Modifier.fillMaxWidth().padding(start = contentIndent),
                 contentAlignment = if (isSelf) Alignment.CenterEnd else Alignment.CenterStart,
@@ -301,7 +301,14 @@ private fun DualMessageRow(ctx: DualRowContext, actions: DualRowActions, msg: Ch
         } else {
             null
         },
-        caption = { MessageCaption(actions, msg, ctx.isSelf) },
+        caption = when {
+            ctx.info.isLastInRun -> { { MessageCaption(actions, msg, ctx.isSelf) } }
+            // The status of the last message says nothing about this one, and only here can it be sent again.
+            ctx.isSelf && msg.status == MessageStatus.FAILED && actions.config.showDeliveryStatus -> {
+                { Box(Modifier.padding(horizontal = 4.dp)) { DeliveryStatusCaption(MessageStatus.FAILED, msg.id, actions) } }
+            }
+            else -> null
+        },
     ) {
         MessageBubble(ctx, actions, msg, highlighted, find)
     }

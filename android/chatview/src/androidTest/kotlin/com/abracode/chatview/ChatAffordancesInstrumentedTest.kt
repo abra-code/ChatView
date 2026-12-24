@@ -15,6 +15,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 class ChatAffordancesInstrumentedTest {
 
@@ -58,7 +60,12 @@ class ChatAffordancesInstrumentedTest {
             script.forEach { channel.trySend(it) }
         }
 
-        override suspend fun send(command: ChatCommand) { }
+        val resent = CopyOnWriteArrayList<String>()
+
+        override suspend fun send(command: ChatCommand) {
+            if (command is ChatCommand.ResendMessage) resent.add(command.itemID)
+        }
+
         override suspend fun stop() { channel.close() }
     }
 
@@ -146,6 +153,45 @@ class ChatAffordancesInstrumentedTest {
         rule.onNodeWithText("Edit").assertIsDisplayed()
         rule.onNodeWithText("Delete").assertIsDisplayed()
         rule.onNodeWithText("Copy").assertIsDisplayed()
+    }
+
+    /** The other states are shown under the last message of the run only. */
+    @Test
+    fun aFailureIsShownUnderItsOwnMessageInARun() {
+        fun own(id: String, status: MessageStatus, second: Int) = ChatEvent.MessageReceived(
+            ChatMessage(
+                id = id, role = ChatRole.LOCAL, text = "text $id", timestamp = "2026-07-10T10:19:0${second}Z", status = status,
+            ),
+        )
+        val transport = ScriptedTransport(
+            listOf(
+                own("m1", MessageStatus.FAILED, 1),
+                own("m2", MessageStatus.SENT, 2),
+                own("m3", MessageStatus.DELIVERED, 3),
+            ),
+        )
+        ChatTransportRegistry.shared.register("failed-in-run") { _, _ -> transport }
+        val cfg = ChatConfiguration.fromJson(
+            buildJsonObject { putJsonObject("appearance") { put("alignment", "dual") } },
+            ConsoleChatLogger(),
+        )
+        rule.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) {
+                    ChatView(configuration = cfg, contentSource = FixedConfigSource(buildJsonObject { put("protocol", "failed-in-run") }))
+                }
+            }
+        }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Delivered").fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithText("Sent").assertDoesNotExist()
+        val failure = rule.onNodeWithText("Failed - tap to retry").assertIsDisplayed()
+        val top = failure.fetchSemanticsNode().boundsInRoot.top
+        fun topOf(text: String) = rule.onNodeWithText(text, substring = true).fetchSemanticsNode().boundsInRoot.top
+        assertTrue("under the first message", top > topOf("text m1") && top < topOf("text m2"))
+
+        failure.performClick()
+        rule.waitUntil(5_000) { transport.resent.toList() == listOf("m1") }
+        rule.onNodeWithText("Failed - tap to retry").assertDoesNotExist()
     }
 
     @Test
