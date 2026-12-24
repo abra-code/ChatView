@@ -8,6 +8,7 @@ package com.abracode.chatview.acp
 // rather than from the Swift bridge, which is what makes it a conformance check rather than a mirror.
 
 import com.abracode.chatview.ChatCommand
+import com.abracode.chatview.ChatEvent
 import com.abracode.chatview.ChatTransportConfig
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -150,6 +151,38 @@ class AcpRemoteTransportTest {
         // Rejected by the parser that will connect it, at construction, rather than thrown out of start().
         assertTrue("a port no URL can carry", make("url" to "ws://127.0.0.1:99999/acp").isFailure)
         assertTrue(make("url" to "not a url at all").isFailure)
+    }
+
+    @Test
+    fun aRefusedAddressIsNotShown() {
+        for (url in listOf(
+            "ws://user:s3cret@[broken/acp?key=s3cret", "s3cret", "s3cret:pass@mac.local", "s3cret://mac.local",
+            "http://user:s3cret@mac.local/acp", "ws://user:s3cret@public.example/acp?key=s3cret",
+        )) {
+            val config = ChatTransportConfig(settings = buildJsonObject { put("url", url) })
+            val error = runCatching { AcpRemoteTransport(config, RecordingLogger()) }.exceptionOrNull()
+            assertTrue(url, error is AcpRemoteError)
+            assertFalse("$error", "$error".contains("s3cret"))
+        }
+    }
+
+    @Test
+    fun aConnectionErrorDoesNotShowTheAddress() {
+        // Port 1 refuses the connection.
+        val settings = buildJsonObject {
+            put("url", "ws://user:s3cret@127.0.0.1:1/acp?key=s3cret")
+            put("token", "s3cret")
+        }
+        val logger = RecordingLogger()
+        val transport = AcpRemoteTransport(ChatTransportConfig(settings = settings), logger)
+        val collector = EventCollector()
+        collector.start(transport)
+        runBlocking { transport.start() }
+        collector.waitFor("the error") { collector.events().any { it is ChatEvent.Error } }
+        runBlocking { transport.stop() }
+        collector.stop()
+        val shown = collector.events().toString() + logger.all()
+        assertFalse(shown, shown.contains("s3cret"))
     }
 
     @Test

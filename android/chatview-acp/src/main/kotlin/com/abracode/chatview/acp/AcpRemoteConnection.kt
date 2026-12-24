@@ -36,6 +36,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.utf8Size
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -220,7 +221,7 @@ class AcpRemoteConnection(
             // would grow for the connection's life. Closing the socket remains the way a watchdog ends a wait,
             // and close() fails every remaining waiter.
             continuation.invokeOnCancellation { synchronized(lock) { pending.remove(requestID) } }
-            send(
+            val failure = send(
                 buildJsonObject {
                     put("jsonrpc", "2.0")
                     put("id", requestID)
@@ -228,6 +229,10 @@ class AcpRemoteConnection(
                     put("params", params)
                 },
             )
+            // Not sent, so no answer will come: fail it here, unless a close already did.
+            if (failure != null && synchronized(lock) { pending.remove(requestID) } != null) {
+                continuation.resumeWithException(failure)
+            }
         }
     }
 
@@ -241,13 +246,21 @@ class AcpRemoteConnection(
         )
     }
 
-    private fun send(message: JsonObject) {
+    /** Returns why the message cannot be sent, or null. On a closed connection it is dropped, and that is null too. */
+    private fun send(message: JsonObject): AcpRemoteError? {
         val text = runCatching { Json.encodeToString(JsonObject.serializer(), message) }.getOrElse {
             logger.log("acp-remote: refusing to send an unserializable message", ChatLogLevel.ERROR)
-            return
+            return AcpRemoteError(null, "The message cannot be written as JSON")
+        }
+        // The bridge, or OkHttp before it, would close the connection over it, and the error does not say why.
+        val size = text.utf8Size()
+        if (size > MAXIMUM_MESSAGE_SIZE) {
+            logger.log("acp-remote: refusing to send a message of $size bytes", ChatLogLevel.ERROR)
+            return AcpRemoteError(null, "The message is too long to send. The limit is ${MAXIMUM_MESSAGE_SIZE / (1024 * 1024)} MB.")
         }
         val socket = synchronized(lock) { if (closed) null else socket }
         socket?.send(text)
+        return null
     }
 
     /**
@@ -283,4 +296,9 @@ class AcpRemoteConnection(
 
     val isClosed: Boolean
         get() = synchronized(lock) { closed }
+
+    internal companion object {
+        /** The largest message either end takes, in bytes. A longer one closes the connection. */
+        const val MAXIMUM_MESSAGE_SIZE = 16 * 1024 * 1024
+    }
 }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -281,5 +282,40 @@ class AcpRemoteConnectionTest {
         // Keep the connection referenced so the test reads as a round trip, not a fire-and-forget.
         assertFalse(connection.isClosed)
         delay(0)
+    }
+
+    /** What a request ends with: "answered", or the text of its error. Fails when it still waits. */
+    private suspend fun outcome(connection: AcpRemoteConnection, text: String): String = withTimeout(1000) {
+        try {
+            connection.request("prompt", buildJsonObject { put("text", text) })
+            "answered"
+        } catch (error: AcpRemoteError) {
+            error.message
+        }
+    }
+
+    @Test
+    fun aRequestOverTheLimitIsRefusedAndTheConnectionStays() = runTest {
+        val socket = ScriptedSocket()
+        socket.onSend = { s, message ->
+            s.deliver(
+                buildJsonObject {
+                    put("jsonrpc", "2.0")
+                    put("id", message.element("id")!!)
+                    put("result", JsonObject(emptyMap()))
+                },
+            )
+        }
+        val connection = connect(socket, this)
+        // The text around the prompt, for the request ids 1 to 3, which have the same length.
+        val overhead = """{"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":""}}""".length
+        val most = AcpRemoteConnection.MAXIMUM_MESSAGE_SIZE - overhead
+        assertEquals("answered", outcome(connection, "a".repeat(most)))
+        // In bytes: this one has fewer characters than the limit.
+        assertEquals("The message is too long to send. The limit is 16 MB.", outcome(connection, "a".repeat(most - 1) + "\u00e9"))
+        assertEquals("the long message must not reach the socket", 1, socket.sent().size)
+        assertEquals("answered", outcome(connection, "short"))
+        assertFalse(connection.isClosed)
+        connection.close()
     }
 }

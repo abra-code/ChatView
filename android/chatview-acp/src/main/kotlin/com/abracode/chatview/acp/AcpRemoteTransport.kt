@@ -200,17 +200,19 @@ class AcpRemoteTransport(
         if (raw.isEmpty()) {
             throw AcpRemoteError(null, "the acp-remote transport requires a 'url' setting")
         }
+        // The errors do not show the address: it can hold a password or a key.
+        val unreadable = "the acp-remote url cannot be read; it has to look like wss://host:8737/acp"
         val scheme = raw.substringBefore("://", missingDelimiterValue = "").lowercase()
         if (scheme.isEmpty()) {
-            throw AcpRemoteError(null, "'$raw' is not a usable URL")
+            throw AcpRemoteError(null, unreadable)
         }
         if (scheme != "ws" && scheme != "wss") {
-            throw AcpRemoteError(null, "the acp-remote url must be ws:// or wss://, got '$scheme://'")
+            throw AcpRemoteError(null, "the acp-remote url must start with ws:// or wss://")
         }
         // The same rewrite OkHttp's own Request.Builder.url(String) performs: HttpUrl models ws/wss as their
         // http/https twins. Doing it here means the endpoint is parsed once, by the parser that will connect it.
         val parsed = ("http" + raw.substring(2)).toHttpUrlOrNull()
-            ?: throw AcpRemoteError(null, "'$raw' is not a usable URL")
+            ?: throw AcpRemoteError(null, unreadable)
         val allowInsecure = config.bool("allowInsecure") ?: false
         if (scheme == "ws" && !allowInsecure && !isPrivateHost(parsed.host)) {
             // Cleartext to a public host would put a token that is remote code execution on the wire. Refuse at
