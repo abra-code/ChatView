@@ -146,6 +146,38 @@ final class ChatHTTPClientTests: XCTestCase {
         XCTAssertEqual((body["messages"] as? [[String: Any]])?.first?["content"] as? String, "hi")
     }
 
+    func testThePathGoesBeforeTheQuery() async throws {
+        for (base, address) in [("http://stub.local/v1", "http://stub.local/v1/chat/completions"),
+                                ("http://stub.local", "http://stub.local/chat/completions"),
+                                ("http://stub.local/v1//", "http://stub.local/v1/chat/completions"),
+                                ("http://stub.local/v1/?api-version=2/3&x=a@b?", "http://stub.local/v1/chat/completions?api-version=2/3&x=a@b?"),
+                                ("http://stub.local?a=1#top?b", "http://stub.local/chat/completions?a=1")] {
+            let client = ScriptedHTTPClient(pieces: [Data(greeting.utf8)])
+            _ = try await turn(client, settings: ["baseURL": base])
+            XCTAssertEqual(client.requests.first?.url.absoluteString, address)
+        }
+    }
+
+    func testANameOrAPasswordInTheAddressIsRefused() {
+        func refusal(_ base: String) -> String {
+            do {
+                _ = try OpenAIChatTransport(config: ChatTransportConfig(settings: ["baseURL": base]), logger: WarningLogger(),
+                                            client: ScriptedHTTPClient(pieces: []))
+                return ""
+            } catch {
+                return "\(error)"
+            }
+        }
+        for base in ["http://s3cret@a.example/v1", "http://a:s3cret@a.example/v1", "http://:s3cret@a.example", "https://a@b@a.example?x"] {
+            XCTAssertTrue(["transport.baseURL has a user name or a password in it; use transport.apiKey",
+                           "transport.baseURL is not a valid URL; it has to look like http://127.0.0.1:8080/v1"].contains(refusal(base)), base)
+        }
+        XCTAssertEqual(refusal("http://a:s3cret@a.example/v1"), "transport.baseURL has a user name or a password in it; use transport.apiKey")
+        for base in ["http://a.example/@me/v1", "http://a.example?to=a@b.example"] {
+            XCTAssertEqual(refusal(base), "", base)
+        }
+    }
+
     func testModelIsReadFromPieces() async throws {
         let list = Data(#"{"data":[{"id":"first"},{"id":"second"}]}"#.utf8)
         let client = ScriptedHTTPClient(pieces: [list.prefix(20), list.dropFirst(20)])
@@ -344,7 +376,7 @@ final class ChatHTTPClientTests: XCTestCase {
 
     func testKeyOverHTTPToAPublicAddressIsWarnedAbout() throws {
         for (url, host) in [("http://api.example.com/v1", "api.example.com"), ("HTTP://8.8.8.8:8080/v1", "8.8.8.8"),
-                            ("http://user:s3cret@api.example.com/v1?key=s3cret", "api.example.com"),
+                            ("http://api.example.com/v1?key=s3cret", "api.example.com"),
                             ("http://[2001:db8::1]:8080/v1", "2001:db8::1")] {
             let logged = try warnings(url)
             XCTAssertEqual(logged.count, 1, url)
@@ -372,7 +404,7 @@ final class ChatHTTPClientTests: XCTestCase {
             XCTAssertTrue("\(error)".contains("not a valid URL"), "\(error)")
         }
         let transport = try OpenAIChatTransport(
-            config: ChatTransportConfig(settings: ["baseURL": "https://user:s3cret@api.example.com/s3cret/v1"]),
+            config: ChatTransportConfig(settings: ["baseURL": "https://api.example.com/s3cret/v1?key=s3cret"]),
             logger: logger, client: ScriptedHTTPClient(status: 404, pieces: []))
         await transport.start()
         await transport.stop()

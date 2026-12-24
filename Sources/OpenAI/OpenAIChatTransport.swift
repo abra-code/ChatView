@@ -60,7 +60,8 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     private var generation = 0                        // bumped on primeHistory; guards stale appends
 
     /// `transport` config: `baseURL` (the OpenAI-compatible endpoint, required, e.g.
-    /// "http://127.0.0.1:8080/v1"), `model` (default "auto" -> resolved from /models),
+    /// "http://127.0.0.1:8080/v1"; what follows a "?" stays at the end of each address, and one with
+    /// a user name or a password is refused), `model` (default "auto" -> resolved from /models),
     /// `apiKey` (default ""; empty sends no Authorization header), `systemPrompt`
     /// (default ""; empty sends no system message), and `params` (merged into the request
     /// body verbatim, e.g. temperature / max_tokens; a max_tokens of 0 is treated as
@@ -69,14 +70,12 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         guard let base = config.string("baseURL"), !base.isEmpty else {
             throw OpenAITransportError("transport.baseURL (the OpenAI-compatible endpoint, e.g. \"http://127.0.0.1:8080/v1\") is required for protocol \"openai-sse\"")
         }
-        var trimmedBase = base
-        while trimmedBase.hasSuffix("/") {
-            trimmedBase.removeLast()
-        }
-        guard let chatURL = URL(string: trimmedBase + "/chat/completions"),
-              let modelsURL = URL(string: trimmedBase + "/models") else {
+        guard let chatURL = Self.address(base, "/chat/completions"), let modelsURL = Self.address(base, "/models") else {
             // Without the address: it can hold a password or a key.
             throw OpenAITransportError("transport.baseURL is not a valid URL; it has to look like http://127.0.0.1:8080/v1")
+        }
+        guard !Self.hasUserInfo(base) else {
+            throw OpenAITransportError("transport.baseURL has a user name or a password in it; use transport.apiKey")
         }
         self.chatURL = chatURL
         self.modelsURL = modelsURL
@@ -95,6 +94,31 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         var captured: AsyncStream<ChatEvent>.Continuation!
         self.events = AsyncStream(bufferingPolicy: .unbounded) { captured = $0 }
         self.eventSink = captured
+    }
+
+    /// The address of `path` below `base`. What follows a "?" stays at the end, as some servers want their version
+    /// there, and what follows a "#" is dropped.
+    private static func address(_ base: String, _ path: String) -> URL? {
+        var place = base.prefix { $0 != "#" }
+        var query = ""
+        if let mark = place.firstIndex(of: "?") {
+            query = String(place[mark...])
+            place = place[..<mark]
+        }
+        while place.hasSuffix("/") {
+            place.removeLast()
+        }
+        return URL(string: place + path + query)
+    }
+
+    /// Whether something stands before an "@" in the server's part of the address. Read from the text, as libraries
+    /// differ on an address with two of them.
+    private static func hasUserInfo(_ base: String) -> Bool {
+        guard let start = base.firstRange(of: "://")?.upperBound else {
+            return false
+        }
+        let server = base[start...].prefix { !"/?#".contains($0) }
+        return server.lastIndex(of: "@").map { !["", ":"].contains(server[..<$0]) } ?? false
     }
 
     // MARK: - ChatTransport
