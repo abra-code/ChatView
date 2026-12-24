@@ -17,19 +17,15 @@ package final class SoupRequest: @unchecked Sendable {
         case failed(String)
     }
 
-    /// Called on the libsoup thread: `status` at most once, then `piece` for each piece, and `end` exactly once, last.
-    package struct Handlers: Sendable {
-        package let status: @Sendable (Int) -> Void
-        package let piece: @Sendable (Data) -> Void
-        package let end: @Sendable (End) -> Void
-
-        package init(status: @escaping @Sendable (Int) -> Void, piece: @escaping @Sendable (Data) -> Void,
-                     end: @escaping @Sendable (End) -> Void) {
-            self.status = status
-            self.piece = piece
-            self.end = end
-        }
+    /// What `start` and `read` are answered with. After an end, every answer is that end.
+    package enum Answer: Equatable, Sendable {
+        case status(Int)
+        case piece(Data)
+        case end(End)
     }
+
+    /// Called once, on the libsoup thread or, when that has ended, on the caller's.
+    package typealias Reply = @Sendable (Answer) -> Void
 
     private let thread: SoupThread
     private let method: String
@@ -38,8 +34,11 @@ package final class SoupRequest: @unchecked Sendable {
     private let body: Data?
     private let isCanceled = Mutex(false)
 
-    // Below: only on the thread, and in `start` when the thread refuses.
-    private var handlers: Handlers?
+    // Below: only on the thread.
+    private var reply: Reply?
+    private var end: End?
+    /// A call to GIO is under way, and its callback will come.
+    private var isCalling = false
     private var message: OpaquePointer?
     private var stream: UnsafeMutablePointer<GInputStream>?
     private var cancellable: UnsafeMutablePointer<GCancellable>?
@@ -47,13 +46,12 @@ package final class SoupRequest: @unchecked Sendable {
     private static let pieceSize: gsize = 64 * 1024
     private static let redirects: Set<UInt32> = [301, 302, 303, 307, 308]
 
-    package init(thread: SoupThread, method: String, url: URL, headers: [String: String], body: Data?, handlers: Handlers) {
+    package init(thread: SoupThread, method: String, url: URL, headers: [String: String], body: Data?) {
         self.thread = thread
         self.method = method
         self.url = url
         self.headers = headers
         self.body = body
-        self.handlers = handlers
         SoupLive.add(1)
     }
 
@@ -61,16 +59,33 @@ package final class SoupRequest: @unchecked Sendable {
         SoupLive.add(-1)
     }
 
-    /// Sends the request. Called once.
-    package func start() {
-        switch thread.run({ [self] in begin() }) {
+    /// Sends the request, and answers with its status or its end. Called once.
+    package func start(_ reply: @escaping Reply) {
+        ask(reply) { $0.begin() }
+    }
+
+    /// Answers with the next piece of the body or with its end. Nothing is read before it is asked for, so a slow
+    /// reader slows the server down and the answer does not pile up here. Called after the answer to the call before.
+    package func read(_ reply: @escaping Reply) {
+        ask(reply) { $0.readPiece() }
+    }
+
+    private func ask(_ reply: @escaping Reply, _ work: @escaping @Sendable (SoupRequest) -> Void) {
+        let refusal = thread.run { [self] in
+            if let end {
+                return reply(.end(end))
+            }
+            self.reply = reply
+            work(self)
+        }
+        switch refusal {
         case nil:       break
-        case .ended:    finish(.canceled)
-        case .noThread: finish(.failed("the system could not start a thread for the request"))
+        case .ended:    reply(.end(.canceled))
+        case .noThread: reply(.end(.failed("the system could not start a thread for the request")))
         }
     }
 
-    /// Ends the request, from any thread, before `start` too. No status and no piece starts to arrive after it.
+    /// Ends the request, from any thread, before `start` too. A call that waits is answered soon, with the end.
     package func cancel() {
         let isFirst = isCanceled.withLock { canceled in
             defer { canceled = true }
@@ -84,7 +99,8 @@ package final class SoupRequest: @unchecked Sendable {
 
     // MARK: On the thread
 
-    /// A call to GIO is under way for as long as the request has not finished. Its callback then finishes it.
+    /// Ends the request: through the callback of the call to GIO that is under way, or here when there is none, as
+    /// between two reads.
     func abort() {
         isCanceled.withLock { $0 = true }
         // Not at once: libsoup before 3.6.6 finishes a message twice, and frees memory twice, when the cancel comes
@@ -92,8 +108,10 @@ package final class SoupRequest: @unchecked Sendable {
         // priority, the one given to soup_session_send_async, so it is over once this runs. A send at a lower priority
         // than this would bring the error back.
         thread.runWhenIdle { [self] in
-            if let cancellable {
+            if isCalling, let cancellable {
                 g_cancellable_cancel(cancellable)
+            } else {
+                finish(.canceled)
             }
         }
     }
@@ -117,6 +135,8 @@ package final class SoupRequest: @unchecked Sendable {
         }
         // libsoup would read the whole body of a redirect, without a limit, before it follows.
         soup_message_add_flags(message, SOUP_MESSAGE_NO_REDIRECT)
+        // Over HTTP/2, libsoup reads ahead without a limit, however slow the reader is.
+        soup_message_set_force_http1(message, 1)
         if let body {
             let bytes = body.withUnsafeBytes { g_bytes_new($0.baseAddress, gsize($0.count)) }
             soup_message_set_request_body_from_bytes(message, nil, bytes)
@@ -137,6 +157,7 @@ package final class SoupRequest: @unchecked Sendable {
         thread.add(self)
         let session = thread.session(forHost: host.trimmingBrackets)
         let ready = SoupBox<OpaquePointer?> { [self] result in
+            isCalling = false
             var error: UnsafeMutablePointer<GError>?
             stream = soup_session_send_finish(session, result, &error)
             if let stream {
@@ -150,14 +171,15 @@ package final class SoupRequest: @unchecked Sendable {
                 // Its body is not read: releasing the stream closes the connection.
                 return finish(.failed(redirectText(message)))
             }
-            handlers?.status(Int(status))
-            readPiece()
+            answer(.status(Int(status)))
         }
+        isCalling = true
         soup_session_send_async(session, message, G_PRIORITY_DEFAULT, cancellable, soupReady, ready.retainedPointer)
     }
 
     private func readPiece() {
         let ready = SoupBox<OpaquePointer?> { [self] result in
+            isCalling = false
             var error: UnsafeMutablePointer<GError>?
             let bytes = g_input_stream_read_bytes_finish(stream, result, &error)
             defer {
@@ -172,10 +194,10 @@ package final class SoupRequest: @unchecked Sendable {
             guard let start = g_bytes_get_data(bytes, &size), size > 0 else {
                 return finish(.complete)
             }
-            handlers?.piece(Data(bytes: start, count: Int(size)))
-            readPiece()
+            answer(.piece(Data(bytes: start, count: Int(size))))
         }
-        // It returns what has arrived, and does not wait for a full piece.
+        isCalling = true
+        // It returns what has arrived, and does not wait for a full piece. The size is that of the decompressed text.
         g_input_stream_read_bytes_async(stream, Self.pieceSize, G_PRIORITY_DEFAULT, cancellable, soupReady,
                                         ready.retainedPointer)
     }
@@ -213,11 +235,17 @@ package final class SoupRequest: @unchecked Sendable {
         return "the server redirects to \(scheme)://\(shownHost), which is not followed"
     }
 
+    private func answer(_ answer: Answer) {
+        let waiting = reply
+        reply = nil
+        waiting?(answer)
+    }
+
     private func finish(_ end: End) {
-        guard let handlers else {
+        guard self.end == nil else {
             return
         }
-        self.handlers = nil
+        self.end = end
         // Before its end, this closes the connection.
         if let stream {
             g_object_unref(stream)
@@ -229,7 +257,7 @@ package final class SoupRequest: @unchecked Sendable {
             g_object_unref(cancellable)
         }
         (stream, message) = (nil, nil)
-        handlers.end(end)
+        answer(.end(end))
         if cancellable != nil {
             cancellable = nil
             thread.remove(self)

@@ -88,11 +88,11 @@ final class SoupHTTPClientTests: XCTestCase {
         ((try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd")) ?? []).count
     }
 
-    private func waitUntil(_ what: String, _ isTrue: () -> Bool) async throws {
+    private func waitUntil(_ what: @autoclosure () -> String, _ isTrue: () -> Bool) async throws {
         for _ in 0..<1000 where !isTrue() {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertTrue(isTrue(), what)
+        XCTAssertTrue(isTrue(), what())
     }
 
     /// Every box, request and GLib object is released, and no thread is left.
@@ -261,11 +261,17 @@ final class SoupHTTPClientTests: XCTestCase {
         }
         defer { server.stop() }
         let client = SoupHTTPClient()
-        let streaming = try await client.send(try request(server.base + "/stream"))
+        let stream = try request(server.base + "/stream")
+        let isStreaming = Signal()
         let silent = try request(server.base + "/silent")
         let waiting = Task { _ = try await client.send(silent) }
-        let reading = Task { try await Self.collect(streaming) }
+        let reading = Task.detached {
+            let answer = try await client.send(stream)
+            isStreaming.set()
+            return try await Self.collect(answer)
+        }
         XCTAssertTrue(isAsked.wait())
+        XCTAssertTrue(isStreaming.wait())
         client.invalidate()
         client.invalidate()
         let waitingCanceled = await isCancellation { try await waiting.value }
@@ -290,6 +296,129 @@ final class SoupHTTPClientTests: XCTestCase {
             _ = try await client.send(try request(server.base))
             XCTAssertTrue(isClosed.wait(), "an answer nobody reads must close its connection")
         }
+        try await assertNothingIsLeft()
+    }
+
+    // MARK: - The reader's pace
+
+    func testSlowReaderSlowsTheServer() async throws {
+        let line = Data(repeating: 0x61, count: 64 * 1024 - 1) + Data("\n".utf8)
+        let taken = AsyncStream<Int>.makeStream()
+        let server = try LoopbackServer { connection in
+            guard connection.readRequest() != nil else { return }
+            connection.write("HTTP/1.1 200 OK\r\n\r\nfirst\n")
+            taken.continuation.yield(connection.writeUntilStuck(line))
+            _ = connection.waitForClose()
+        }
+        defer { server.stop() }
+        let client = SoupHTTPClient(timeout: 1)
+        var amount = 0
+        // In a scope of its own, since the answer lives as long as somebody can read it.
+        do {
+            var lines = try await client.send(try request(server.base)).lines().makeAsyncIterator()
+            let first = try await lines.next()
+            XCTAssertEqual(first, "first")
+            var amounts = taken.stream.makeAsyncIterator()
+            amount = await amounts.next() ?? 0
+            // The pause was longer than the timeout, which counts only while something is awaited from the server.
+            let second = try await lines.next()
+            XCTAssertNotNil(second)
+        }
+        client.invalidate()
+        try await assertNothingIsLeft()
+        print("a slow reader: the server sent \(amount / 1024) KB")
+        XCTAssertLessThan(amount, 32 * 1024 * 1024)
+    }
+
+    /// 32 KB of gzip that grow to 32 MB. The reader gets it in pieces, and memory holds one of them.
+    func testCompressedAnswerIsReadInPieces() async throws {
+        let packed = try gzip(Data("first\n".utf8) + Data(repeating: 0x61, count: 32 * 1024 * 1024))
+        XCTAssertLessThan(packed.count, 64 * 1024)
+        let server = try LoopbackServer { connection in
+            guard connection.readRequest() != nil else { return }
+            connection.write("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: \(packed.count)\r\n\r\n")
+            connection.write(packed)
+        }
+        defer { server.stop() }
+        let client = SoupHTTPClient()
+        let response = try await client.send(try request(server.base))
+        let pieces = try XCTUnwrap(response as? ChatHTTPPieces)
+        var total = 0, largest = 0
+        for try await piece in pieces.pieces {
+            total += piece.count
+            largest = max(largest, piece.count)
+        }
+        XCTAssertEqual(total, 32 * 1024 * 1024 + 6)
+        XCTAssertLessThanOrEqual(largest, 64 * 1024)
+        client.invalidate()
+        try await assertNothingIsLeft()
+    }
+
+    private func gzip(_ data: Data) throws -> Data {
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        process.arguments = ["-9", "-c"]
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        let writer = Thread {
+            input.fileHandleForWriting.write(data)
+            try? input.fileHandleForWriting.close()
+        }
+        writer.start()
+        let packed = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return packed
+    }
+
+    func testStopBetweenTwoReads() async throws {
+        let isClosed = Signal()
+        let server = try LoopbackServer { connection in
+            guard connection.readRequest() != nil else { return }
+            connection.write(Self.headers)
+            connection.writeChunk(Data("one\n".utf8))
+            if connection.waitForClose() { isClosed.set() }
+        }
+        defer { server.stop() }
+        let client = SoupHTTPClient()
+        let sent = try request(server.base)
+        let hasLine = Signal(), mayGoOn = Signal()
+        let task = Task.detached {
+            var lines = try await client.send(sent).lines().makeAsyncIterator()
+            _ = try await lines.next()
+            hasLine.set()
+            mayGoOn.wait()
+            _ = try await lines.next()
+        }
+        XCTAssertTrue(hasLine.wait())
+        // Nothing is asked of the server now, and the connection has to close all the same.
+        client.invalidate()
+        XCTAssertTrue(isClosed.wait(5), "the connection must close")
+        mayGoOn.set()
+        let canceled = await isCancellation { try await task.value }
+        XCTAssertTrue(canceled)
+        try await assertNothingIsLeft()
+    }
+
+    // MARK: - This machine
+
+    /// box-test.sh runs this with a proxy that does not exist as well.
+    func testThisMachineIsReachedByEachOfItsNames() async throws {
+        let server = try LoopbackServer { connection in
+            guard connection.readRequest() != nil else { return }
+            connection.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        }
+        defer { server.stop() }
+        let client = SoupHTTPClient()
+        for host in ["127.0.0.1", "localhost", "LOCALHOST", "localhost.", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]"] {
+            do {
+                let lines = try await Self.collect(try await client.send(try request("http://\(host):\(server.port)/")))
+                XCTAssertEqual(lines, ["ok"], host)
+            } catch {
+                XCTFail("\(host): \(error)")
+            }
+        }
+        client.invalidate()
         try await assertNothingIsLeft()
     }
 

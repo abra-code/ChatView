@@ -30,37 +30,51 @@ final class SoupHTTPClient: ChatHTTPClient {
     }
 
     func send(_ request: ChatHTTPRequest) async throws -> any ChatHTTPResponse {
-        let (pieces, sink) = AsyncThrowingStream<Data, any Error>.makeStream()
-        let status = FirstResult<Int>()
-        let running = SoupRequest(
-            thread: thread, method: request.method, url: request.url, headers: request.headers, body: request.body,
-            handlers: SoupRequest.Handlers(
-                status: { status.settle(.success($0)) },
-                piece: { sink.yield($0) },
-                end: { end in
-                    let error: (any Error)? = switch end {
-                    case .complete:            nil
-                    case .canceled:            CancellationError()
-                    case .failed(let message): ChatHTTPError(message)
-                    }
-                    sink.finish(throwing: error)
-                    if let error {
-                        status.settle(.failure(error))
-                    }
-                }))
-        // Also when nobody reads the answer to its end.
-        sink.onTermination = { _ in running.cancel() }
-        let code = try await withTaskCancellationHandler {
+        let running = Running(SoupRequest(thread: thread, method: request.method, url: request.url,
+                                          headers: request.headers, body: request.body))
+        guard case .status(let status) = try await running.ask({ $0.start($1) }) else {
+            throw ChatHTTPError("the server sent no status")
+        }
+        // The next piece is read when the reader asks for it.
+        return ChatHTTPPieces(status: status, pieces: AsyncThrowingStream {
+            if case .piece(let piece) = try await running.ask({ $0.read($1) }) {
+                return piece
+            }
+            return nil
+        })
+    }
+}
+
+/// A request for as long as somebody can still read its answer. It is canceled with the last reference.
+private final class Running: Sendable {
+    private let request: SoupRequest
+
+    init(_ request: SoupRequest) {
+        self.request = request
+    }
+
+    deinit {
+        request.cancel()
+    }
+
+    /// Waits for the answer to one call. Only a complete end comes as an answer; the others are thrown.
+    func ask(_ call: (SoupRequest, @escaping SoupRequest.Reply) -> Void) async throws -> SoupRequest.Answer {
+        let first = FirstResult<SoupRequest.Answer>()
+        let answer = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                status.wait(continuation)
-                running.start()
+                first.wait(continuation)
+                call(request) { first.settle(.success($0)) }
             }
         } onCancel: {
             // Not left to the thread, so Stop takes effect at once.
-            status.settle(.failure(CancellationError()))
-            running.cancel()
+            first.settle(.failure(CancellationError()))
+            request.cancel()
         }
-        return ChatHTTPPieces(status: code, pieces: pieces)
+        switch answer {
+        case .end(.canceled):            throw CancellationError()
+        case .end(.failed(let message)): throw ChatHTTPError(message)
+        case .end(.complete), .status, .piece: return answer
+        }
     }
 }
 

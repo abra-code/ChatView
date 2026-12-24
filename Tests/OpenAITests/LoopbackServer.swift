@@ -133,6 +133,22 @@ final class LoopbackServer: @unchecked Sendable {
             return true
         }
 
+        /// Writes `piece` again and again until the client has taken nothing for a second and a half, and says how much
+        /// went out. It gives up at 256 MB.
+        func writeUntilStuck(_ piece: Data) -> Int {
+            var limit = timeval(tv_sec: 1, tv_usec: 500_000)
+            setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+            var total = 0
+            while total < 256 * 1024 * 1024 {
+                let count = piece.withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
+                guard count > 0 else {
+                    break
+                }
+                total += count
+            }
+            return total
+        }
+
         func writeChunk(_ data: Data) {
             write(Data("\(String(data.count, radix: 16))\r\n".utf8) + data + Data("\r\n".utf8))
         }

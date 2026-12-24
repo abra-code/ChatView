@@ -133,7 +133,11 @@ package final class SoupThread: @unchecked Sendable {
     }
 
     private static func isThisMachine(_ host: String) -> Bool {
-        let name = host.lowercased()
+        var name = host.lowercased()
+        // "localhost." is the same name.
+        if name.hasSuffix(".") {
+            name.removeLast()
+        }
         if name == "localhost" || name.hasSuffix(".localhost") {
             return true
         }
@@ -143,7 +147,12 @@ package final class SoupThread: @unchecked Sendable {
         defer {
             g_object_unref(address)
         }
-        return g_inet_address_get_is_loopback(address) != 0
+        if g_inet_address_get_is_loopback(address) != 0 {
+            return true
+        }
+        // An IPv4 address written as IPv6, such as ::ffff:127.0.0.1.
+        let bytes = UnsafeBufferPointer(start: g_inet_address_to_bytes(address), count: Int(g_inet_address_get_native_size(address)))
+        return bytes.count == 16 && bytes[..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF && bytes[12] == 127
     }
 
     private func main() {

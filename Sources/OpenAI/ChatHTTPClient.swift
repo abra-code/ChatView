@@ -65,7 +65,8 @@ package struct ChatHTTPLines: AsyncSequence {
     }
 }
 
-/// An answer from a library that hands over pieces of bytes. The library stops the request when the stream ends early.
+/// An answer from a library that hands over pieces of bytes. The library stops the request when
+/// the stream ends early, and reads no further ahead than a small, fixed amount.
 package struct ChatHTTPPieces: ChatHTTPResponse {
     package let status: Int
     let pieces: AsyncThrowingStream<Data, any Error>
