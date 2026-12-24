@@ -39,9 +39,10 @@ private final class TestClient: @unchecked Sendable {
     /// which is how the timeout test keeps the request unanswered.
     var onRequest: (@Sendable ([String: Any]) -> [String: Any]?)?
 
-    init(port: UInt16) {
-        let url = URL(string: "ws://127.0.0.1:\(port)/acp")!
-        task = URLSession.shared.webSocketTask(with: url)
+    init(port: UInt16, origin: String? = nil) {
+        var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/acp")!)
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        task = URLSession.shared.webSocketTask(with: request)
         task.resume()
         receive()
     }
@@ -576,6 +577,67 @@ final class BridgeProtocolTests: XCTestCase {
         XCTAssertEqual(bridge?.connectedClientCount, 0,
                        "a connection the consumer's onClose handler replaced would leak for the "
                        + "bridge's whole lifetime, each retaining an NWConnection")
+    }
+
+    // MARK: - Allowed websites
+
+    /// Whether a client with the origin gets an answer from a server with the list.
+    private func isAnswered(origin: String?, allowed: [String]?) throws -> Bool {
+        let server = BridgeWebSocketServer(logger: SilentLogger())
+        defer { server.stop() }
+        server.onConnection = { connection in
+            connection.onMessage = { connection, message in
+                connection.sendResult(id: JSONRPCID(message["id"]), result: [:])
+            }
+        }
+        let port = try server.start(host: "127.0.0.1", port: 0, allowedOrigins: allowed.map(BridgeOriginList.init))
+        let client = TestClient(port: port, origin: origin)
+        defer { client.close() }
+        let isAnswered = client.request("any", [:], timeout: 2)?["result"] != nil
+        if !isAnswered {
+            client.wait("the refused connection to be dropped") { server.connectionCount == 0 }
+        }
+        return isAnswered
+    }
+
+    func testOnlyPagesOfTheAllowedWebsitesConnect() throws {
+        let allowed = ["https://chat.example", "http://localhost:8000"]
+        XCTAssertTrue(try isAnswered(origin: "https://chat.example", allowed: allowed))
+        XCTAssertTrue(try isAnswered(origin: "http://localhost:8000", allowed: allowed))
+        XCTAssertTrue(try isAnswered(origin: nil, allowed: allowed), "an app names no origin")
+        XCTAssertFalse(try isAnswered(origin: "https://other.example", allowed: allowed))
+        XCTAssertFalse(try isAnswered(origin: "null", allowed: allowed))
+    }
+
+    func testAnEmptyListRefusesEveryPageAndNoListRefusesNone() throws {
+        XCTAssertFalse(try isAnswered(origin: "https://chat.example", allowed: []))
+        XCTAssertTrue(try isAnswered(origin: nil, allowed: []))
+        XCTAssertTrue(try isAnswered(origin: "https://chat.example", allowed: nil))
+    }
+
+    func testOriginsCompareAsBrowsersWriteThem() throws {
+        let list = try BridgeOriginList(["HTTPS://Chat.Example:443/", "http://[::1]:8000"])
+        XCTAssertTrue(list.contains("https://chat.example"))
+        XCTAssertTrue(list.contains("http://[::1]:8000"))
+        for other in ["http://chat.example", "https://chat.example:8443", "https://a.chat.example",
+                      "https://chat.example.evil.test", "https://chat.example@evil.test", "https://ch\u{AD}at.example", "null", ""] {
+            XCTAssertFalse(list.contains(other), other)
+        }
+    }
+
+    func testAMistakeInTheListFailsTheConfig() throws {
+        func config(_ origins: String) throws -> BridgeConfig {
+            let json = #"{ "agent": { "command": ["a"] }"# + origins + " }"
+            return try JSONDecoder().decode(BridgeConfig.self, from: Data(json.utf8))
+        }
+        XCTAssertNil(try config("").allowedOrigins)
+        XCTAssertNotNil(try config(#", "allowedOrigins": ["https://chat.example"]"#).allowedOrigins)
+        for mistake in ["*", "https://*.example", "chat.example", "https://chat.example/page",
+                        "https://chat.example:80000", "null", ""] {
+            XCTAssertThrowsError(try config(#", "allowedOrigins": ["\#(mistake)"]"#), mistake) { error in
+                XCTAssertTrue("\(error)".contains("is not the address of a website"), "\(error)")
+            }
+        }
     }
 
     // MARK: - The message limit

@@ -102,7 +102,8 @@ package final class ACPBridge: @unchecked Sendable {
         server.onConnection = { [weak self] connection in
             self?.accept(connection)
         }
-        let port = try server.start(host: config.listenHost, port: config.listenPort)
+        let port = try server.start(host: config.listenHost, port: config.listenPort,
+                                    allowedOrigins: config.allowedOrigins)
         logger.log("acp-bridge: listening on \(config.listenHost):\(port)", .info)
         return port
     }

@@ -52,6 +52,11 @@ package final class BridgeClientConnection: @unchecked Sendable {
                 return
             }
             switch state {
+            case .ready:
+                // Network answers a refused client with an error and then keeps the connection open.
+                if self.isRefused {
+                    self.close()
+                }
             case .failed(let error):
                 self.logger.log("acp-bridge: client \(self.id) failed: \(error)", .warning)
                 self.close()
@@ -63,6 +68,15 @@ package final class BridgeClientConnection: @unchecked Sendable {
         }
         connection.start(queue: queue)
         receiveNext()
+    }
+
+    /// A mark on the answer to a client the server refuses. It is read back here, as the handler that refuses is not told
+    /// which connection it answers, and it is not sent.
+    static let refusal = (name: "Bridge-Refused", value: "1")
+
+    private var isRefused: Bool {
+        let metadata = connection.metadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+        return metadata?.additionalServerHeaders?.contains { name, _ in name == Self.refusal.name } ?? false
     }
 
     private func receiveNext() {
@@ -292,7 +306,11 @@ package final class BridgeWebSocketServer: @unchecked Sendable {
 
     /// Starts listening and returns the bound port. Pass 0 to let the OS choose one, which is
     /// what the tests do so they never collide with a developer's running bridge.
-    package func start(host: String, port: UInt16) throws -> UInt16 {
+    ///
+    /// With `allowedOrigins`, the page of any other website is refused before the connection opens, so it cannot even
+    /// try a token. A browser always names the page's origin and a page cannot change it; an app sends none and is not
+    /// limited by the list.
+    package func start(host: String, port: UInt16, allowedOrigins: BridgeOriginList? = nil) throws -> UInt16 {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         // BIND to the configured host, do not merely prefer it. `acceptLocalOnly` means "local
@@ -304,6 +322,24 @@ package final class BridgeWebSocketServer: @unchecked Sendable {
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
         websocket.maximumMessageSize = ACPBridgeProtocol.maximumMessageSize
+        if let allowedOrigins {
+            websocket.setClientRequestHandler(queue) { [logger] _, headers in
+                let origins = headers.filter { $0.name.lowercased() == "origin" }.map(\.value)
+                if let refused = origins.first(where: { !allowedOrigins.contains($0) }) {
+                    // The value is the client's, and Network reads its bytes as Latin-1. It is cut and everything but
+                    // printable ASCII is escaped, so that it cannot write lines (NEL, U+2028) or terminal controls
+                    // (ESC, CSI) of its own in the log.
+                    let shown = refused.unicodeScalars.prefix(200).map { scalar in
+                        (0x20..<0x7F).contains(scalar.value) && scalar != "\"" && scalar != "\\"
+                            ? String(scalar) : "\\u{\(String(scalar.value, radix: 16))}"
+                    }.joined()
+                    logger.log("acp-bridge: refused a page of \"\(shown)\", which is not in allowedOrigins", .warning)
+                    return NWProtocolWebSocket.Response(status: .reject, subprotocol: nil,
+                                                        additionalHeaders: [BridgeClientConnection.refusal])
+                }
+                return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
+            }
+        }
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
 
         let listener = try NWListener(using: parameters)

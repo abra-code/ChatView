@@ -118,6 +118,15 @@ The bridge prints a ready-to-paste transport config. In your own host:
 
 **The token is a credential for code execution.** An ACP agent runs tools on the bridge host, so anyone with the token can run them. The bridge binds `127.0.0.1` by default and writes its token file `0600`; the client refuses cleartext `ws://` to anything that is not loopback, `.local`, RFC 1918, link-local, or CGNAT. Off your own network, put the bridge behind a VPN or a TLS proxy and use `wss://`. ChatView never persists the token: the host injects it at runtime, and should keep it in the Keychain.
 
+**Websites.** A page in a browser can connect to a bridge on the same computer, whatever website it comes from, and only the token stops it. To let only your own pages connect, list them in the bridge's config:
+
+```json
+{ "agent": { "command": ["my-agent"] },
+  "allowedOrigins": ["https://chat.example", "http://localhost:8000"] }
+```
+
+The bridge then refuses the pages of every other website before a connection opens. An empty list refuses all pages. Without the key every page may connect, as before. Apps are not limited by the list, as only browsers say which website they show, so the list is an addition to the token and does not replace it.
+
 ## Web
 
 `web/chatview` has the chat as JavaScript modules, without a build step. RichText and DiffView, which it needs, are copied beside it.

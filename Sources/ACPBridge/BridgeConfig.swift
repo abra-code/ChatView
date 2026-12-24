@@ -52,6 +52,8 @@ package struct BridgeConfig: Decodable, Sendable {
     package var maxLogEntriesPerSession: Int
     package var retainEndedSessionsDays: Int
     package var handshakeDeadlineSeconds: Double
+    /// The websites whose pages may connect. Nil allows any, an empty list none.
+    package var allowedOrigins: BridgeOriginList?
 
     package static let defaultSupportDirectory =
         "~/Library/Application Support/chatview-acp-bridge"
@@ -59,6 +61,7 @@ package struct BridgeConfig: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case listen, agent, token, tokenFile, permissionTimeoutSeconds, turnTimeoutSeconds
         case logDir, maxLogEntriesPerSession, retainEndedSessionsDays, handshakeDeadlineSeconds
+        case allowedOrigins
     }
 
     package init(from decoder: any Decoder) throws {
@@ -77,6 +80,7 @@ package struct BridgeConfig: Decodable, Sendable {
         maxLogEntriesPerSession = try container.decodeIfPresent(Int.self, forKey: .maxLogEntriesPerSession) ?? 200_000
         retainEndedSessionsDays = try container.decodeIfPresent(Int.self, forKey: .retainEndedSessionsDays) ?? 14
         handshakeDeadlineSeconds = try container.decodeIfPresent(Double.self, forKey: .handshakeDeadlineSeconds) ?? 10
+        allowedOrigins = try container.decodeIfPresent(BridgeOriginList.self, forKey: .allowedOrigins)
     }
 
     /// The in-code initializer the tests use; the decoder above is for the JSON file.
@@ -89,7 +93,8 @@ package struct BridgeConfig: Decodable, Sendable {
                  logDir: String,
                  maxLogEntriesPerSession: Int = 200_000,
                  retainEndedSessionsDays: Int = 14,
-                 handshakeDeadlineSeconds: Double = 10) {
+                 handshakeDeadlineSeconds: Double = 10,
+                 allowedOrigins: BridgeOriginList? = nil) {
         self.listen = listen
         self.agent = agent
         self.token = token
@@ -100,6 +105,7 @@ package struct BridgeConfig: Decodable, Sendable {
         self.maxLogEntriesPerSession = maxLogEntriesPerSession
         self.retainEndedSessionsDays = retainEndedSessionsDays
         self.handshakeDeadlineSeconds = handshakeDeadlineSeconds
+        self.allowedOrigins = allowedOrigins
     }
 
     package static func load(from url: URL) throws -> BridgeConfig {
