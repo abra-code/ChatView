@@ -16,15 +16,42 @@
 
 // On Linux and Windows the ChatView module holds everything but the SwiftUI view: the model, the configuration,
 // the store, the search and the two scripted transports, over FoundationEssentials only. A host draws them.
+// On Linux the ChatViewOpenAI product is there too, with libsoup 3 for the network. Building it needs libsoup's
+// development package, and https needs glib-networking when it runs. The core needs neither.
 
 import PackageDescription
 
 #if os(Linux) || os(Windows)
+#if os(Linux)
+let transportProducts: [Product] = [
+    .library(name: "ChatViewOpenAI", targets: ["ChatViewOpenAI"]),
+]
+let transportTargets: [Target] = [
+    // libsoup 3's C API. Linked dynamically.
+    .systemLibrary(name: "CChatViewSoup", path: "Sources/CChatViewSoup", pkgConfig: "libsoup-3.0"),
+    // libsoup on a thread of its own, for the network transports.
+    .target(name: "ChatViewNetwork", dependencies: ["CChatViewSoup"], path: "Sources/Network"),
+    .target(name: "ChatViewOpenAI", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/OpenAI"),
+    .testTarget(
+        name: "ChatViewOpenAITests",
+        dependencies: ["ChatViewOpenAI", "ChatViewNetwork", "ChatView"],
+        path: "Tests/OpenAITests",
+        exclude: [   // over URLSession
+            "OpenAITransportTests.swift",
+            "StubURLProtocol.swift",
+        ]
+    ),
+]
+#else
+let transportProducts: [Product] = []
+let transportTargets: [Target] = []
+#endif
+
 let package = Package(
     name: "ChatView",
     products: [
         .library(name: "ChatView", targets: ["ChatView"]),
-    ],
+    ] + transportProducts,
     dependencies: [
         // The Markdown parser and the search engine. 0.6.3 adds RichTextDocument.renderedText.
         .package(url: "https://github.com/abra-code/RichText", from: "0.6.3"),
@@ -51,7 +78,7 @@ let package = Package(
                 "ChatTranscriptScrollerTests.swift",
             ]
         ),
-    ]
+    ] + transportTargets
 )
 #else
 let package = Package(
