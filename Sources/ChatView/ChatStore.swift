@@ -139,6 +139,8 @@ final class ChatStore: ObservableObject {
     @Published private(set) var awaitingReply = false      // a prompt was submitted but no reply event has arrived yet - the "connecting / thinking" gap before the first token. The view shows a spinner while awaitingReply && !isStreaming (isStreaming only flips true on the first streamed event, not at submit).
     @Published private(set) var isConfigured = false      // a viable transport has been built from states["config"]; the composer gates on this
     @Published private(set) var pendingPermissions: [PermissionRequest] = []   // FIFO; the card shows the head
+    /// The calls that were asked about. Their cards stay long: what is read does not get shorter with the answer.
+    private(set) var askedToolCalls: Set<String> = []
     @Published private(set) var plan: [PlanEntry] = []    // the agent's current plan (whole-list replace)
     @Published private(set) var usage: UsageInfo?         // latest token/cost status, when the agent reports it
     @Published private(set) var configOptions: [SessionConfigOption] = []   // model/mode/... advertised at session start
@@ -1190,6 +1192,9 @@ final class ChatStore: ObservableObject {
             let shown = PermissionRequest(
                 id: request.id, toolCallID: request.toolCallID.map { toolCallCards[$0] ?? $0 },
                 title: request.title, options: request.options)
+            if let id = shown.toolCallID {
+                askedToolCalls.insert(id)
+            }
             // One with an id that waits is asked anew, in the place of the first: an answer names only the id.
             if let index = pendingPermissions.firstIndex(where: { $0.id == shown.id }) {
                 pendingPermissions[index] = shown
@@ -1677,6 +1682,7 @@ final class ChatStore: ObservableObject {
                        + "unreadable item(s); each is shown in place as an error row", .warning)
         }
         let turnWasInFlight = isStreaming || awaitingReply
+        askedToolCalls.removeAll()
         items = transcript.items
         transcriptGeneration &+= 1
         usage = transcript.usage
@@ -2682,7 +2688,7 @@ extension ChatStore {
     private func recomputeFind() {
         findTextCache.retain(ids: Set(items.map(\.id)))
         let hits = ChatSearch.matches(in: items, query: find.query, options: find.options,
-                                      scope: find.scope, cache: findTextCache)
+                                      scope: find.scope, cache: findTextCache, askedToolCalls: askedToolCalls)
         find.setHits(hits)
     }
 
@@ -2712,8 +2718,9 @@ extension ChatStore {
             if before.id != after.id {
                 return true
             }
-            let fieldsBefore = ChatSearch.searchableFields(of: before, scope: scope)
-            let fieldsAfter = ChatSearch.searchableFields(of: after, scope: scope)
+            let limits: ToolDetailLimits = askedToolCalls.contains(after.id) ? .asked : .preview
+            let fieldsBefore = ChatSearch.searchableFields(of: before, scope: scope, limits: limits)
+            let fieldsAfter = ChatSearch.searchableFields(of: after, scope: scope, limits: limits)
             if fieldsBefore.count != fieldsAfter.count {
                 return true
             }

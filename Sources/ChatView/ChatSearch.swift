@@ -89,16 +89,22 @@ public enum ChatSearch {
     /// The store's entry point: a cache of rendered Markdown bodies keyed by item, so re-searching a
     /// long transcript on every keystroke does not re-parse every message.
     static func matches(in items: [ChatItem], query: String, options: RichTextSearchOptions,
-                        scope: ChatSearchScope, cache: ChatSearchTextCache?) -> [ChatSearchHit] {
+                        scope: ChatSearchScope, cache: ChatSearchTextCache?,
+                        askedToolCalls: Set<String> = []) -> [ChatSearchHit] {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return []
         }
         var hits: [ChatSearchHit] = []
         for item in items {
-            for (field, text) in searchableFields(of: item, scope: scope) {
+            // The card of a call that was asked about shows more than the usual preview.
+            let limits: ToolDetailLimits = askedToolCalls.contains(item.id) ? .asked : .preview
+            var isToolCall = false
+            if case .toolCall = item { isToolCall = true }
+            for (field, text) in searchableFields(of: item, scope: scope, limits: limits) {
                 let rendered: String
                 if field == .body {
-                    rendered = cache?.renderedText(for: item.id, markdown: text) ?? Self.renderedText(markdown: text)
+                    rendered = cache?.renderedText(for: item.id, markdown: text, isToolCall: isToolCall)
+                        ?? Self.renderedText(markdown: text, isToolCall: isToolCall)
                 } else {
                     rendered = text
                 }
@@ -113,14 +119,16 @@ public enum ChatSearch {
     /// The Markdown body as the message's text view renders it. The view draws with RichText's default
     /// theme and engine, and the two engines render identical text (they differ only in table drawing),
     /// so this is the string the view's highlight ranges refer to.
-    static func renderedText(markdown: String) -> String {
-        RichTextAttributedString.make(RichTextDocument(markdown: markdown), theme: .default, engine: .textKit1).string
+    static func renderedText(markdown: String, isToolCall: Bool = false) -> String {
+        let document = isToolCall ? ChatVisibleText.document(markdown: markdown) : RichTextDocument(markdown: markdown)
+        return RichTextAttributedString.make(document, theme: .default, engine: .textKit1).string
     }
 
     /// The (field, displayed text) pairs `scope` covers for `item`, in display order. Empty text is
     /// skipped. This is the ONE place that knows which item kinds show which text, shared by the
     /// per-query search and the indexer-facing `searchableText`.
-    static func searchableFields(of item: ChatItem, scope: ChatSearchScope) -> [(ChatSearchField, String)] {
+    static func searchableFields(of item: ChatItem, scope: ChatSearchScope,
+                                 limits: ToolDetailLimits = .preview) -> [(ChatSearchField, String)] {
         var fields: [(ChatSearchField, String)] = []
         switch item {
         case .message(let message):
@@ -139,15 +147,19 @@ public enum ChatSearch {
             guard scope.contains(.toolCalls), call.status != .pending, call.status != .inProgress else {
                 return []
             }
-            fields.append((.title, call.title))
             // The card renders the detail through the same cap the search must honor: text past the
-            // cap is not on screen, so a hit there could not be highlighted.
-            fields.append((.body, ToolDetailText.capped(ToolDetailText.body(of: call))))
+            // cap is not on screen, so a hit there could not be highlighted. The same for the
+            // characters it shows by their number.
+            func shown(_ text: String) -> String {
+                ChatVisibleText.visible(ToolDetailText.capped(text, limit: limits.text))
+            }
+            fields.append((.title, ChatVisibleText.visible(call.title)))
+            fields.append((.body, shown(ToolDetailText.body(of: call))))
             if let rawInput = call.rawInput {
-                fields.append((.input, ToolDetailText.capped(rawInput)))
+                fields.append((.input, shown(rawInput)))
             }
             if let rawOutput = call.rawOutput {
-                fields.append((.output, ToolDetailText.capped(rawOutput)))
+                fields.append((.output, shown(rawOutput)))
             }
         case .image(let item):
             // A photo's caption is a body like a message's; a photo without one shows no text.
@@ -217,11 +229,11 @@ public extension ChatTranscript {
 final class ChatSearchTextCache {
     private var entries: [String: (source: String, rendered: String)] = [:]
 
-    func renderedText(for itemID: String, markdown: String) -> String {
+    func renderedText(for itemID: String, markdown: String, isToolCall: Bool = false) -> String {
         if let entry = entries[itemID], entry.source == markdown {
             return entry.rendered
         }
-        let rendered = ChatSearch.renderedText(markdown: markdown)
+        let rendered = ChatSearch.renderedText(markdown: markdown, isToolCall: isToolCall)
         entries[itemID] = (markdown, rendered)
         return rendered
     }

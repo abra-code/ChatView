@@ -1,0 +1,122 @@
+// What a permission request says and what it leaves out (ChatPermissionText.swift). The web and Android have the same cases.
+
+import RichText
+import XCTest
+@testable import ChatView
+
+final class ChatPermissionTextTests: XCTestCase {
+    func testCharactersWithoutALookAreShownByTheirNumber() {
+        let cases = [
+            "rm \u{202E}txt.exe": "rm <U+202E>txt.exe", "a\u{0}b\u{7F}c\u{85}": "a<U+0000>b<U+007F>c<U+0085>",
+            "a\u{200B}b\u{2060}\u{FEFF}": "a<U+200B>b<U+2060><U+FEFF>", "\u{3164}\u{2800}\u{115F}": "<U+3164><U+2800><U+115F>",
+            "a\u{E0041}\u{E0100}\u{FE00}": "a<U+E0041><U+E0100><U+FE00>", "a\rb": "a<U+000D>b", "a\r": "a<U+000D>",
+            // A flag needs its end, and not too many tags.
+            "\u{1F3F4}\u{E0067}\u{E0062}": "\u{1F3F4}<U+E0067><U+E0062>",
+            "\u{1F3F4}\u{E007F}": "\u{1F3F4}<U+E007F>",
+            "\u{1F3F4}" + String(repeating: "\u{E0061}", count: 7) + "\u{E007F}": "\u{1F3F4}" + String(repeating: "<U+E0061>", count: 7) + "<U+E007F>",
+        ]
+        for (text, visible) in cases {
+            XCTAssertEqual(ChatVisibleText.visible(text), visible)
+        }
+        let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}"
+        for text in ["", "plain\ttext\nand\r\nmore", "caf\u{E9} \u{1F600}", "\u{1F468}\u{200D}\u{1F469}", "\u{2764}\u{FE0F} \u{2764}\u{FE0E}", "\u{645}\u{200C}\u{6CC}", scotland] {
+            XCTAssertEqual(Array(ChatVisibleText.visible(text).unicodeScalars), Array(text.unicodeScalars), text)
+        }
+    }
+
+    func testAnEntityOfTheMarkdownIsShownByItsNumberToo() {
+        let document = ChatVisibleText.document(markdown: "a&#x202E;b **c\u{200B}**")
+        guard case .paragraph(let inlines)? = document.blocks.first else { return XCTFail("\(document)") }
+        XCTAssertEqual(inlines.plainText, "a<U+202E>b c<U+200B>")
+        XCTAssertEqual(ChatSearch.renderedText(markdown: "a&#x202E;b", isToolCall: true), "a<U+202E>b")
+    }
+
+    private func isAll(_ source: String) -> Bool {
+        ChatMarkdownCoverage.isAllDrawn(source, RichTextMarkdownParser.parse(source))
+    }
+
+    func testMarkdownThatIsDrawnWhole() {
+        for source in [
+            "", "Plain text, with 2 * 3 * 4 and snake_case_word.", "# A *title* #\n\n**bold** and ***both*** and ~~gone~~ and `code`",
+            "- one\n- two\n  1. three\n  1. four\n\n3) five", "> a quote\n> 1. with a list", "```sh\nrm -rf build\n1. x\n```",
+            "~~~\n[x]: y\n~~~", "| a | b |\n|---|:-:|\n| 1 | 2 |\n| 3 |", "a &amp; b &lt;c&gt;", "`&amp;`", "a\\*b\\*",
+            "<b>HTML</b> <!-- as it is -->", "[not a link]", "one  \ntwo\n***\nthree",
+            "https://a.example/x?y=1 and www.b.example and me@c.example", "<https://a.example>",
+            "[https://a.example/a](https://a.example/a)", "[a.example](https://a.example)",
+            "https://a.example and https://a.example/longer", "\u{1F600} caf\u{E9}",
+        ] {
+            XCTAssertTrue(isAll(source), source)
+        }
+    }
+
+    func testMarkdownThatLeavesSomethingOut() {
+        for source in [
+            "[here](https://a.example)", "[https://a.example](https://b.example)", "[x](//)", "[a][r]\n\n[r]: https://a.example",
+            "[r]: https://a.example \"words\"", "[https://a.example](https://a.example \"and more\")", "- [here](https://a.example)",
+            "> **[here](https://a.example)**", "| [here](https://a.example) |\n|---|", "![a picture](https://a.example/p.png)",
+            "[]()evil [x](javascript:run)", "```sh and more words\nls\n```",
+        ] {
+            XCTAssertFalse(isAll(source), source)
+        }
+    }
+
+    func testTheComparisonIsFastEnough() {
+        let source = (0..<4000).map { "https://a.example/\($0)" }.joined(separator: " ")
+        let start = ContinuousClock.now
+        XCTAssertTrue(isAll(source))
+        print("comparison took", ContinuousClock.now - start)
+    }
+
+    private func option(_ name: String, _ kind: PermissionRequest.Option.Kind) -> PermissionRequest.Option {
+        PermissionRequest.Option(id: name, name: name, kind: kind)
+    }
+
+    func testAnOptionSaysWhatItDoesWhereItsNameDoesNot() {
+        XCTAssertEqual(ChatPermissionText.labels(of: [option("Yes", .allowOnce), option("No", .rejectOnce)]), ["Yes", "No"])
+        XCTAssertEqual(ChatPermissionText.labels(of: [option("  ", .allowAlways), option("", .rejectOnce)]),
+                       ["Allows it always", "Rejects it this time"])
+        XCTAssertEqual(ChatPermissionText.labels(of: [option("OK", .allowOnce), option(" ok ", .allowAlways), option("No", .rejectOnce)]),
+                       ["OK - Allows it this time", " ok  - Allows it always", "No"])
+        XCTAssertEqual(ChatPermissionText.labels(of: [option("No\u{202E}", .allowOnce)]), ["No<U+202E>"])
+    }
+
+    func testTheNotice() {
+        typealias Call = ChatPermissionText.Call
+        func notice(_ call: Call?) -> String { ChatPermissionText.notice(isQuestionCut: false, areOptionsCut: false, call: call) }
+        let away = "Not all of what this would allow is in view."
+        let cut = "What this would allow is not shown in full."
+        XCTAssertEqual(notice(nil), "This chat has no details of what this would allow.")
+        XCTAssertEqual(notice(Call(isOpen: true, isWhole: true, isInView: true)), "")
+        XCTAssertEqual(notice(Call(isOpen: true, isWhole: true, isInView: false)), away)
+        XCTAssertEqual(notice(Call(isOpen: true, isWhole: false, isInView: true)), cut)
+        XCTAssertEqual(notice(Call(isOpen: true, isWhole: false, isInView: false)), "\(cut) \(away)")
+        XCTAssertEqual(notice(Call(isOpen: false, isWhole: false, isInView: true)), away)
+        XCTAssertEqual(ChatPermissionText.notice(isQuestionCut: true, areOptionsCut: true, call: Call(isOpen: true, isWhole: true, isInView: true)),
+                       "The question is longer than what is in view. Not all of the options are in view.")
+    }
+
+    private func call(_ content: String = "", diff: ToolCallDiff? = nil, input: String? = nil, output: String? = nil) -> ToolCallModel {
+        ToolCallModel(id: "t", title: "t", kind: .edit, status: .pending, contentText: content, diff: diff, rawInput: input, rawOutput: output)
+    }
+
+    private func lines(_ count: Int) -> String { (0..<count).map(String.init).joined(separator: "\n") }
+
+    func testWhetherACallIsShownWhole() {
+        let long = String(repeating: "x", count: 100_000)
+        for whole in [
+            call(), call(long, input: long), call(output: long + "x"), call("[a](https://b.example)", output: "[a](https://b.example)"),
+            call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(1_900))),
+        ] {
+            XCTAssertTrue(whole.isShownWhole(showsDiff: true))
+        }
+        for part in [
+            call(long + "x"), call(input: long + "x"), call("[a](https://b.example)"), call("a&#x202E;b"),
+            call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(2_100))),
+            call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(4_100))),
+            call(diff: ToolCallDiff(path: "p", oldText: "a\nb", newText: "a\nb")),
+        ] {
+            XCTAssertFalse(part.isShownWhole(showsDiff: true))
+        }
+        XCTAssertFalse(call(diff: ToolCallDiff(path: "p", oldText: "a", newText: "b")).isShownWhole(showsDiff: false))
+    }
+}

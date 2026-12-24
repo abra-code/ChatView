@@ -60,6 +60,16 @@ public struct ChatView: View {
     @State private var highlightedItemID: String?
     @State private var scrollRequest: String?
     @State private var isTopInReach = false
+    // The card of the call that the oldest permission request is about, and "Show" on the permission card, by its count.
+    @State private var askedCard: AskedCard?
+    @State private var showCount = 0
+    @State private var chatHeight: CGFloat = 0
+    @State private var askedCallCoverage = ToolCallCoverage()
+
+    private struct AskedCard: Equatable {
+        let isOpen: Bool
+        let isInView: Bool
+    }
     // Find: the hit index the last in-row alignment served, so each hit is re-aligned at most once.
     @State private var findAlignedIndex: Int?
     @StateObject private var audio = ChatAudioController()
@@ -98,9 +108,17 @@ public struct ChatView: View {
             transcript
             if let request = store.pendingPermissions.first {
                 Divider()
-                PermissionCard(request: request) { optionID in
+                let call = askedCall
+                PermissionCard(request: request, toolCall: call, shownCall: shownCall(call),
+                               maxPartHeight: max(60, chatHeight * 0.2), show: { showCount += 1 }) { optionID in
+                    // A press can end before the card is drawn anew after a change. It was meant for what was on screen.
+                    guard let current = store.pendingPermissions.first,
+                          PermissionCard.Asked(current, askedCall) == PermissionCard.Asked(request, call) else { return }
                     store.respondToPermission(request.id, optionID: optionID)
                 }
+                .layoutPriority(1)   // its room comes from the transcript
+                // Another view for another request, so that the keyboard does not stay on an option.
+                .id(request.id)
             }
             // readOnly is the history-viewer mode: no composer, no slash-command menu. The
             // status bar stays to show a restored usage total, but with no live session there are no
@@ -128,6 +146,7 @@ public struct ChatView: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { chatHeight = $0 }
         .onAppear { store.start() }
         .onChange(of: store.find.current) { _, hit in
             scrollToFindHit(hit)
@@ -169,6 +188,32 @@ public struct ChatView: View {
                 awaitingLongEnough = true
             }
         }
+    }
+
+    // MARK: - The call that a permission request is about
+
+    /// The call of the oldest request, when the transcript shows one. The dual alignment has no tool cards.
+    private var askedCall: ToolCallModel? {
+        guard config.alignment != .dual, let id = store.pendingPermissions.first?.toolCallID else {
+            return nil
+        }
+        for case .toolCall(let call) in store.items.reversed() where call.id == id {
+            return call
+        }
+        return nil
+    }
+
+    private var showsDiffs: Bool {
+        config.surfaces.diffs != .hidden
+    }
+
+    private func shownCall(_ call: ToolCallModel?) -> ChatPermissionText.Call? {
+        guard let call, call.hasDetail(showsDiff: showsDiffs) else {
+            return nil
+        }
+        return ChatPermissionText.Call(isOpen: askedCard?.isOpen ?? false,
+                                       isWhole: askedCallCoverage.isWhole(call, showsDiff: showsDiffs),
+                                       isInView: askedCard?.isInView ?? false)
     }
 
     /// While an approval is pending, the composer input pauses (the Stop control stays live).
@@ -250,6 +295,32 @@ public struct ChatView: View {
                             }
                     }
                     .allowsHitTesting(false)
+                }
+                // What a permission request is about: whether its card is unfolded and all in view. Resolved here for
+                // the same reason.
+                .overlayPreferenceValue(ChatAskedCallKey.self) { card in
+                    GeometryReader { geometry in
+                        let frame = card.map { geometry[$0.bounds] }
+                        let seen = frame.map { frame in
+                            AskedCard(isOpen: card?.isOpen ?? false,
+                                      isInView: frame.minY >= -1 && frame.maxY <= geometry.size.height + 1)
+                        }
+                        Color.clear
+                            .onChange(of: seen, initial: true) { _, seen in askedCard = seen }
+                    }
+                    .allowsHitTesting(false)
+                }
+                .onChange(of: showCount) {
+                    guard let id = askedCall?.id else { return }
+                    // From its beginning. The reader is not at the end then, and the row is as high as it will be only
+                    // after it has unfolded.
+                    isPinnedToBottom = false
+                    for delay in [0, 0.05] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                            pinTracker.noteProgrammaticScroll()
+                            proxy.scrollTo(id, anchor: .top)
+                        }
+                    }
                 }
                 .onChange(of: store.items) { old, new in
                     // A prepended history page: restore the scroll to the item that was the first, so the view
@@ -490,7 +561,9 @@ public struct ChatView: View {
                         inputFind: store.find.ranges(for: call.id, field: .input),
                         outputFind: store.find.ranges(for: call.id, field: .output),
                         remoteImages: config.remoteImages,
-                        awaitingPermission: store.pendingPermissions.contains { $0.toolCallID == call.id })
+                        awaitingPermission: store.pendingPermissions.contains { $0.toolCallID == call.id },
+                        limits: store.askedToolCalls.contains(call.id) ? .asked : .preview,
+                        isAskedNow: store.pendingPermissions.first?.toolCallID == call.id, showCount: showCount)
         case .image(let item):
             ImageRow(role: item.role, image: item.image, config: config)
         case .system(let id, let text):
@@ -1602,13 +1675,13 @@ enum ToolDetailText {
         call.contentText == call.rawOutput ? "" : call.contentText
     }
 
-    static func capped(_ text: String) -> String {
+    static func capped(_ text: String, limit: Int = cap) -> String {
         // UTF-16 length: `count` walks every grapheme of a megabyte read, twice, before the cap applies.
         let length = text.utf16.count
-        guard length > cap else {
+        guard length > limit else {
             return text
         }
-        return text.prefix(cap) + "\n\u{2026} (truncated, \(length - cap) more characters)"
+        return text.prefix(limit) + "\n\u{2026} (truncated, \(length - limit) more characters)"
     }
 }
 
@@ -1622,7 +1695,8 @@ enum ToolDetailText {
 // transcript - the mainstream agentic UX shows the fact of the call, not its payload.
 // "collapsed" additionally shrinks the card to a compact caption row (Thoughts-style).
 // Expanded detail renders through ToolDetailText.capped so a megabyte read stays a
-// preview. Diffs render through the standalone DiffView component (a line diff with hunks
+// preview, except for a call that a permission request is or was about, which is shown at length.
+// Characters without a look of their own are shown by their number (ChatVisibleText). Diffs render through the standalone DiffView component (a line diff with hunks
 // and old / new line-number gutters); surfaces.diffs "hidden" drops them from the card.
 private struct ToolCallRow: View {
     let call: ToolCallModel
@@ -1634,6 +1708,9 @@ private struct ToolCallRow: View {
     let outputFind: (ranges: [NSRange], current: Int?)?
     let remoteImages: ChatConfiguration.RemoteImages
     let awaitingPermission: Bool   // a permission request names this call and is not answered yet
+    let limits: ToolDetailLimits
+    let isAskedNow: Bool           // and it is the oldest, the one the permission card shows
+    let showCount: Int             // goes up with each "Show" of the permission card
     @State private var expanded = false
 
     var body: some View {
@@ -1652,6 +1729,11 @@ private struct ToolCallRow: View {
                 expanded = true
             }
         }
+        .onChange(of: showCount) {
+            if isAskedNow && hasDetail {
+                expanded = true
+            }
+        }
         // The current hit is in the folded detail: open the card so the reader lands on it. `initial:
         // true` for the lazy row materialized by the scroll to its hit (see ThoughtRow).
         .onChange(of: hasCurrentDetailHit, initial: true) { _, isCurrent in
@@ -1663,23 +1745,29 @@ private struct ToolCallRow: View {
         return Group {
             if compact {
                 column
+                    .anchorPreference(key: ChatAskedCallKey.self, value: .bounds, transform: askedCard)
             } else {
                 column
                     .padding(10)
                     .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.15)))
+                    .anchorPreference(key: ChatAskedCallKey.self, value: .bounds, transform: askedCard)
             }
         }
+    }
+
+    private func askedCard(_ bounds: Anchor<CGRect>) -> ChatAskedCallKey.Card? {
+        isAskedNow ? ChatAskedCallKey.Card(isOpen: expanded && hasDetail, bounds: bounds) : nil
     }
 
     private var header: some View {
         HStack(spacing: 6) {
             Image(systemName: kindIcon)
                 .foregroundStyle(.secondary)
-            ChatHighlightedText(call.title, find: titleFind)
+            ChatHighlightedText(ChatVisibleText.visible(call.title), find: titleFind)
                 .font(compact ? .caption : .callout.weight(.medium))
                 .foregroundStyle(compact ? Color.secondary : Color.primary)
-                .lineLimit(compact ? 1 : 2)
+                .lineLimit(limits == .asked ? nil : compact ? 1 : 2)
             if hasDetail {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
@@ -1700,20 +1788,22 @@ private struct ToolCallRow: View {
     @ViewBuilder
     private var detail: some View {
         if !ToolDetailText.body(of: call).isEmpty {
-            RichText(markdown: ToolDetailText.capped(ToolDetailText.body(of: call))).findHighlights(detailHighlights)
+            RichText(ChatVisibleText.document(markdown: ToolDetailText.capped(ToolDetailText.body(of: call), limit: limits.text)))
+                .findHighlights(detailHighlights)
                 .remoteImages(remoteImages.richText)
         }
         if showsDiff, let diff = call.diff {
-            Text(diff.path)
+            Text(ChatVisibleText.visible(diff.path))
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
-            DiffView(oldText: diff.oldText ?? "", newText: diff.newText)
+            DiffView(oldText: ChatVisibleText.visible(diff.oldText ?? ""), newText: ChatVisibleText.visible(diff.newText),
+                     maxRenderedLines: limits.diffLines)
         }
         if let rawInput = call.rawInput {
-            labeledCode("Input", ToolDetailText.capped(rawInput), find: inputFind)
+            labeledCode("Input", shown(rawInput), find: inputFind)
         }
         if let rawOutput = call.rawOutput {
-            labeledCode("Output", ToolDetailText.capped(rawOutput), find: outputFind)
+            labeledCode("Output", shown(rawOutput), find: outputFind)
         }
     }
 
@@ -1723,7 +1813,11 @@ private struct ToolCallRow: View {
     }
 
     private var hasDetail: Bool {
-        !call.contentText.isEmpty || (showsDiff && call.diff != nil) || call.rawInput != nil || call.rawOutput != nil
+        call.hasDetail(showsDiff: showsDiff)
+    }
+
+    private func shown(_ text: String) -> String {
+        ChatVisibleText.visible(ToolDetailText.capped(text, limit: limits.text))
     }
 
     @ViewBuilder
@@ -1774,40 +1868,6 @@ private struct ToolCallRow: View {
             Image(systemName: "xmark.circle.fill")
                 .foregroundStyle(.red)
         }
-    }
-}
-
-// MARK: - Permission card (agentic approval gate)
-
-// The head of the pending-permission queue, pinned between the transcript and the
-// composer: the agent's question plus one button per agent-offered option (allow
-// variants prominent, reject variants bordered). An inline gate rather than a
-// window-modal sheet so an embedded Chat element never takes over the host window;
-// the composer input pauses while a request is pending.
-private struct PermissionCard: View {
-    let request: PermissionRequest
-    let respond: (String?) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(request.title, systemImage: "lock.shield")
-                .font(.callout.weight(.medium))
-            HStack(spacing: 8) {
-                ForEach(request.options) { option in
-                    if option.kind.allows {
-                        Button(option.name) { respond(option.id) }
-                            .buttonStyle(.borderedProminent)
-                    } else {
-                        Button(option.name, role: .destructive) { respond(option.id) }
-                            .buttonStyle(.bordered)
-                    }
-                }
-            }
-            .controlSize(.small)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.secondary.opacity(0.08))
     }
 }
 
