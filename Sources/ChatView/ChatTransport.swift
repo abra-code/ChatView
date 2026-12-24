@@ -376,15 +376,14 @@ final class LocalChatTransport: ChatTransport, @unchecked Sendable {
             status: .pending, contentText: "",
             diff: ChatReplyContent.agenticDiff(), rawInput: nil, rawOutput: nil)))
         let requestID = "\(itemID)-permission"
-        continuation.yield(.permissionRequest(PermissionRequest(
+        let optionID = await awaitPermission(PermissionRequest(
             id: requestID, toolCallID: editID,
             title: "Allow the agent to edit Sources/Greeting.swift?",
             options: [
                 PermissionRequest.Option(id: "allow-once", name: "Allow once", kind: .allowOnce),
                 PermissionRequest.Option(id: "allow-always", name: "Always allow", kind: .allowAlways),
                 PermissionRequest.Option(id: "reject-once", name: "Reject", kind: .rejectOnce),
-            ])))
-        let optionID = await awaitPermission(requestID: requestID)
+            ]))
         if Task.isCancelled {
             continuation.yield(.toolCallUpdate(ToolCallUpdate(id: editID, status: .failed)))
             continuation.yield(.messageEnd(itemID: itemID, stopReason: "cancelled"))
@@ -423,20 +422,23 @@ final class LocalChatTransport: ChatTransport, @unchecked Sendable {
         continuation.yield(.plan(entries))
     }
 
-    /// Parks the scripted turn until the UI answers the permission request (via
+    /// Asks the UI, and parks the scripted turn until it answers the permission request (via
     /// `.permissionResponse`) or the turn is cancelled. Returns the chosen option ID,
     /// or nil when cancelled / dismissed. Registration and resumption both go through
     /// `lock`, and the cancellation handler resumes-with-nil exactly once (whichever of
     /// registration-after-cancel or cancel-after-registration happens, the continuation
     /// is taken out of `pendingPermission` before resuming).
-    private func awaitPermission(requestID: String) async -> String? {
+    /// The request is told together with the registration: the answer can come at once, and one
+    /// that finds nothing registered is lost, so the turn would wait forever.
+    private func awaitPermission(_ request: PermissionRequest) async -> String? {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (checked: CheckedContinuation<String?, Never>) in
                 let alreadyCancelled = lock.withLock { () -> Bool in
                     if Task.isCancelled {
                         return true
                     }
-                    pendingPermission = (requestID, checked)
+                    pendingPermission = (request.id, checked)
+                    continuation.yield(.permissionRequest(request))
                     return false
                 }
                 if alreadyCancelled {

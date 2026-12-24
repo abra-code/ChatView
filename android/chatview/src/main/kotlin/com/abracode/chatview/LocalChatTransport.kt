@@ -209,21 +209,17 @@ class LocalChatTransport(
                 ),
             ),
         )
-        val requestID = "$itemID-permission"
-        emit(
-            ChatEvent.PermissionRequestEvent(
-                PermissionRequest(
-                    id = requestID, toolCallID = editID,
-                    title = "Allow the agent to edit Sources/Greeting.swift?",
-                    options = listOf(
-                        PermissionRequest.Option("allow-once", "Allow once", PermissionRequest.Option.Kind.ALLOW_ONCE),
-                        PermissionRequest.Option("allow-always", "Always allow", PermissionRequest.Option.Kind.ALLOW_ALWAYS),
-                        PermissionRequest.Option("reject-once", "Reject", PermissionRequest.Option.Kind.REJECT_ONCE),
-                    ),
+        val optionID = awaitPermission(
+            PermissionRequest(
+                id = "$itemID-permission", toolCallID = editID,
+                title = "Allow the agent to edit Sources/Greeting.swift?",
+                options = listOf(
+                    PermissionRequest.Option("allow-once", "Allow once", PermissionRequest.Option.Kind.ALLOW_ONCE),
+                    PermissionRequest.Option("allow-always", "Always allow", PermissionRequest.Option.Kind.ALLOW_ALWAYS),
+                    PermissionRequest.Option("reject-once", "Reject", PermissionRequest.Option.Kind.REJECT_ONCE),
                 ),
             ),
         )
-        val optionID = awaitPermission(requestID)
         if (!coroutineContext.isActive) {
             emit(ChatEvent.ToolCallUpdateEvent(ToolCallUpdate(id = editID, status = ToolCallModel.Status.FAILED)))
             emit(ChatEvent.MessageEnd(itemID = itemID, stopReason = "cancelled"))
@@ -268,12 +264,14 @@ class LocalChatTransport(
     }
 
     /**
-     * Parks the scripted turn until the UI answers the permission request (via `.permissionResponse`) or the turn is
-     * cancelled. Returns the chosen option ID, or null when cancelled / dismissed.
+     * Asks the UI, and parks the scripted turn until it answers the permission request (via `.permissionResponse`) or the
+     * turn is cancelled. Returns the chosen option ID, or null when cancelled / dismissed. The answer can come at once, and
+     * one that finds nothing registered is lost, so the request is told last.
      */
-    private suspend fun awaitPermission(requestID: String): String? {
+    private suspend fun awaitPermission(request: PermissionRequest): String? {
         val deferred = CompletableDeferred<String?>()
-        synchronized(lock) { pendingPermission = requestID to deferred }
+        synchronized(lock) { pendingPermission = request.id to deferred }
+        emit(ChatEvent.PermissionRequestEvent(request))
         return try {
             deferred.await()
         } catch (_: CancellationException) {

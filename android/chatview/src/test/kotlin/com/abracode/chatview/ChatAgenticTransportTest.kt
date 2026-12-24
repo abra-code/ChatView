@@ -7,8 +7,10 @@ package com.abracode.chatview
 // the channel. The transport runs on a StandardTestDispatcher(testScheduler) so the whole turn is deterministic.
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -104,6 +106,28 @@ class ChatAgenticTransportTest {
         assertEquals("the scripted turn lays out a three-step plan", 3, turn.lastPlan.size)
         assertTrue("the final plan re-emit completes every step", turn.lastPlan.all { it.status == PlanEntry.Status.COMPLETED })
         assertEquals("the turn ends with a usage report", 2350, turn.usage?.used)
+    }
+
+    /** The answer comes while the transport asks. One that came too early was lost, and the turn waited forever. */
+    @Test
+    fun answerThatComesAtOnceIsNotLost() = runTest {
+        val transport = agenticTransport(StandardTestDispatcher(testScheduler))
+        var stopReason: String? = null
+        val answers = launch(Dispatchers.Unconfined) {
+            for (event in transport.events) {
+                if (event is ChatEvent.PermissionRequestEvent) {
+                    transport.send(ChatCommand.PermissionResponse(event.request.id, "reject-once"))
+                } else if (event is ChatEvent.MessageEnd) {
+                    stopReason = event.stopReason
+                }
+            }
+        }
+        transport.start()
+        transport.send(ChatCommand.Prompt("please tweak the greeting"))
+        advanceUntilIdle()
+        assertEquals("end_turn", stopReason)
+        transport.stop()
+        answers.cancel()
     }
 
     @Test

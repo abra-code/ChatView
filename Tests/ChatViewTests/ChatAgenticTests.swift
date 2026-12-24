@@ -410,6 +410,43 @@ final class ChatAgenticTransportTests: XCTestCase {
         XCTAssertTrue(turn.finalText.contains("did not apply"), "the summary must reflect the rejection")
     }
 
+    /// The answer can come while the transport still asks. One that came too early was lost, and the turn waited forever.
+    /// Many turns at once, as the time between the two was short.
+    func testAnswerThatComesAtOnceIsNotLost() async {
+        let lost = await withTaskGroup(of: Int.self) { group in
+            for _ in 1...16 {
+                group.addTask {
+                    var lost = 0
+                    for _ in 1...2_000 where await Self.runTurnThatIsAnsweredAtOnce() != "end_turn" {
+                        lost += 1
+                    }
+                    return lost
+                }
+            }
+            return await group.reduce(0, +)
+        }
+        XCTAssertEqual(lost, 0)
+    }
+
+    private static func runTurnThatIsAnsweredAtOnce() async -> String? {
+        let transport = LocalChatTransport(config: ChatTransportConfig(settings: ["reply": "agentic", "chunkMs": 0]),
+                                           logger: TestLogger())
+        await transport.send(.prompt(text: "refactor the greeting"))
+        let limit = Task {
+            try await Task.sleep(nanoseconds: 10_000_000_000)
+            await transport.send(.cancel)   // so that a lost answer fails the test and does not hang it
+        }
+        defer { limit.cancel() }
+        for await event in transport.events {
+            if case .permissionRequest(let request) = event {
+                await transport.send(.permissionResponse(requestID: request.id, optionID: "reject-once"))
+            } else if case .messageEnd(_, let reason?) = event {
+                return reason
+            }
+        }
+        return nil
+    }
+
     func testAgenticAdvertisesSlashCommands() async {
         let transport = LocalChatTransport(config: ChatTransportConfig(settings: ["reply": "agentic", "chunkMs": 0]), logger: TestLogger())
         await transport.start()
