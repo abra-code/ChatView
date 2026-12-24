@@ -80,13 +80,20 @@ public struct ChatView: View {
         let sender: String?
     }
 
+    private var allowsLocalImage: (@MainActor (URL) -> Bool)?
+
+    /// `allowsLocalImage` is asked before a picture from a local file is shown, wherever the conversation names one. Without
+    /// it none is refused. Either way such a picture loads when the configuration's `remoteImages` says so.
+    /// Its answer for a file should not change while the chat is on the screen: rows already drawn need not ask again.
     public init(configuration: ChatConfiguration,
                 logger: any ChatLogger = ConsoleChatLogger(),
                 contentSource: (any ChatContentSource)? = nil,
-                hostEvents: ChatHostEventSink? = nil) {
+                hostEvents: ChatHostEventSink? = nil,
+                allowsLocalImage: (@MainActor (URL) -> Bool)? = nil) {
         self.init(configuration: configuration,
                   store: ChatStore(config: configuration, logger: logger, contentSource: contentSource,
                                    hostEvents: hostEvents))
+        self.allowsLocalImage = allowsLocalImage
     }
 
     /// For tests, which drive the store of a hosted view themselves.
@@ -106,6 +113,7 @@ public struct ChatView: View {
                 Divider()
             }
             transcript
+                .environment(\.chatPictures, ChatPicturePolicy(remoteImages: config.remoteImages, allowsLocalImage: allowsLocalImage))
             if let request = store.pendingPermissions.first {
                 Divider()
                 let call = askedCall
@@ -551,8 +559,7 @@ public struct ChatView: View {
                        highlights: store.find.highlights(for: message.id, style: chatFindStyle))
         case .thought(let thought):
             ThoughtRow(thought: thought, initiallyExpanded: config.surfaces.thoughts != .collapsed,
-                       highlights: store.find.highlights(for: thought.id, style: chatFindStyle),
-                       remoteImages: config.remoteImages)
+                       highlights: store.find.highlights(for: thought.id, style: chatFindStyle))
         case .toolCall(let call):
             ToolCallRow(call: call, compact: config.surfaces.toolCalls == .collapsed,
                         showsDiff: config.surfaces.diffs != .hidden,
@@ -560,7 +567,6 @@ public struct ChatView: View {
                         detailHighlights: store.find.highlights(for: call.id, style: chatFindStyle),
                         inputFind: store.find.ranges(for: call.id, field: .input),
                         outputFind: store.find.ranges(for: call.id, field: .output),
-                        remoteImages: config.remoteImages,
                         awaitingPermission: store.pendingPermissions.contains { $0.toolCallID == call.id },
                         limits: store.askedToolCalls.contains(call.id) ? .asked : .preview,
                         isAskedNow: store.pendingPermissions.first?.toolCallID == call.id, showCount: showCount)
@@ -1193,6 +1199,7 @@ private extension View {
 // MARK: - Message row (single alignment)
 
 private struct MessageRow: View {
+    @Environment(\.chatPictures) private var pictures
     let message: ChatMessage
     let config: ChatConfiguration
     let highlights: RichTextHighlights?
@@ -1223,7 +1230,7 @@ private struct MessageRow: View {
         if message.text.isEmpty && message.isStreaming {
             Text("\u{2026}").foregroundStyle(.secondary)
         } else {
-            RichText(markdown: message.text).findHighlights(highlights).remoteImages(config.remoteImages.richText)
+            RichText(markdown: message.text).findHighlights(highlights).chatPictures(pictures)
         }
     }
 
@@ -1240,14 +1247,12 @@ private struct MessageRow: View {
 private struct ThoughtRow: View {
     let thought: ChatMessage
     let highlights: RichTextHighlights?
-    let remoteImages: ChatConfiguration.RemoteImages
+    @Environment(\.chatPictures) private var pictures
     @State private var expanded: Bool
 
-    init(thought: ChatMessage, initiallyExpanded: Bool, highlights: RichTextHighlights? = nil,
-         remoteImages: ChatConfiguration.RemoteImages) {
+    init(thought: ChatMessage, initiallyExpanded: Bool, highlights: RichTextHighlights? = nil) {
         self.thought = thought
         self.highlights = highlights
-        self.remoteImages = remoteImages
         _expanded = State(initialValue: initiallyExpanded)
     }
 
@@ -1258,7 +1263,7 @@ private struct ThoughtRow: View {
                     Text("\u{2026}").foregroundStyle(.secondary)
                 } else {
                     RichText(markdown: thought.text).findHighlights(highlights)
-                        .remoteImages(remoteImages.richText).opacity(0.75)
+                        .chatPictures(pictures).opacity(0.75)
                 }
             }
             .padding(.top, 4)
@@ -1665,7 +1670,7 @@ private struct ToolCallRow: View {
     let detailHighlights: RichTextHighlights?
     let inputFind: (ranges: [NSRange], current: Int?)?
     let outputFind: (ranges: [NSRange], current: Int?)?
-    let remoteImages: ChatConfiguration.RemoteImages
+    @Environment(\.chatPictures) private var pictures
     let awaitingPermission: Bool   // a permission request names this call and is not answered yet
     let limits: ToolDetailLimits
     let isAskedNow: Bool           // and it is the oldest, the one the permission card shows
@@ -1749,7 +1754,7 @@ private struct ToolCallRow: View {
         if !ToolDetailText.body(of: call).isEmpty {
             RichText(ChatVisibleText.document(markdown: ToolDetailText.capped(ToolDetailText.body(of: call), limit: limits.text)))
                 .findHighlights(detailHighlights)
-                .remoteImages(remoteImages.richText)
+                .chatPictures(pictures)
         }
         if showsDiff, let diff = call.diff {
             Text(ChatVisibleText.visible(diff.path))
@@ -1832,7 +1837,7 @@ private struct ToolCallRow: View {
 
 // MARK: - Image row (single alignment)
 
-// A standalone image element. Rendered with CachedImage (the AsyncImageCache view): bytes come from the
+// A standalone image element. Rendered with ChatPicture over CachedImage (the AsyncImageCache view): bytes come from the
 // shared memory + disk cache, decoded/scaled off the main thread; the box reserves the image's aspect up
 // front (from the transport-provided pixelSize when known) so hydration does not reflow the transcript.
 // The image is capped to a readable bubble width; maxPixelWidth bounds the decoded resolution to ~3x that.
@@ -1851,12 +1856,8 @@ private struct ImageRow: View {
                     Text(label).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            CachedImage(url: image.url,
-                        intrinsicSize: image.pixelSize,
-                        cornerRadius: 10,
-                        maxPixelWidth: Self.maxDisplayWidth * 3)
+            ChatPicture(image: image, cornerRadius: 10, maxPixelWidth: Self.maxDisplayWidth * 3)
                 .frame(maxWidth: Self.maxDisplayWidth, alignment: .leading)
-                .accessibilityLabel(image.alt.isEmpty ? Text("Image") : Text(image.alt))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

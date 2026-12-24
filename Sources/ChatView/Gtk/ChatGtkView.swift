@@ -50,6 +50,13 @@ public final class ChatGtkView {
         set { transcript.allowsLink = newValue }
     }
 
+    /// Whether a picture from a local file may be shown. Without it none is refused. Either way such a picture loads when the
+    /// configuration's `remoteImages` says so. Set it before there is a conversation: it is not asked again for what is shown.
+    public var allowsLocalImage: (@MainActor (URL) -> Bool)? {
+        get { transcript.allowsLocalImage }
+        set { transcript.allowsLocalImage = newValue }
+    }
+
     let store: ChatStore
     let transcript: ChatGtkTranscript
     /// The oldest permission request that waits, between the two.

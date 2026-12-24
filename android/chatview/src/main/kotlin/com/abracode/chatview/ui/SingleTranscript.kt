@@ -18,11 +18,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.abracode.asyncimagecache.CachedImage
-import com.abracode.asyncimagecache.ContentMode
 import com.abracode.chatview.ChatConfiguration
 import com.abracode.chatview.ChatItem
 import com.abracode.chatview.ChatMessage
@@ -61,6 +58,7 @@ private fun SingleMessageRow(message: ChatMessage, actions: DualRowActions, find
                     onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                     remoteImages = actions.config.remoteImages.richText,
                     linksEnabled = LocalChatEnabled.current,
+                    localImages = LocalChatPictures.current::mode,
                 )
             }
         }
@@ -72,15 +70,7 @@ private fun SingleMessageRow(message: ChatMessage, actions: DualRowActions, find
 private fun SingleImageRow(item: ChatItem.Image, config: ChatConfiguration) {
     val image = item.item.image
     LabeledRow(item.item.role, config) {
-        CachedImage(
-            url = image.url,
-            modifier = Modifier.widthIn(max = SingleImageMaxWidth),
-            intrinsicSize = image.pixelSize?.let { Size(it.width.toFloat(), it.height.toFloat()) },
-            cornerRadius = 10.dp,
-            contentMode = ContentMode.Fill,
-            maxPixelWidth = SingleImageMaxWidth.value * 3f,
-            contentDescription = image.alt.ifEmpty { "Image" },
-        )
+        ChatPicture(image, 10.dp, SingleImageMaxWidth.value * 3f, Modifier.widthIn(max = SingleImageMaxWidth))
     }
 }
 

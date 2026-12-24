@@ -122,6 +122,7 @@ struct DualTranscriptRow: View {
 // MARK: - Message row (dual)
 
 private struct DualMessageRow: View {
+    @Environment(\.chatPictures) private var pictures
     let ctx: DualRowContext
     let message: ChatMessage
     let config: ChatConfiguration
@@ -250,7 +251,7 @@ private struct DualMessageRow: View {
             // .hug so a dual bubble sizes to its text (up to the column width) instead of filling the
             // column like a v1 full-width row. The enclosing bubble's .frame(maxWidth:) is the cap.
             RichText(markdown: message.text).findHighlights(highlights).widthBehavior(.hug)
-                .remoteImages(config.remoteImages.richText)
+                .chatPictures(pictures)
         }
     }
 
@@ -318,6 +319,7 @@ private struct DualMessageRow: View {
 /// the picture - with the caption sent with it under it, in one bubble - and the same reaction badge, React
 /// and Reply entries a message bubble has, gated the same way. No time / delivery row yet, like the file row.
 private struct DualImageRow: View {
+    @Environment(\.chatPictures) private var pictures
     let ctx: DualRowContext
     let item: ChatImageItem
     let config: ChatConfiguration
@@ -381,7 +383,7 @@ private struct DualImageRow: View {
             VStack(alignment: .leading, spacing: 0) {
                 picture
                 RichText(markdown: caption).findHighlights(highlights).widthBehavior(.hug)
-                    .remoteImages(config.remoteImages.richText)
+                    .chatPictures(pictures)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
             }
@@ -394,9 +396,7 @@ private struct DualImageRow: View {
 
     // The alt text stays the picture's own label: the caption is its own accessible element right under it.
     private var picture: some View {
-        CachedImage(url: image.url, intrinsicSize: image.pixelSize, cornerRadius: 12,
-                    maxPixelWidth: maxBubbleWidth * 3)
-            .accessibilityLabel(image.alt.isEmpty ? Text("Image") : Text(image.alt))
+        ChatPicture(image: image, cornerRadius: 12, maxPixelWidth: maxBubbleWidth * 3)
     }
 }
 
@@ -460,6 +460,7 @@ final class ChatAudioController: ObservableObject {
 /// name + size + transfer state (a progress bar with a cancel button while transferring, a retry on
 /// failure); a voice message shows a play/pause button + a progress bar + the elapsed/total time.
 private struct DualFileRow: View {
+    @Environment(\.chatPictures) private var pictures
     let ctx: DualRowContext
     let file: ChatFile
     let config: ChatConfiguration
@@ -527,7 +528,7 @@ private struct DualFileRow: View {
             }
             if let caption {
                 RichText(markdown: caption).findHighlights(highlights).widthBehavior(.hug)
-                    .remoteImages(config.remoteImages.richText)
+                    .chatPictures(pictures)
             }
         }
         .padding(.horizontal, 10)
@@ -889,14 +890,16 @@ private struct DeliveryStatusCaption: View {
 
 // MARK: - Avatar
 
-/// A sender avatar: the resolved image, or a colored initials disc when no avatar resolves.
+/// A sender avatar: the resolved image, or a colored initials disc when no avatar resolves. The picture shows only where
+/// pictures load at once: nobody would click on so small a thing.
 struct AvatarView: View {
     let url: String?
     let name: String?
     let size: CGFloat
+    @Environment(\.chatPictures) private var pictures
 
     var body: some View {
-        if let url, let parsed = URL(string: url) {
+        if let url, let parsed = URL(string: url), pictures.showsAtOnce(parsed) {
             CachedImage(url: parsed, intrinsicSize: nil, cornerRadius: size / 2, maxPixelWidth: size * 3)
                 .frame(width: size, height: size)
                 .clipShape(Circle())

@@ -18,14 +18,14 @@ struct ChatGtkRowLook: Equatable {
     /// The label and the tint token of each role.
     var labels: [ChatRole: String] = [:]
     var tints: [ChatRole: String] = [:]
-    var remoteImages: ChatConfiguration.RemoteImages = .automatic
+    var pictures = ChatPicturePolicy()
     var opensThoughts = false
     var compactToolCalls = false
     var showsDiffs = true
 
     init(_ configuration: ChatConfiguration) {
         showsRoleLabels = configuration.showRoleLabels
-        remoteImages = configuration.remoteImages
+        pictures.remoteImages = configuration.remoteImages
         opensThoughts = configuration.surfaces.thoughts != .collapsed
         compactToolCalls = configuration.surfaces.toolCalls == .collapsed
         showsDiffs = configuration.surfaces.diffs != .hidden

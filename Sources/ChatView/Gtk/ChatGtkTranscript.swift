@@ -43,6 +43,7 @@ final class ChatGtkTranscript {
     }
 
     var allowsLink: @MainActor (URL) -> Bool = { _ in true }
+    var allowsLocalImage: (@MainActor (URL) -> Bool)?
 
     /// Told each time the following starts or ends.
     var onFollowingChanged: @MainActor (Bool) -> Void = { _ in }
@@ -229,6 +230,10 @@ final class ChatGtkTranscript {
                     gtk_box_reorder_child_after(column, row.widget, previous)
                 }
             } else {
+                var look = look
+                look.pictures.allowsLocalImage = { [weak self] url in
+                    self?.allowsLocalImage?(url) ?? true
+                }
                 row = ChatGtkRow(item, look: look) { [weak self] url in
                     self?.allowsLink(url) ?? false
                 }
