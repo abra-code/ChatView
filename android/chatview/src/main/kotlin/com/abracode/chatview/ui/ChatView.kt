@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.abracode.chatview.AskedPermission
 import com.abracode.chatview.ChatConfiguration
 import com.abracode.chatview.ChatContentSource
+import com.abracode.chatview.ChatContextState
 import com.abracode.chatview.ChatHostEventSink
 import com.abracode.chatview.ChatItem
 import com.abracode.chatview.ChatItemExcerpt
@@ -575,6 +576,14 @@ fun ChatView(
               onReplySubmitted = { replyTarget = null },
               onEditSubmitted = { editTargetID = null },
           )
+      }
+
+      // A state other than "loaded" is always shown, so that the reader knows what the next message brings along. In
+      // readOnly mode only a restored usage is left, as there is no session.
+      val contextState = store.contextState.takeIf { !configuration.readOnly && store.isConfigured }
+      if (store.usage != null || store.configOptions.isNotEmpty() || (contextState ?: ChatContextState.SYNCED) != ChatContextState.SYNCED) {
+          HorizontalDivider()
+          StatusLine(store.usage, store.configOptions, contextState) { optionID, value -> store.setConfigOption(optionID, value) }
       }
     }
 }
