@@ -764,7 +764,7 @@ private fun transferSubtitle(context: android.content.Context, file: ChatFile): 
         when (file.transferStatus) {
             FileTransferStatus.PENDING -> "Waiting..."
             FileTransferStatus.TRANSFERRING -> "${((file.progress ?: 0.0) * 100).toInt()}%"
-            FileTransferStatus.CANCELLED -> "Cancelled"
+            FileTransferStatus.CANCELLED -> "Canceled"
             else -> null
         },
     )

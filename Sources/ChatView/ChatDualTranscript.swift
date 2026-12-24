@@ -603,7 +603,7 @@ private struct DualFileRow: View {
         switch file.transferStatus {
         case .pending:      parts.append("Waiting\u{2026}")
         case .transferring: parts.append("\(Int((file.progress ?? 0) * 100))%")
-        case .cancelled:    parts.append("Cancelled")
+        case .cancelled:    parts.append("Canceled")
         case .completed, .failed: break
         }
         return parts.joined(separator: " \u{00B7} ")
