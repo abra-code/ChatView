@@ -6,7 +6,7 @@
 export { parseMarkdown } from "../../richtext/markdown/RichTextMarkdownParser.js";
 export { renderDocument } from "../../richtext/rendering/RichTextDOMRenderer.js";
 export { createImageMaker } from "../../richtext/rendering/RichTextImages.js";
-export { allowsImage, isRemoteImage, RichTextRemoteImages } from "../../richtext/RichTextURLPolicy.js";
+export { allowedLink, allowsImage, isRemoteImage, RichTextRemoteImages } from "../../richtext/RichTextURLPolicy.js";
 export { defaultSearchOptions, isValidQuery, matches, ranges } from "../../richtext/search/RichTextSearch.js";
 export { plainText } from "../../richtext/search/RichTextPlainText.js";
 export { CURRENT_HIGHLIGHT, documentText, MATCH_HIGHLIGHT, rangeEndpoints } from "../../richtext/find/RichTextFindHighlighter.js";
