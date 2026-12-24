@@ -750,6 +750,14 @@ class AcpRemoteTransportTest {
         }
     }
 
+    private fun ScriptedSocket.deliver(notification: Pair<String, JsonObject>) = deliver(
+        buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("method", notification.first)
+            put("params", notification.second)
+        },
+    )
+
     private fun turnEnded(turn: Int, seq: Int) = "bridge/turn_ended" to buildJsonObject {
         put("sessionId", "sess-1")
         put("seq", seq)
@@ -805,7 +813,7 @@ class AcpRemoteTransportTest {
     }
 
     @Test
-    fun aPromptAfterTheStop_goesOutAfterTheCancel() = runBlocking {
+    fun aPromptAfterTheStop_goesOutAfterTheEndOfTheStoppedTurn() = runBlocking {
         val bridge = ScriptedBridge()
         var echoKey = ""
         val (h, second) = stopBeforeReply(this, bridge) {
@@ -817,19 +825,102 @@ class AcpRemoteTransportTest {
         delay(200)
         assertTrue("the replay has not said what runs", second.frames("session/prompt").isEmpty())
 
-        val (method, params) = userMessage(echoKey, turn = 1, seq = 1)
-        second.deliver(
-            buildJsonObject {
-                put("jsonrpc", "2.0")
-                put("method", method)
-                put("params", params)
-            },
-        )
+        second.deliver(userMessage(echoKey, turn = 1, seq = 1))
+        h.collector.waitFor("the cancel") { second.frames("session/cancel").isNotEmpty() }
+        delay(200)
+        assertTrue("the bridge refuses it while the turn runs", second.frames("session/prompt").isEmpty())
+
+        second.deliver(turnEnded(1, seq = 2))
         h.collector.waitFor("the next prompt") { second.frames("session/prompt").isNotEmpty() }
         assertEquals(
             listOf("session/cancel", "session/prompt"),
             second.sentObjects().mapNotNull { it.str("method") }.takeLast(2),
         )
+        assertFalse(h.collector.log().any { it.startsWith("error:true:Stopped") })
+        h.transport.stop()
+    }
+
+    @Test
+    fun aPrompt_doesNotWaitForeverForTheEndOfTheStoppedTurn() = runBlocking {
+        val bridge = ScriptedBridge()
+        val (h, second) = stopBeforeReply(this, bridge) { echoKey ->
+            bridge.activeTurnAtAttach = 1
+            bridge.latestSeqAtAttach = 1
+            bridge.replayOnAttach = listOf(userMessage(echoKey, turn = 1, seq = 1))
+        }
+        h.collector.waitFor("the cancel") { second.frames("session/cancel").isNotEmpty() }
+        h.transport.longestStopWait = 300
+        launch(Dispatchers.IO) { h.transport.send(ChatCommand.Prompt("next")) }
+        delay(100)
+        assertTrue(second.frames("session/prompt").isEmpty())
+        h.collector.waitFor("the next prompt") { second.frames("session/prompt").isNotEmpty() }
+        h.transport.stop()
+    }
+
+    @Test
+    fun aStop_dropsThePromptThatWaitsForTheEndOfTheStoppedTurn() = runBlocking {
+        val bridge = ScriptedBridge()
+        val (h, second) = stopBeforeReply(this, bridge) { echoKey ->
+            bridge.activeTurnAtAttach = 1
+            bridge.latestSeqAtAttach = 1
+            bridge.replayOnAttach = listOf(userMessage(echoKey, turn = 1, seq = 1))
+        }
+        h.collector.waitFor("the cancel") { second.frames("session/cancel").isNotEmpty() }
+        launch(Dispatchers.IO) { h.transport.send(ChatCommand.Prompt("next")) }
+        delay(100)
+        h.transport.send(ChatCommand.Cancel)
+        h.collector.waitFor("the prompt that is not sent") {   // before the turn ends
+            h.collector.log().any { it.startsWith("error:true:Stopped before it was sent") }
+        }
+        second.deliver(turnEnded(1, seq = 2))
+        delay(100)
+        assertTrue(second.frames("session/prompt").isEmpty())
+
+        h.transport.send(ChatCommand.Prompt("another"))
+        assertEquals(1, second.frames("session/prompt").size)
+        h.transport.stop()
+    }
+
+    /**
+     * A prompt that was lost with the connection never gets a turn. A Stop of another turn after the reconnect names it
+     * all the same, and once that turn has ended no prompt is to wait for it.
+     */
+    @Test
+    fun aPromptLostWithTheConnection_holdsNoPromptAfterTheStoppedTurn() = runBlocking {
+        val bridge = ScriptedBridge()
+        val h = makeTransport(
+            bridge = bridge,
+            configure = { index, socket ->
+                val answer = socket.onSend
+                if (index == 0) {
+                    socket.onSend = { sending, message ->
+                        if (message.str("method") != "session/prompt") {
+                            answer?.invoke(sending, message)
+                        }
+                    }
+                }
+            },
+        )
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        val first = h.factory.socket(0)!!
+        launch(Dispatchers.IO) { h.transport.send(ChatCommand.Prompt("lost")) }
+        h.collector.waitFor("the prompt") { first.frames("session/prompt").isNotEmpty() }
+        bridge.activeTurnAtAttach = 5   // of another device; the bridge never had the lost prompt
+        first.dropConnection()
+        h.collector.waitFor("the reconnect", timeoutMs = 10_000) {
+            h.collector.log().count { it == "state:connected" } == 2
+        }
+        val second = h.factory.socket(1)!!
+        h.transport.send(ChatCommand.Cancel)
+        assertEquals(1, second.frames("session/cancel").size)
+        second.deliver(turnEnded(5, seq = 1))
+        h.collector.waitFor("the end of the turn") { h.collector.log().any { it.startsWith("end:") } }
+        h.transport.longestStopWait = 5_000
+        for (count in 1..2) {
+            launch(Dispatchers.IO) { h.transport.send(ChatCommand.Prompt("next")) }
+            h.collector.waitFor("prompt $count", timeoutMs = 1_000) { second.frames("session/prompt").size == count }
+        }
         h.transport.stop()
     }
 
@@ -846,14 +937,7 @@ class AcpRemoteTransportTest {
 
         // The user stops the prompt that waits. It must not begin a turn once the stopped one has ended.
         h.transport.send(ChatCommand.Cancel)
-        val (method, params) = turnEnded(1, seq = 1)
-        second.deliver(
-            buildJsonObject {
-                put("jsonrpc", "2.0")
-                put("method", method)
-                put("params", params)
-            },
-        )
+        second.deliver(turnEnded(1, seq = 1))
         h.collector.waitFor("the prompt that is not sent") {
             h.collector.log().any { it.startsWith("error:true:Stopped before it was sent") }
         }

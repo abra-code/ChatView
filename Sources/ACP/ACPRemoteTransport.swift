@@ -79,7 +79,12 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     /// seq is new, and the rest is replayed.
     private var isAttached = false
     private var attachedSeq = 0
-    private var promptWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Prompts that wait for the end of a turn that the user has stopped, by a number of their own.
+    private var promptWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var promptNumber = 0
+    /// How long a prompt waits for that end before it is sent all the same. The bridge may refuse it then, and the user
+    /// reads why. Changed by tests.
+    var longestStopWait: TimeInterval = 10
     /// Counts the Stops, so that a prompt that waited can tell that one was given for it meanwhile.
     private var stopCount = 0
     /// The highest turn the bridge has told us ended. `session/prompt` learns its turn number
@@ -638,7 +643,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // still stop it.
         connection?.notify("session/cancel", ["sessionId": session])
         endOpenPermissions()
-        releasePrompts()
+        releasePrompts(all: true)   // it is for them too, so they are not sent
     }
 
     /// To be called with the lock. Nil when the bridge has refused the prompt.
@@ -651,7 +656,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
         pendingStop?.echoKey = nil
         if let turn {
-            pendingStop?.turn = turn
+            pendingStop = turn > lastEndedTurn ? Stop(turn: turn, isSent: pendingStop?.isSent == true) : nil
         } else if pendingStop?.turn == nil {
             pendingStop = nil
         }
@@ -690,16 +695,35 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         return !isAttached || (activeTurn != nil && stop.echoKey != nil && lastSeq < attachedSeq)
     }
 
+    /// To be called with the lock. The turn that the user has stopped has not ended, and the bridge refuses a prompt
+    /// until then. The chat can have one all the same: an error, as of a lost connection, frees its composer.
+    /// A sent Stop whose turn is not known waits for nothing: its prompt may have been lost with an earlier connection,
+    /// and no reply will ever name a turn for it.
+    private var isStopOpen: Bool {
+        isStopInDoubt || (connection != nil && pendingStop?.isSent == true && pendingStop?.turn != nil)
+    }
+
     /// False when a Stop was given while the prompt waited: that Stop is for this prompt too.
     private func waitForStop() async -> Bool {
-        let stops: Int? = lock.withLock { isStopInDoubt ? stopCount : nil }
-        guard let stops else {
+        let begun: (number: Int, stops: Int)? = lock.withLock {
+            guard isStopOpen else {
+                return nil
+            }
+            promptNumber += 1
+            return (promptNumber, stopCount)
+        }
+        guard let (number, stops) = begun else {
             return true
+        }
+        let limit = Task { [weak self, longestStopWait] in
+            repeat {
+                try? await Task.sleep(nanoseconds: UInt64(longestStopWait * 1_000_000_000))
+            } while !Task.isCancelled && self?.releasePrompt(number) == false
         }
         await withCheckedContinuation { continuation in
             let waits = lock.withLock { () -> Bool in
-                if isStopInDoubt {
-                    promptWaiters.append(continuation)
+                if isStopOpen, stopCount == stops {
+                    promptWaiters[number] = continuation
                     return true
                 }
                 return false
@@ -708,18 +732,28 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
                 continuation.resume()
             }
         }
+        limit.cancel()
         return lock.withLock { stopCount == stops }
     }
 
-    private func releasePrompts() {
+    private func releasePrompts(all: Bool = false) {
         let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            if isStopInDoubt {
+            if isStopOpen, !all {
                 return []
             }
             defer { promptWaiters.removeAll() }
-            return promptWaiters
+            return Array(promptWaiters.values)
         }
         waiters.forEach { $0.resume() }
+    }
+
+    /// For one that has waited long enough. False while the cancel is still to be sent: it would end the turn of this one.
+    private func releasePrompt(_ number: Int) -> Bool {
+        let (isDone, waiter) = lock.withLock { () -> (Bool, CheckedContinuation<Void, Never>?) in
+            isStopInDoubt ? (false, nil) : (true, promptWaiters.removeValue(forKey: number))
+        }
+        waiter?.resume()
+        return isDone
     }
 
     /// Answers each request that the bridge has not settled as cancelled, as the chat has dropped

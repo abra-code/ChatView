@@ -44,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -173,7 +174,15 @@ class AcpRemoteTransport(
      */
     private var isAttached = false
     private var attachedSeq = 0
+
+    /** Prompts that wait for the end of a turn that the user has stopped. */
     private val promptWaiters = mutableListOf<CompletableDeferred<Unit>>()
+
+    /**
+     * How long, in milliseconds, a prompt waits for that end before it is sent all the same. The bridge may refuse it
+     * then, and the user reads why. Changed by tests.
+     */
+    internal var longestStopWait = 10_000L
 
     /** Counts the Stops, so that a prompt that waited can tell that one was given for it meanwhile. */
     private var stopCount = 0
@@ -725,7 +734,7 @@ class AcpRemoteTransport(
         // Without a connection it is latched: the turn is still running bridge-side and Stop must still stop it.
         connection?.notify("session/cancel", buildJsonObject { put("sessionId", session) })
         endOpenPermissions()
-        releasePrompts()
+        releasePrompts(all = true)   // it is for them too, so they are not sent
     }
 
     /** To be called with the lock. Null when the bridge has refused the prompt. */
@@ -739,7 +748,7 @@ class AcpRemoteTransport(
         }
         stop.echoKey = null
         if (turn != null) {
-            stop.turn = turn
+            pendingStop = if (turn > lastEndedTurn) Stop(turn, null, stop.isSent) else null
         } else if (stop.turn == null) {
             pendingStop = null
         }
@@ -784,21 +793,36 @@ class AcpRemoteTransport(
         return !isAttached || (activeTurn != null && stop.echoKey != null && lastSeq < attachedSeq)
     }
 
+    /**
+     * To be called with the lock. The turn that the user has stopped has not ended, and the bridge refuses a prompt until
+     * then. The chat can have one all the same: an error, as of a lost connection, frees its composer.
+     * A sent Stop whose turn is not known waits for nothing: its prompt may have been lost with an earlier connection,
+     * and no reply will ever name a turn for it.
+     */
+    private fun isStopOpen(): Boolean =
+        isStopInDoubt() || (connection != null && pendingStop?.let { it.isSent && it.turn != null } == true)
+
     /** False when a Stop was given while the prompt waited: that Stop is for this prompt too. */
     private suspend fun waitForStop(): Boolean {
         val (waiter, stops) = synchronized(lock) {
-            if (isStopInDoubt()) CompletableDeferred<Unit>().also { promptWaiters.add(it) } to stopCount else null to 0
+            if (isStopOpen()) CompletableDeferred<Unit>().also { promptWaiters.add(it) } to stopCount else null to 0
         }
         if (waiter == null) {
             return true
         }
-        waiter.await()
-        return synchronized(lock) { stopCount == stops }
+        do {
+            val isReleased = withTimeoutOrNull(longestStopWait) { waiter.await() } != null
+            // Not while the cancel is still to be sent: it would end the turn of this one.
+        } while (!isReleased && synchronized(lock) { isStopInDoubt() })
+        return synchronized(lock) {
+            promptWaiters.remove(waiter)
+            stopCount == stops
+        }
     }
 
-    private fun releasePrompts() {
+    private fun releasePrompts(all: Boolean = false) {
         val waiters = synchronized(lock) {
-            if (isStopInDoubt()) {
+            if (isStopOpen() && !all) {
                 emptyList()
             } else {
                 promptWaiters.toList().also { promptWaiters.clear() }

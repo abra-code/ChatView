@@ -1076,7 +1076,46 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.stop()
     }
 
-    func testAPromptAfterTheStopGoesOutAfterTheCancel() async throws {
+    /// A prompt that was lost with the connection never gets a turn. A Stop of another turn after the reconnect names it
+    /// all the same, and once that turn has ended no prompt is to wait for it.
+    func testAPromptLostWithTheConnectionHoldsNoPromptAfterTheStoppedTurn() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, factory, collector) = try makeTransport(bridge: bridge, configure: { index, socket in
+            guard index == 0 else {
+                return
+            }
+            let answer = socket.onSend
+            socket.onSend = { socket, message in
+                if message["method"] as? String != "session/prompt" {
+                    answer?(socket, message)
+                }
+            }
+        })
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        let first = try XCTUnwrap(factory.socket(0))
+        Task { await transport.send(.prompt(text: "lost")) }
+        collector.waitFor("the prompt") { !first.frames(method: "session/prompt").isEmpty }
+        bridge.activeTurnAtAttach = 5   // of another device; the bridge never had the lost prompt
+        first.dropConnection()
+        collector.waitFor("the reconnect", timeout: 10) {
+            collector.log.filter { $0 == "state:connected" }.count == 2
+        }
+        let second = try XCTUnwrap(factory.socket(1))
+        await transport.send(.cancel)
+        XCTAssertEqual(second.frames(method: "session/cancel").count, 1)
+        let ended = turnEnded(5, seq: 1)
+        second.deliver(["jsonrpc": "2.0", "method": ended.method, "params": ended.params])
+        collector.waitFor("the end of the turn") { collector.log.contains { $0.hasPrefix("end:") } }
+        transport.longestStopWait = 5
+        for count in 1...2 {
+            Task { await transport.send(.prompt(text: "next")) }
+            collector.waitFor("prompt \(count)", timeout: 1) { second.frames(method: "session/prompt").count == count }
+        }
+        await transport.stop()
+    }
+
+    func testAPromptAfterTheStopGoesOutAfterTheEndOfTheStoppedTurn() async throws {
         let bridge = ScriptedBridge()
         var echoKey = ""
         let (transport, second, collector) = try await stopBeforeReply(bridge) {
@@ -1090,9 +1129,56 @@ final class ChatACPRemoteTransportTests: XCTestCase {
 
         let message = userMessage(echoKey, turn: 1, seq: 1)
         second.deliver(["jsonrpc": "2.0", "method": message.method, "params": message.params])
+        collector.waitFor("the cancel") { !second.frames(method: "session/cancel").isEmpty }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(second.frames(method: "session/prompt").isEmpty, "the bridge refuses it while the turn runs")
+
+        let ended = turnEnded(1, seq: 2)
+        second.deliver(["jsonrpc": "2.0", "method": ended.method, "params": ended.params])
         collector.waitFor("the next prompt") { !second.frames(method: "session/prompt").isEmpty }
         XCTAssertEqual(second.sentFrames.compactMap { $0["method"] as? String }.suffix(2),
                        ["session/cancel", "session/prompt"])
+        XCTAssertFalse(collector.log.contains { $0.hasPrefix("error:true:Stopped") })
+        await transport.stop()
+    }
+
+    func testAPromptDoesNotWaitForeverForTheEndOfTheStoppedTurn() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, second, collector) = try await stopBeforeReply(bridge) { echoKey in
+            bridge.activeTurnAtAttach = 1
+            bridge.latestSeqAtAttach = 1
+            bridge.replayOnAttach = [userMessage(echoKey, turn: 1, seq: 1)]
+        }
+        collector.waitFor("the cancel") { !second.frames(method: "session/cancel").isEmpty }
+        transport.longestStopWait = 0.3
+        Task { await transport.send(.prompt(text: "next")) }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(second.frames(method: "session/prompt").isEmpty)
+        collector.waitFor("the next prompt") { !second.frames(method: "session/prompt").isEmpty }
+        await transport.stop()
+    }
+
+    func testAStopDropsThePromptThatWaitsForTheEndOfTheStoppedTurn() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, second, collector) = try await stopBeforeReply(bridge) { echoKey in
+            bridge.activeTurnAtAttach = 1
+            bridge.latestSeqAtAttach = 1
+            bridge.replayOnAttach = [userMessage(echoKey, turn: 1, seq: 1)]
+        }
+        collector.waitFor("the cancel") { !second.frames(method: "session/cancel").isEmpty }
+        Task { await transport.send(.prompt(text: "next")) }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        await transport.send(.cancel)
+        collector.waitFor("the prompt that is not sent") {   // before the turn ends
+            collector.log.contains { $0.hasPrefix("error:true:Stopped before it was sent") }
+        }
+        let ended = turnEnded(1, seq: 2)
+        second.deliver(["jsonrpc": "2.0", "method": ended.method, "params": ended.params])
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(second.frames(method: "session/prompt").isEmpty)
+
+        await transport.send(.prompt(text: "another"))
+        XCTAssertEqual(second.frames(method: "session/prompt").count, 1)
         await transport.stop()
     }
 
