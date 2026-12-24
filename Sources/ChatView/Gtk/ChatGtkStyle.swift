@@ -14,6 +14,8 @@ enum ChatGtkStyle {
     static let caption = "chatview-caption"
     static let secondary = "chatview-secondary"
     static let error = "chatview-error"
+    static let composer = "chatview-composer"
+    static let field = "chatview-field"
 
     /// The class of a tint token (the SwiftUI view's ChatTint has the same tokens). An unknown one is "secondary".
     static func tint(_ token: String) -> String {
@@ -58,6 +60,12 @@ enum ChatGtkStyle {
             .\(caption) { font-size: 82%; }
             .\(secondary) { color: \(quiet); }
             .\(error) { color: var(--error-color, color-mix(in srgb, #e01b24 50%, currentColor)); }
+            .\(composer) { padding: 6px 12px 12px 12px; }
+            .\(field) { background-color: alpha(currentColor, 0.1); border-radius: 6px;
+                outline: 0 solid transparent; outline-offset: 2px; }
+            .\(field):focus-within { outline: 2px solid alpha(var(--accent-color, #3584e4), 0.5); outline-offset: -2px; }
+            .\(field) > textview, .\(field) > textview > text { background: none; }
+            .\(field):disabled { opacity: 0.5; }
             \(cards.joined(separator: "\n"))
             """)
         gtk_style_context_add_provider_for_display(display, OpaquePointer(provider),

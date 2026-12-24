@@ -18,6 +18,22 @@ private final class Handler {
     }
 }
 
+@MainActor
+private final class TextHandler {
+    let run: @MainActor (String) -> Void
+    init(_ run: @escaping @MainActor (String) -> Void) {
+        self.run = run
+    }
+}
+
+@MainActor
+private final class KeyHandler {
+    let run: @MainActor (guint, GdkModifierType) -> Bool
+    init(_ run: @escaping @MainActor (guint, GdkModifierType) -> Bool) {
+        self.run = run
+    }
+}
+
 private func runHandler(_ data: gpointer?) {
     guard let data else {
         return
@@ -48,6 +64,41 @@ enum ChatGtkSignals {
             // No such signal, which GLib has logged: nothing releases the box later.
             Unmanaged<Handler>.fromOpaque(data).release()
         }
+    }
+
+    /// The same for a signal with one string, such as a text view's "preedit-changed".
+    static func onText(_ object: UnsafeMutableRawPointer, _ signal: String, _ run: @escaping @MainActor (String) -> Void) {
+        let trampoline: @convention(c) (gpointer?, UnsafePointer<CChar>?, gpointer?) -> Void = { _, text, data in
+            guard let data else {
+                return
+            }
+            let handler = Unmanaged<TextHandler>.fromOpaque(data).takeUnretainedValue()
+            let string = text.map { String(cString: $0) } ?? ""
+            MainActor.assumeIsolated { handler.run(string) }
+        }
+        g_signal_connect_data(object, signal, unsafeBitCast(trampoline, to: GCallback.self),
+                              Unmanaged.passRetained(TextHandler(run)).toOpaque(), { data, _ in
+            if let data {
+                Unmanaged<TextHandler>.fromOpaque(data).release()
+            }
+        }, GConnectFlags(rawValue: 0))
+    }
+
+    /// Runs `run` at each key a key controller gets. It says whether the key was used, so nobody else gets it.
+    static func onKey(_ controller: UnsafeMutableRawPointer, _ run: @escaping @MainActor (guint, GdkModifierType) -> Bool) {
+        let trampoline: @convention(c) (gpointer?, guint, guint, GdkModifierType, gpointer?) -> gboolean = { _, key, _, modifiers, data in
+            guard let data else {
+                return 0
+            }
+            let handler = Unmanaged<KeyHandler>.fromOpaque(data).takeUnretainedValue()
+            return MainActor.assumeIsolated { handler.run(key, modifiers) } ? 1 : 0
+        }
+        g_signal_connect_data(controller, "key-pressed", unsafeBitCast(trampoline, to: GCallback.self),
+                              Unmanaged.passRetained(KeyHandler(run)).toOpaque(), { data, _ in
+            if let data {
+                Unmanaged<KeyHandler>.fromOpaque(data).release()
+            }
+        }, GConnectFlags(rawValue: 0))
     }
 
     /// Runs `run` once, on a later turn of the main loop.

@@ -15,7 +15,7 @@ private var displayOpened: Bool?
 
 /// Asked once for the whole run: after a failed gtk_init_check, GTK aborts on the next one.
 @MainActor
-private func gtkDisplay() -> Bool {
+func gtkDisplay() -> Bool {
     if let known = displayOpened {
         return known
     }
@@ -722,7 +722,7 @@ private extension JSONEncoder {
 
 /// Emits the button's "clicked" (g_signal_emit is variadic, which Swift does not import).
 @MainActor
-private func click(_ button: UnsafeMutablePointer<GtkWidget>) {
+func click(_ button: UnsafeMutablePointer<GtkWidget>) {
     var value = GValue()
     g_value_init(&value, gtk_button_get_type())
     g_value_set_object(&value, button)

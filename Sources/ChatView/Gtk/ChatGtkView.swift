@@ -3,9 +3,8 @@
 // The Linux view, over the same store as the SwiftUI ChatView. A GTK program places `widget` in its widget tree and
 // keeps the object as long as the widget is in use. It takes the space it is given and scrolls inside it.
 //
-// It shows the transcript: messages, notices and errors, and one quiet line for each item of another kind. There is
-// no composer yet, so it serves as a viewer of conversations, live through the host's content channels. A
-// conversation with alignment "dual" is drawn as "single".
+// It shows the transcript (messages, notices and errors, and one quiet line for each item of another kind) and under it
+// the composer, unless the configuration says readOnly. A conversation with alignment "dual" is drawn as "single".
 //
 // The session starts when the widget first shows in a window and stops when it leaves the window. A hidden page of a
 // stack keeps it.
@@ -26,11 +25,18 @@ public final class ChatGtkView {
     /// The view (a `GtkWidget *`).
     public let widget: OpaquePointer
 
-    /// The configuration. Setting it later changes how the rows look (roles, role labels, remote images). What the
-    /// store reads (readOnly, the initial content) is taken from the first one, as in the SwiftUI view.
+    /// The configuration. Setting it later changes how the rows look (roles, role labels, remote images) and the
+    /// composer (placeholder, submitOn, inputEnabled). What the store reads (readOnly, the initial content) is taken
+    /// from the first one, as in the SwiftUI view.
     public var configuration: ChatConfiguration {
         didSet {
             transcript.look = ChatGtkRowLook(configuration)
+            if let composer {
+                composer.configuration = configuration
+                if isObserving {
+                    mark(.composer)
+                }
+            }
             if configuration.alignment != oldValue.alignment {
                 warnOfDual()
             }
@@ -45,12 +51,15 @@ public final class ChatGtkView {
 
     let store: ChatStore
     let transcript: ChatGtkTranscript
+    /// None in a viewer (readOnly).
+    let composer: ChatGtkComposer?
 
     private let logger: any ChatLogger
 
     private enum Part: Hashable {
         case items
         case generation
+        case composer
     }
 
     private var marked: Set<Part> = []
@@ -70,8 +79,21 @@ public final class ChatGtkView {
         self.store = store
         self.logger = logger
         transcript = ChatGtkTranscript(look: ChatGtkRowLook(configuration))
-        widget = OpaquePointer(transcript.widget)
+        composer = configuration.readOnly ? nil : ChatGtkComposer(store: store, configuration: configuration)
+        let column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        widget = OpaquePointer(column)
         g_object_ref_sink(UnsafeMutableRawPointer(widget))
+        gtk_box_append(column.cast(to: GtkBox.self), transcript.widget)
+        if let composer {
+            gtk_box_append(column.cast(to: GtkBox.self), composer.widget)
+            composer.parkFocus = { [weak transcript] in transcript?.takeFocus() }
+            composer.isFocusParked = { [weak transcript] in transcript?.hasFocus ?? false }
+            let keys = gtk_event_controller_key_new()!
+            ChatGtkSignals.onKey(UnsafeMutableRawPointer(keys)) { [weak composer] key, _ in
+                key == guint(GDK_KEY_Escape) && composer?.escapePressed() == true
+            }
+            gtk_widget_add_controller(column, keys)
+        }
         transcript.onFollowingChanged = { [store] following in
             store.setPinnedToBottom(following)
         }
@@ -124,7 +146,7 @@ public final class ChatGtkView {
         }
         isObserving = true
         // At once, so the first frame has the rows.
-        marked = [.items, .generation]
+        marked = [.items, .generation, .composer]
         update()
     }
 
@@ -169,6 +191,9 @@ public final class ChatGtkView {
         }
         if parts.contains(.items) {
             transcript.show(read(.items) { store.items })
+        }
+        if let composer, parts.contains(.composer) {
+            composer.show(read(.composer) { ChatGtkComposer.State(store, configuration) })
         }
     }
 

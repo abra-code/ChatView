@@ -82,6 +82,8 @@ final class ChatGtkTranscript {
         gtk_widget_set_valign(jumpButton, GTK_ALIGN_END)
         gtk_widget_set_margin_end(jumpButton, 18)
         gtk_widget_set_margin_bottom(jumpButton, 12)
+        // A click leaves the keyboard where it is.
+        gtk_widget_set_focus_on_click(jumpButton, 0)
         gtk_widget_set_tooltip_text(jumpButton, "Jump to latest")
         jumpButton.setAccessibleLabel("Jump to latest")
         gtk_widget_set_visible(jumpButton, 0)
@@ -99,6 +101,15 @@ final class ChatGtkTranscript {
         ChatGtkSignals.on(UnsafeMutableRawPointer(jumpButton), "clicked") { [weak self] in
             self?.follow()
         }
+    }
+
+    /// Whether the transcript itself, not something in it, has the keyboard.
+    var hasFocus: Bool {
+        gtk_widget_is_focus(scrolled) != 0
+    }
+
+    func takeFocus() {
+        gtk_widget_grab_focus(scrolled)
     }
 
     // MARK: - Rows
@@ -157,7 +168,7 @@ final class ChatGtkTranscript {
     private func remove(_ row: ChatGtkRow) {
         // GTK gives the focus of a removed widget to the first one it finds, the first message, and scrolls there.
         if gtk_widget_get_focus_child(row.widget) != nil {
-            gtk_widget_grab_focus(scrolled)
+            takeFocus()
         }
         gtk_box_remove(column, row.widget)
     }
