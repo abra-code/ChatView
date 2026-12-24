@@ -60,6 +60,7 @@ private fun SingleMessageRow(message: ChatMessage, actions: DualRowActions, find
                     highlights = find.body,
                     onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                     remoteImages = actions.config.remoteImages.richText,
+                    linksEnabled = LocalChatEnabled.current,
                 )
             }
         }

@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -93,6 +94,8 @@ internal val ELLIPSIS = String(Character.toChars(0x2026))
  * The Chat component's view. Constructs and owns a ChatStore for the given configuration, renders its transcript,
  * follows / pins the scroll like a messaging app, and (unless readOnly) hosts the composer below - input, attach,
  * and a Send button that swaps to Stop while a turn is in flight, with reply / edit banners driven by the row menu.
+ *
+ * With [enabled] false nothing can be pressed or written, and no link opens; one can still scroll and select.
  */
 // The store is `remember`ed with NO keys, deliberately: it owns the transport, the transcript, and the host-event
 // sink for the element's whole lifetime, and re-creating it on an argument change would drop a live session. The
@@ -107,7 +110,8 @@ fun ChatView(
     contentSource: ChatContentSource? = null,
     hostEvents: ChatHostEventSink? = null,
     modifier: Modifier = Modifier,
-) {
+    enabled: Boolean = true,
+) = CompositionLocalProvider(LocalChatEnabled provides enabled) {
     // A composition-scoped launcher for the view's OWN scroll animations (jump pill, reply-jump). The STORE is given
     // its own default scope (SupervisorJob + Main.immediate), NOT this one: teardown()'s `transport.stop()` launches
     // on the store scope and must survive the view leaving composition - a rememberCoroutineScope would be cancelled
@@ -158,6 +162,7 @@ fun ChatView(
     val menuTargetID = remember(store.transcriptGeneration) { mutableStateOf<String?>(null) }
     // Its id now, looked up once here and not in each row. The rows change only when it does.
     val openMenuID = remember(menuTargetID) { derivedStateOf { menuTargetID.value?.let(store::currentID) } }
+    CloseWhenDisabled { menuTargetID.value = null }
 
     // The calls that permission requests are about.
     val askedCalls = remember { AskedCalls(store) }
@@ -501,7 +506,7 @@ fun ChatView(
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
                     .clip(CircleShape)
-                    .clickable { store.presentFind() }
+                    .clickable(enabled = enabled) { store.presentFind() }
                     .testTag("chat.findButton"),
             ) {
                 Icon(
@@ -522,7 +527,7 @@ fun ChatView(
                     .align(Alignment.BottomEnd)
                     .padding(12.dp)
                     .clip(CircleShape)
-                    .clickable {
+                    .clickable(enabled = enabled) {
                         uiScope.launch {
                             isPinnedToBottom = true
                             scrollByView {
