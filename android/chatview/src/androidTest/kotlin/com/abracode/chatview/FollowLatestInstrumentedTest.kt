@@ -217,26 +217,45 @@ class FollowLatestInstrumentedTest {
         }
     }
 
+    /** The keys move the focus, and a tool call takes it. */
+    private fun feedCall(number: Int) = feed(
+        ChatEvent.ToolCall(
+            ToolCallModel(
+                id = "t$number", title = "Message $number", kind = ToolCallModel.Kind.READ,
+                status = ToolCallModel.Status.COMPLETED, contentText = "done",
+            ),
+        ),
+    )
+
+    private fun scrollWithKeys(by: Float) = repeat(20) {
+        InstrumentationRegistry.getInstrumentation()
+            .sendKeyDownUpSync(if (by < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
+        rule.waitForIdle()
+    }
+
     @Test
     fun aScrollWithTheKeyboardIsAReadersScroll() {
         mount("single")
-        // The keys move the focus, and a tool call takes it.
-        fun feedCall(number: Int) = feed(
-            ChatEvent.ToolCall(
-                ToolCallModel(
-                    id = "t$number", title = "Message $number", kind = ToolCallModel.Kind.READ,
-                    status = ToolCallModel.Status.COMPLETED, contentText = "done",
-                ),
-            ),
-        )
         (1..60).forEach(::feedCall)
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        releasesAndFollowsAgain(::feedCall) { by ->
-            repeat(20) {
-                instrumentation.sendKeyDownUpSync(if (by < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
-                rule.waitForIdle()
-            }
+        releasesAndFollowsAgain(::feedCall, ::scrollWithKeys)
+    }
+
+    /** The keyboard gets to the last call, and no further: these rows take no focus. */
+    @Test
+    fun theKeyboardReachesTheEndAlsoWithARowBelowTheLastCall() {
+        mount("dual")
+        (1..60).forEach(::feedCall)
+        val typing = ChatEvent.TypingChanged(isTyping = true, senderID = "ann", senderName = "Ann")
+        releasesAndFollowsAgain(
+            feedItem = { number ->
+                feedCall(number)
+                feed(typing)
+            },
+        ) { by ->
+            feed(typing)   // it is forgotten after some seconds
+            scrollWithKeys(by)
         }
+        rule.onNodeWithText("Ann is typing", substring = true).assertIsDisplayed()
     }
 
     @Test

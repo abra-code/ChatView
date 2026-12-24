@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -170,14 +171,20 @@ fun ChatView(
 
     // null = an unmeasured / zero-height sample: IGNORE it - never re-pin a scrolled-up reader on a transient 0,
     // matching Swift's ChatScrollPin `.ignore` on a zero container (ChatScrollPin.swift:60).
+    val lastRowID by rememberUpdatedState(rowItems.lastOrNull()?.id)
     val atBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
             if (info.viewportEndOffset == 0) return@derivedStateOf null
             val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
-            // The sentinel or the last row. The keyboard gets no further than the row: it moves the focus, and brings into
-            // view what has it, not the edge of the row or the sentinel.
-            last.index >= info.totalItemsCount - 2 && last.offset + last.size <= info.viewportEndOffset + thresholdPx
+            // The end is that of the last item, not of the typing or waiting row or the sentinel below it. The keyboard gets
+            // no further: it moves the focus, which those do not take, and brings into view what has it.
+            val lastRow = info.visibleItemsInfo.lastOrNull { it.key == lastRowID }
+            if (lastRow == null) {
+                last.index == info.totalItemsCount - 1
+            } else {
+                lastRow.offset + lastRow.size <= info.viewportEndOffset + thresholdPx
+            }
         }
     }
 
