@@ -1,0 +1,480 @@
+/* The look of a document drawn by RichTextDOMRenderer.js. The metrics are those of the Apple renderer
+   (Sources/RichText/Rendering/RichTextAttributedBuilder.swift, RichTextLayoutManager.swift, RichTextTheme.swift), in em
+   of the body font where Apple uses a text style and in px where it uses a fixed length: those of macOS in the regular
+   size class, and those of iOS in the compact one.
+
+   The size class follows the screen: compact is a page at most 480 wide, or at most 480 tall on a touch screen, which is
+   a phone on its side. A host chooses one with the class rt-size-compact or rt-size-regular on the document or an
+   ancestor; the nearest one counts. A find bar outside the document follows its own ancestors, so the class goes on an
+   element around both.
+
+   A host sets any --rt-* variable on the document or an ancestor:
+     --rt-secondary      list markers, quoted text              --rt-link         link text
+     --rt-separator      quote bar, rule, table grid            --rt-code-fill    code blocks, inline code, table header
+     --rt-mono           the code font family                   --rt-code-scale   code size against the body (0.94)
+     --rt-block-spacing  space after a block (9px)              --rt-list-spacing space after a list line (3px)
+     --rt-indent         list and quote indent (22px)           --rt-cell-padding table cell padding (5px)
+     --rt-h1-size ... --rt-h6-size   heading sizes (em)
+     --rt-h1-line ... --rt-h6-line   heading line heights (a ratio of the heading size)
+     --rt-h1-weight ... --rt-h6-weight   heading weights
+     --rt-line-height    the line height of the text (when not set: 1.2941 if compact, else inherited from the page)
+     --rt-find-match     every find match                       --rt-find-current the current find match
+     --rt-syntax-keyword, --rt-syntax-string, --rt-syntax-number, --rt-syntax-comment   code colors
+   Inside the document the rules read private copies (--rt-i-*), so the fallbacks can follow dark mode and the size
+   class while a value the host sets wins in all of them. */
+
+/* The size class, as a switch: --rt-i-compact is empty when it is compact, and has no value (initial) when it is not. A
+   variable that begins with var(--rt-i-compact) therefore has its value in the compact size class only, and anywhere
+   else a var() that reads it takes its fallback, the regular value. So each value is written once, for a screen and for a
+   class alike. */
+:root { --rt-i-compact: initial; }
+@media (max-width: 480px), (pointer: coarse) and (max-height: 480px) {
+    :root { --rt-i-compact: ; }
+}
+.rt-size-regular { --rt-i-compact: initial; }
+.rt-size-compact { --rt-i-compact: ; }
+
+/* What is different in the compact size class. iOS 27.2, measured on the iPhone 18 Pro simulator: the colors of UIColor
+   (link, secondaryLabel, separator, quaternarySystemFill); the text styles of UIFont.preferredFont with the bold trait,
+   in the lines TextKit 1 lays out: body 17 in a line of 22; headings 28, 22, 20, 17, 15 and 15 in lines of 34, 28, 25, 22,
+   20 and 20. The headline is Semibold already, so H4 is not Heavy. */
+.rt-document,
+.rt-find-bar {
+    --rt-i-compact-secondary: var(--rt-i-compact) rgba(60, 60, 67, 0.6);
+    --rt-i-compact-link: var(--rt-i-compact) rgb(0, 122, 255);
+    --rt-i-compact-separator: var(--rt-i-compact) rgba(60, 60, 67, 0.12);
+    --rt-i-compact-code-fill: var(--rt-i-compact) rgba(116, 116, 128, 0.08);
+    --rt-i-compact-line: var(--rt-i-compact) 1.2941;
+    --rt-i-compact-h1-size: var(--rt-i-compact) 1.6471em;
+    --rt-i-compact-h2-size: var(--rt-i-compact) 1.2941em;
+    --rt-i-compact-h3-size: var(--rt-i-compact) 1.1765em;
+    --rt-i-compact-h5-size: var(--rt-i-compact) 0.8824em;
+    --rt-i-compact-h6-size: var(--rt-i-compact) 0.8824em;
+    --rt-i-compact-h1-line: var(--rt-i-compact) 1.2143;
+    --rt-i-compact-h2-line: var(--rt-i-compact) 1.2727;
+    --rt-i-compact-h3-line: var(--rt-i-compact) 1.25;
+    --rt-i-compact-h4-line: var(--rt-i-compact) 1.2941;
+    --rt-i-compact-h5-line: var(--rt-i-compact) 1.3333;
+    --rt-i-compact-h6-line: var(--rt-i-compact) 1.3333;
+    --rt-i-compact-h4-weight: var(--rt-i-compact) 600;
+    /* Code lines are 19 apart: the monospaced font is 16, 0.94 of the body. */
+    --rt-i-compact-code-line: var(--rt-i-compact) 1.189;
+    /* A table (see its rules): sized to its content, with the block spacing after it. */
+    --rt-i-compact-table-align: var(--rt-i-compact) flex-start;
+    --rt-i-compact-table-width: var(--rt-i-compact) auto;
+    --rt-i-compact-table-layout: var(--rt-i-compact) auto;
+    --rt-i-compact-table-spacing: var(--rt-i-compact) var(--rt-i-block-spacing);
+    --rt-i-compact-cell-padding: var(--rt-i-compact) 0 6px;
+    --rt-i-compact-cell-line: var(--rt-i-compact) calc(var(--rt-line-height, 1.2941) * 1em - 1px);
+    --rt-i-compact-cell-wrap: var(--rt-i-compact) nowrap;
+    --rt-i-compact-cell-image: var(--rt-i-compact) 320px;
+}
+@media (prefers-color-scheme: dark) {
+    .rt-document,
+    .rt-find-bar {
+        --rt-i-compact-secondary: var(--rt-i-compact) rgba(235, 235, 245, 0.6);
+        --rt-i-compact-link: var(--rt-i-compact) rgb(9, 132, 255);
+        --rt-i-compact-separator: var(--rt-i-compact) rgba(84, 84, 88, 0.5);
+        --rt-i-compact-code-fill: var(--rt-i-compact) rgba(118, 118, 128, 0.18);
+    }
+}
+
+/* The private copies, on the document and on the find bar, which sits outside it. */
+.rt-document,
+.rt-find-bar {
+    --rt-i-secondary: var(--rt-secondary, var(--rt-i-compact-secondary, rgba(0, 0, 0, 0.5)));
+    --rt-i-link: var(--rt-link, var(--rt-i-compact-link, #0068da));
+    --rt-i-separator: var(--rt-separator, var(--rt-i-compact-separator, rgba(0, 0, 0, 0.1)));
+    --rt-i-code-fill: var(--rt-code-fill, var(--rt-i-compact-code-fill, rgba(0, 0, 0, 0.1)));
+    --rt-i-mono: var(--rt-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    --rt-i-code-scale: var(--rt-code-scale, 0.94);
+    --rt-i-block-spacing: var(--rt-block-spacing, 9px);
+    --rt-i-list-spacing: var(--rt-list-spacing, 3px);
+    --rt-i-indent: var(--rt-indent, 22px);
+    --rt-i-cell-padding: var(--rt-cell-padding, var(--rt-i-compact-cell-padding, 5px));
+    --rt-i-syntax-keyword: var(--rt-syntax-keyword, rgb(203, 48, 224));
+    --rt-i-syntax-string: var(--rt-syntax-string, rgb(255, 56, 60));
+    --rt-i-syntax-number: var(--rt-syntax-number, rgb(0, 136, 255));
+    --rt-i-syntax-comment: var(--rt-syntax-comment, rgb(52, 199, 89));
+}
+
+.rt-document {
+    /* Blocks are flex items, so the space after one block and the space before the next add up, as paragraph
+       spacing does in TextKit, instead of collapsing to the larger of the two. */
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    /* In the regular size class, with --rt-line-height unset, the declaration falls back to unset, and the line height
+       is inherited from the page. */
+    line-height: var(--rt-line-height, var(--rt-i-compact-line));
+}
+@media (prefers-color-scheme: dark) {
+    .rt-document,
+    .rt-find-bar {
+        --rt-i-secondary: var(--rt-secondary, var(--rt-i-compact-secondary, rgba(255, 255, 255, 0.55)));
+        --rt-i-link: var(--rt-link, var(--rt-i-compact-link, #419cff));
+        /* The regular one is the dark separatorColor of macOS 27. */
+        --rt-i-separator: var(--rt-separator, var(--rt-i-compact-separator, rgba(255, 255, 255, 0.12)));
+        --rt-i-code-fill: var(--rt-code-fill, var(--rt-i-compact-code-fill, rgba(255, 255, 255, 0.1)));
+        --rt-i-syntax-keyword: var(--rt-syntax-keyword, rgb(219, 52, 242));
+        --rt-i-syntax-string: var(--rt-syntax-string, rgb(255, 66, 69));
+        --rt-i-syntax-number: var(--rt-syntax-number, rgb(0, 145, 255));
+        --rt-i-syntax-comment: var(--rt-syntax-comment, rgb(48, 209, 88));
+    }
+}
+
+.rt-document :is(.rt-heading, .rt-paragraph, .rt-code-block, .rt-quote, .rt-list, .rt-rule, .rt-table) {
+    margin: 0 0 var(--rt-i-block-spacing);
+    min-width: 0;
+}
+/* No space before the first block or after the last one, a heading, a code block and a rule included (the doubled
+   class wins over their rules below). Not measured on Apple yet. */
+.rt-document.rt-document > :first-child { margin-top: 0; }
+.rt-document.rt-document > :last-child { margin-bottom: 0; }
+
+/* Headings: the title text styles with the bold trait added, 0.6 of the block spacing before and 0.5 after. The trait
+   gives each style its own weight, and each style has its own line height (the leading of the text style), measured
+   on macOS 27.3 (NSFont.preferredFont plus withSymbolicTraits(.bold), NSLayoutManager.defaultLineHeight):
+   title1 22 Bold, line 26; title2 17 Bold, 22; title3 15 Semibold, 20; headline 13 Heavy (it is bold already), 16;
+   subheadline 11 Semibold, 14. Each line height is a ratio of its own size, so a page that sets the size keeps it. */
+.rt-document .rt-heading {
+    margin-top: calc(var(--rt-i-block-spacing) * 0.6);
+    margin-bottom: calc(var(--rt-i-block-spacing) * 0.5);
+}
+/* title1: 22 over a 13 body */
+.rt-document .rt-h1 {
+    font-size: var(--rt-h1-size, var(--rt-i-compact-h1-size, 1.6923em));
+    line-height: var(--rt-h1-line, var(--rt-i-compact-h1-line, 1.1818));
+    font-weight: var(--rt-h1-weight, 700);
+}
+/* title2: 17 */
+.rt-document .rt-h2 {
+    font-size: var(--rt-h2-size, var(--rt-i-compact-h2-size, 1.3077em));
+    line-height: var(--rt-h2-line, var(--rt-i-compact-h2-line, 1.2941));
+    font-weight: var(--rt-h2-weight, 700);
+}
+/* title3: 15 */
+.rt-document .rt-h3 {
+    font-size: var(--rt-h3-size, var(--rt-i-compact-h3-size, 1.1538em));
+    line-height: var(--rt-h3-line, var(--rt-i-compact-h3-line, 1.3333));
+    font-weight: var(--rt-h3-weight, 600);
+}
+/* headline: 13 */
+.rt-document .rt-h4 {
+    font-size: var(--rt-h4-size, 1em);
+    line-height: var(--rt-h4-line, var(--rt-i-compact-h4-line, 1.2308));
+    font-weight: var(--rt-h4-weight, var(--rt-i-compact-h4-weight, 800));
+}
+/* subheadline: 11 */
+.rt-document .rt-h5 {
+    font-size: var(--rt-h5-size, var(--rt-i-compact-h5-size, 0.8462em));
+    line-height: var(--rt-h5-line, var(--rt-i-compact-h5-line, 1.2727));
+    font-weight: var(--rt-h5-weight, 600);
+}
+.rt-document .rt-h6 {
+    font-size: var(--rt-h6-size, var(--rt-i-compact-h6-size, 0.8462em));
+    line-height: var(--rt-h6-line, var(--rt-i-compact-h6-line, 1.2727));
+    font-weight: var(--rt-h6-weight, 600);
+}
+
+/* A code block: the fill spans the column, 3 above and below the text, which is 10 in from each side and 2 below
+   the block above. The padding of 3 replaces 3 of the margins, so the text sits where Apple puts it. Its lines wrap at
+   the width, as Apple draws a code block as one wrapped paragraph; a long line never widens the document. */
+.rt-document .rt-code-block {
+    margin: -1px 1px calc(var(--rt-i-block-spacing) - 3px);
+    padding: 3px 10px;
+    border-radius: 6px;
+    background: var(--rt-i-code-fill);
+    font-family: var(--rt-i-mono);
+    font-size: calc(1em * var(--rt-i-code-scale));
+    line-height: var(--rt-i-compact-code-line, normal);
+    white-space: pre-wrap;
+}
+.rt-document .rt-code-block > code { font: inherit; }
+
+/* Inline code: a rounded pill 2 wider and 1 taller than the text on each side; the negative margins keep the
+   line as it is, since Apple draws the pill without moving the text. */
+.rt-document .rt-code {
+    margin-inline: -2px;
+    padding: 1px 2px;
+    border-radius: 3px;
+    background: var(--rt-i-code-fill);
+    font-family: var(--rt-i-mono);
+    font-size: calc(1em * var(--rt-i-code-scale));
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+}
+
+/* A quote: indented, in the secondary color, with a 3 wide rounded bar 10 in from its own edge. */
+.rt-document .rt-quote {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding-inline-start: var(--rt-i-indent);
+    color: var(--rt-i-secondary);
+}
+.rt-document .rt-quote::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: calc(var(--rt-i-indent) - 12px);
+    width: 3px;
+    border-radius: 1.5px;
+    background: var(--rt-i-separator);
+}
+.rt-document .rt-quote > :last-child { margin-bottom: 0; }
+
+/* Lists: the content one indent in, the markers in the secondary color, each line 3 apart. Other blocks in an item
+   keep their own spacing. */
+.rt-document .rt-list {
+    margin-bottom: 0;
+    padding-inline-start: var(--rt-i-indent);
+}
+/* The marker is text, as Apple draws it: a bullet at every level or the number and a period, in the body font and the
+   secondary color, left-aligned at the start of the line (a tab takes the text to the indent). A browser marker is
+   larger and puts a number right against the text. The marker floats in the indent, so a marker wider than the
+   indent ("100.", or "10." in a large font) moves the first line over instead of drawing on it (Apple moves the
+   text to the next line). */
+.rt-document .rt-list { list-style: none; }
+.rt-document .rt-list-item::before {
+    content: attr(data-rt-marker);
+    float: inline-start;
+    box-sizing: border-box;
+    min-width: var(--rt-i-indent);
+    margin-inline-start: calc(-1 * var(--rt-i-indent));
+    padding-inline-end: 2px;
+    color: var(--rt-i-secondary);
+    font: inherit;
+    text-align: start;
+    white-space: nowrap;
+}
+.rt-document .rt-list-item > .rt-paragraph:first-child { margin-bottom: var(--rt-i-list-spacing); }
+.rt-document .rt-list-item > .rt-list { margin-bottom: 0; }
+.rt-document .rt-list-item:empty { min-height: 1lh; margin-bottom: var(--rt-i-list-spacing); }
+
+/* A rule: a 1 line across the column, in an 11 tall line with the block spacing before and after it. */
+.rt-document .rt-rule {
+    box-sizing: content-box;
+    height: 1px;
+    margin: calc(var(--rt-i-block-spacing) + 5px) 1px calc(var(--rt-i-block-spacing) + 5px);
+    border: none;
+    background: var(--rt-i-separator);
+}
+
+/* A table: a 1 grid in the separator color, the header row bold on the code fill. As macOS draws it (TextKit 1, a native
+   NSTextTable with the automatic layout, measured on macOS 27.3): the full width of the column in equal columns, a
+   long cell wrapping in its own, and the next block right below the table. In the compact size class, as iOS draws it
+   (the tab stops of TextKit 2): columns sized to their content, and rows one line of text tall with the grid on the edge
+   of the line, so the border of 1 is taken from the line. A page that wants the columns of iOS in the regular size class
+   sets width: auto and table-layout: auto on .rt-table, and max-width: 320px on .rt-image-in-cell (below). */
+.rt-document {
+    /* stretch, not 100% where the browser has it: a table 100% wide counts as wide as it can be when its document
+       sizes to its content, so a hugging document with a table took the whole width offered. */
+    --rt-i-table-width: 100%;
+}
+@supports (width: -webkit-fill-available) {
+    .rt-document { --rt-i-table-width: -webkit-fill-available; }
+}
+@supports (width: stretch) {
+    .rt-document { --rt-i-table-width: stretch; }
+}
+.rt-document .rt-table {
+    align-self: var(--rt-i-compact-table-align, stretch);
+    width: var(--rt-i-compact-table-width, var(--rt-i-table-width));
+    max-width: 100%;
+    table-layout: var(--rt-i-compact-table-layout, fixed);
+    border-collapse: collapse;
+    margin-bottom: var(--rt-i-compact-table-spacing, 0);
+}
+.rt-document .rt-table :is(th, td) {
+    padding: var(--rt-i-cell-padding);
+    border: 1px solid var(--rt-i-separator);
+    text-align: start;
+    vertical-align: top;
+}
+/* Compact only; else these are unset, as if they were not here, and inside :where() any rule of a page wins over them. The
+   height is a minimum in a table: it keeps a row of blank cells a line tall. Only the last column wraps, as the tab stops
+   place every other cell on one line. */
+:where(.rt-document .rt-table :is(th, td)) {
+    height: var(--rt-i-compact-cell-line);
+    line-height: var(--rt-i-compact-cell-line);
+}
+:where(.rt-document .rt-table :is(th, td):not(:last-child)) { white-space: var(--rt-i-compact-cell-wrap); }
+.rt-document .rt-table th { background: var(--rt-i-code-fill); font-weight: 600; }   /* body with the bold trait: Semibold */
+.rt-document .rt-table .rt-align-left { text-align: left; }
+.rt-document .rt-table .rt-align-center { text-align: center; }
+.rt-document .rt-table .rt-align-right { text-align: right; }
+
+.rt-document .rt-link { color: var(--rt-i-link); text-decoration: underline; }
+/* Bold is the bold trait on the font around it: Semibold in body text (macOS 27.3: .SFNS-Semibold), and no change in a
+   heading, which is drawn with the trait already. */
+.rt-document strong { font-weight: 600; }
+.rt-document .rt-heading strong { font-weight: inherit; }
+.rt-document del { text-decoration: line-through; }
+
+/* An image that is not shown: its alt text in the secondary color, in a rounded frame. */
+.rt-document .rt-image-placeholder {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0 4px;
+    border: 1px solid var(--rt-i-separator);
+    border-radius: 4px;
+    color: var(--rt-i-secondary);
+    vertical-align: baseline;
+}
+
+/* Syntax colors (rendering/RichTextSyntaxTokenizer.js): the macOS 27 system purple, red, blue and green that
+   RichTextSyntaxHighlighter.swift uses, in light and dark mode. */
+.rt-document .rt-syntax-keyword { color: var(--rt-i-syntax-keyword); }
+.rt-document .rt-syntax-string { color: var(--rt-i-syntax-string); }
+.rt-document .rt-syntax-number { color: var(--rt-i-syntax-number); }
+.rt-document .rt-syntax-comment { color: var(--rt-i-syntax-comment); }
+
+/* An image (rendering/RichTextImages.js): its natural size, scaled down only to the column, never up; in a table
+   cell never wider than 320. Until it shows, a 240 by 120 box (narrower in a narrow column) with the label in 12px
+   secondary text, centered, as RichTextImage.swift draws it. Its bottom sits on the baseline, as an attachment
+   does (overflow puts the baseline of an inline-block at its bottom). The alt line is truncated; the line naming
+   the host wraps, up to four lines, where Apple truncates it in the middle (CSS cannot), so the whole host shows. */
+.rt-document .rt-image { display: inline-block; max-width: 100%; overflow: hidden; vertical-align: baseline; }
+.rt-document .rt-image > img { display: block; max-width: 100%; height: auto; }
+/* A fixed cap: a percentage is ignored when a content-sized table sizes its columns, so the column would take the
+   natural width of the image and leave it 320 wide in a wider cell. The percentage still counts in the equal columns of
+   the full-width table (the regular size class), where the cell width is set first: without it the 240 wide box drew
+   across the next cells. */
+.rt-document .rt-image-in-cell { max-width: var(--rt-i-compact-cell-image, min(100%, 320px)); }
+.rt-document .rt-image-box {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    width: 240px;
+    max-width: 100%;
+    height: 120px;
+    margin: 0;
+    padding: 0 8px;
+    border: 1px solid var(--rt-i-separator);
+    border-radius: 6px;
+    background: var(--rt-i-code-fill);
+    color: var(--rt-i-secondary);
+    font: 12px/16px -apple-system, system-ui, sans-serif;
+    text-align: center;
+}
+.rt-document button.rt-image-box { appearance: none; cursor: pointer; }
+.rt-document button.rt-image-box:disabled { cursor: default; }
+.rt-document button.rt-image-box:focus-visible { outline: 2px solid var(--rt-i-link); outline-offset: -2px; }
+.rt-document .rt-image-line { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rt-document .rt-image-host {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.rt-document .rt-verb-tap { display: none; }
+@media (pointer: coarse) {
+    .rt-document .rt-verb-click { display: none; }
+    .rt-document .rt-verb-tap { display: inline; }
+}
+
+/* Find (find/RichTextFindHighlighter.js): every match on a translucent yellow, the current one on a stronger orange,
+   as RichTextHighlightStyle draws them on Apple and Android; translucent, so the text stays readable in dark mode.
+   A highlight cannot round its corners. */
+::highlight(rt-find-match) { background-color: var(--rt-find-match, rgba(255, 204, 0, 0.35)); }
+::highlight(rt-find-current) { background-color: var(--rt-find-current, rgba(255, 149, 0, 0.55)); }
+
+/* The find bar (find/RichTextFindBar.js): a plain bar of a magnifier, the field, the count, previous and next, an
+   options menu and Close, as RichTextFindBar.swift draws it. Icons are masks filled with the text color, so a host
+   restyles them with color. */
+.rt-find-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    background: var(--rt-find-bar, rgba(246, 246, 246, 0.92));
+    border-bottom: 1px solid var(--rt-i-separator);
+    color: var(--rt-i-secondary);
+    /* The field and the menu use Canvas and CanvasText, which follow color-scheme, not the media query: without this
+       a page that declares no color-scheme gets black field text on the dark bar. */
+    color-scheme: light dark;
+}
+.rt-find-bar[hidden] { display: none; }
+.rt-find-field {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    color: CanvasText;
+    -webkit-appearance: none;
+    appearance: none;
+}
+.rt-find-field::-webkit-search-cancel-button { -webkit-appearance: none; }
+.rt-find-summary { flex: none; white-space: nowrap; font-size: 0.92em; font-variant-numeric: tabular-nums; }
+.rt-find-button {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    cursor: default;
+}
+.rt-find-button:disabled { opacity: 0.35; }
+.rt-find-button:focus-visible { outline: 2px solid var(--rt-i-link); outline-offset: 1px; }
+.rt-find-button::before,
+.rt-find-icon {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    margin: auto;
+    background-color: currentColor;
+    -webkit-mask: var(--rt-find-glyph) center / contain no-repeat;
+    mask: var(--rt-find-glyph) center / contain no-repeat;
+}
+.rt-find-icon { flex: none; }
+.rt-find-magnifier { --rt-find-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='6.5' cy='6.5' r='4.75' fill='none' stroke='black' stroke-width='1.6'/%3E%3Cpath d='M10 10l4.5 4.5' stroke='black' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"); }
+.rt-find-previous { --rt-find-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 10.5l5-5 5 5' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.rt-find-next { --rt-find-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 5.5l5 5 5-5' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.rt-find-options { --rt-find-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.75' fill='none' stroke='black' stroke-width='1.3'/%3E%3Ccircle cx='5' cy='8' r='1.1'/%3E%3Ccircle cx='8' cy='8' r='1.1'/%3E%3Ccircle cx='11' cy='8' r='1.1'/%3E%3C/svg%3E"); }
+.rt-find-close { --rt-find-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1zM5.4 4.3L4.3 5.4 6.9 8l-2.6 2.6 1.1 1.1L8 9.1l2.6 2.6 1.1-1.1L9.1 8l2.6-2.6-1.1-1.1L8 6.9z'/%3E%3C/svg%3E"); }
+.rt-find-menu-holder { position: relative; flex: none; display: flex; }
+.rt-find-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    min-width: 180px;
+    padding: 5px;
+    border-radius: 8px;
+    background: var(--rt-find-menu, Canvas);
+    color: CanvasText;
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.15), 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+.rt-find-menu[hidden] { display: none; }
+.rt-find-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px 3px 6px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+}
+.rt-find-menu-item::before { content: ""; width: 12px; text-align: center; }
+.rt-find-menu-item[aria-checked="true"]::before { content: "\2713"; }
+.rt-find-menu-item:hover,
+.rt-find-menu-item:focus-visible { outline: none; background: var(--rt-i-link); color: white; }
+@media (prefers-color-scheme: dark) {
+    .rt-find-bar { background: var(--rt-find-bar, rgba(40, 40, 40, 0.92)); }
+}

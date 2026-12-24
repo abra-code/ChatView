@@ -1,0 +1,56 @@
+/* The look of a diff drawn by DiffView.js, with the metrics of the SwiftUI view on macOS: monospaced rows in the caption
+   size, the numbers and the marker in columns of 34, 34 and 14, and the notes in caption2.
+
+   A host sets any --dv-* variable on the view or an ancestor:
+     --dv-secondary     numbers, markers, notes (half of the text color)
+     --dv-removed       the red that tints removed lines     --dv-added         the green that tints added lines
+     --dv-mono          the font family of the rows          --dv-font          the font family of the notes (the page's)
+     --dv-font-size     the size of the rows (10px)          --dv-line-height   their line height (13px)
+     --dv-note-size     the size of the notes (10px)         --dv-note-weight   their weight (500)
+   The rules read private copies (--dv-i-*), so the defaults can follow dark mode while a value of the host wins in both. */
+.dv-view {
+    --dv-i-secondary: var(--dv-secondary, color-mix(in srgb, currentColor 50%, transparent));
+    --dv-i-removed: var(--dv-removed, rgb(255, 56, 60));
+    --dv-i-added: var(--dv-added, rgb(52, 199, 89));
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--dv-i-secondary) 5%, transparent);
+    text-align: start;
+    -webkit-user-select: text;
+    user-select: text;
+}
+@media (prefers-color-scheme: dark) {
+    .dv-view {
+        --dv-i-removed: var(--dv-removed, rgb(255, 66, 69));
+        --dv-i-added: var(--dv-added, rgb(48, 209, 88));
+    }
+}
+/* On the pieces of text, not the view: a font set on the view reaches none of them, as in SwiftUI. */
+.dv-row, .dv-fallback {
+    font-family: var(--dv-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+    font-size: var(--dv-font-size, 10px);
+    font-weight: 400;
+    line-height: var(--dv-line-height, 13px);
+}
+.dv-row { display: flex; padding-block: 1px; }
+.dv-removed { background: color-mix(in srgb, var(--dv-i-removed) 12%, transparent); }
+.dv-added { background: color-mix(in srgb, var(--dv-i-added) 12%, transparent); }
+/* A copy has the lines alone. */
+.dv-number, .dv-marker { flex: none; color: var(--dv-i-secondary); -webkit-user-select: none; user-select: none; }
+.dv-number { width: 34px; margin-inline-end: 4px; text-align: end; }
+.dv-marker { width: 14px; text-align: center; }
+/* Each line runs in the direction of its own text, so code on a right-to-left page keeps its punctuation in place. All
+   start at the left, beside the numbers. */
+.dv-text, .dv-fallback { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; text-align: left; }
+/* On a right-to-left page each starts at the side of its own direction, or the indentation of code would not be seen. */
+.dv-text:dir(rtl), .dv-fallback:dir(rtl) { text-align: start; }
+.dv-text { flex: 1; min-width: 0; }
+.dv-fallback { padding: 6px; }
+.dv-note, .dv-gap {
+    color: var(--dv-i-secondary);
+    font-family: var(--dv-font, inherit);
+    font-size: var(--dv-note-size, 10px);
+    font-weight: var(--dv-note-weight, 500);
+    line-height: 13px;
+}
+.dv-note { padding: 4px; }
+.dv-gap { padding-block: 2px; text-align: center; }

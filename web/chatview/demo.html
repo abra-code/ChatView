@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>ChatView</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../richtext/richtext.css">
+<link rel="stylesheet" href="../diffview/diffview.css">
+<link rel="stylesheet" href="src/chatview.css">
+<style>
+    :root { color-scheme: light dark; }
+    body { display: flex; flex-direction: column; box-sizing: border-box; height: 100vh; height: 100dvh; margin: 0;
+        font: 13px/1.4 system-ui, sans-serif; }
+    form { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 8px 12px; border-bottom: 1px solid rgba(128, 128, 128, 0.3); }
+    main { flex: 1; min-height: 0; display: flex; justify-content: center; }
+    main > chat-view { flex: 1; }
+    /* The look of a phone, in a frame as large as one. */
+    main.phone > chat-view { flex: 0 1 390px; align-self: center; box-sizing: border-box; height: min(760px, 100%);
+        border: 1px solid rgba(128, 128, 128, 0.3); border-radius: 24px; overflow: hidden; }
+    @media (max-width: 480px) { main.phone > chat-view { height: 100%; border: none; border-radius: 0; } }
+</style>
+</head>
+<body>
+<form>
+    <label>Conversation
+        <select id="screen">
+            <option value="agent">An agent</option>
+            <option value="people">Two people</option>
+            <option value="group">A group</option>
+            <option value="saved">A saved conversation</option>
+        </select>
+    </label>
+    <label>Size
+        <select id="size">
+            <option value="">Follow the screen</option>
+            <option value="regular">Regular, as on a Mac</option>
+            <option value="compact">Compact, as on an iPhone</option>
+        </select>
+    </label>
+    <label><input type="checkbox" id="disabled"> Disabled</label>
+</form>
+<main></main>
+<script type="module">
+import { ChatContent, ChatView, chatConfiguration } from "./src/ChatView.js";
+
+const between = {
+    appearance: { alignment: "dual", showAvatars: true },
+    features: { reactions: true, replies: true, editing: true, deletion: true },
+    remoteImages: "on-click",
+};
+// The transports "local" and "local-p2p" play a script, so no server is needed.
+const SCREENS = {
+    agent: () => ({
+        properties: { input: { placeholder: "Ask anything" }, remoteImages: "on-click" },
+        values: { config: { protocol: "local", transport: { reply: "agentic" } } },
+    }),
+    people: () => ({ properties: between, values: { config: { protocol: "local-p2p", transport: { scenario: "people" } } } }),
+    group: () => ({ properties: between, values: { config: { protocol: "local-p2p", transport: { scenario: "group" } } } }),
+    saved: () => ({ properties: { ...between, readOnly: true }, values: {} }),
+};
+
+const [screen, size, disabled] = ["screen", "size", "disabled"].map((id) => document.getElementById(id));
+const main = document.querySelector("main");
+const chats = new Map(); // each stays as it is while another one is shown
+
+function chatFor(name) {
+    if (chats.has(name)) return chats.get(name);
+    const { properties, values } = SCREENS[name]();
+    const content = new ChatContent(values);
+    const chat = new ChatView(chatConfiguration(properties), { contentSource: content });
+    chats.set(name, chat);
+    if (name === "saved") load(content);
+    return chat;
+}
+
+async function load(content) {
+    try {
+        const answer = await fetch("../../Fixtures/transcript-v2-group.json");
+        if (!answer.ok) throw new Error(String(answer.status));
+        content.set("content", await answer.text());
+    } catch {
+        const text = "The saved conversation is in Fixtures. Serve the whole repository, not only this folder.";
+        content.set("content", { version: 1, items: [{ type: "error", id: "missing", text }] });
+    }
+}
+
+function show() {
+    const chat = chatFor(screen.value);
+    chat.sizeClass = size.value || undefined;
+    chat.isEnabled = !disabled.checked;
+    main.classList.toggle("phone", size.value === "compact");
+    if (chat.node.parentNode !== main) main.replaceChildren(chat.node);
+}
+
+for (const control of [screen, size, disabled]) control.addEventListener("change", show);
+show();
+</script>
+</body>
+</html>
