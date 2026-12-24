@@ -1228,6 +1228,85 @@ class AcpRemoteTransportTest {
         h.transport.stop()
     }
 
+    // MARK: - Ids
+
+    /** The ids that a message, a thought, and the end of a turn without a message get. */
+    private suspend fun ids(after: List<String>, session: String = "new", later: List<String> = emptyList()): List<String> {
+        val bridge = ScriptedBridge()
+        val h = makeTransport(settings = mapOf("session" to session), bridge = bridge)
+        h.transport.reserveIDs(after)
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        h.transport.reserveIDs(later)
+        val socket = h.factory.socket(0)!!
+        for (kind in listOf("agent_message_chunk", "agent_thought_chunk")) {
+            bridge.push(
+                socket,
+                "session/update",
+                buildJsonObject {
+                    putJsonObject("update") {
+                        put("sessionUpdate", kind)
+                        putJsonObject("content") {
+                            put("type", "text")
+                            put("text", "a")
+                        }
+                    }
+                },
+            )
+        }
+        bridge.push(
+            socket,
+            "bridge/turn_ended",
+            buildJsonObject {
+                put("turn", 1)
+                put("stopReason", "end_turn")
+            },
+        )
+        h.collector.waitFor("the end") { h.collector.log().any { it.endsWith(":end_turn") } }
+        h.transport.stop()
+        return h.collector.events().mapNotNull { event ->
+            when (event) {
+                is ChatEvent.MessageStart -> event.itemID
+                is ChatEvent.ThoughtDelta -> event.itemID
+                is ChatEvent.MessageEnd -> event.itemID.takeIf { event.stopReason != null }
+                else -> null
+            }
+        }
+    }
+
+    @Test
+    fun idsOfANewSession_areNotThoseOfTheTranscript() = runBlocking {
+        assertEquals(
+            "nothing in the transcript is from another session",
+            listOf("acpr-m-1", "acpr-t-2", "acpr-turn-3"),
+            ids(after = listOf("user-1", "acpr-m-x", "acpr-turn-3")),
+        )
+        assertEquals(
+            listOf("acpr-m-1-sess-1", "acpr-t-2-sess-1", "acpr-turn-3-sess-1"),
+            ids(after = listOf("acpr-m-1", "acpr-t-2")),
+        )
+        assertEquals(
+            "the host gave the transcript after the start",
+            listOf("acpr-m-1-sess-1", "acpr-t-2", "acpr-turn-3"),
+            ids(after = emptyList(), later = listOf("acpr-m-1")),
+        )
+    }
+
+    @Test
+    fun idsOfAKnownSession_goOnAsInTheTranscript() = runBlocking {
+        for ((seen, mark) in listOf(
+            listOf("acpr-m-7") to "",
+            emptyList<String>() to "",
+            listOf("acpr-m-7", "acpr-m-1-sess-1", "acpr-m-1-sess-2") to "-sess-1",
+            listOf("acpr-m-7", "acpr-m-1-sess-1", "acpr-t-3-sess-1-r1") to "-sess-1-r1",
+            listOf("acpr-m-7", "acpr-m-1-sess-10") to "",
+            listOf("acpr-m-7", "acpr-m-2-r1", "acpr-m-1-sess-2") to "-r1",
+        )) {
+            val expected = listOf("acpr-m-1$mark", "acpr-t-2$mark", "acpr-turn-3$mark")
+            assertEquals("after $seen", expected, ids(after = seen, session = "sess-1"))
+        }
+    }
+
     // MARK: - Cold-launch checkpoint
 
     @Test

@@ -59,6 +59,15 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private var openMessageRole: ChatRole = .agent
     private var openThoughtID: String?
 
+    /// The ids in the transcript, in its order.
+    private var knownIDs: [String] = []
+    /// Ends the ids of the items of this session. Every session counts from 1, so without it they could be those of another
+    /// session in the same transcript.
+    private var idMark = ""
+    /// The session the mark is for. It is chosen once, also when a connection is lost before the session is announced.
+    private var markedSession: String?
+    private var isOwnSession = false   // begun here
+
     /// echoKeys this device minted. The store already appended the user's message
     /// optimistically on send, so our own `bridge/user_message` must not be rendered twice.
     /// Bounded: a set that grew forever would be a leak in a long session, and an echoKey is
@@ -318,22 +327,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
 
         switch sessionSelector {
         case "new":
-            var params: [String: Any] = [:]
-            if let requestedCwd {
-                params["cwd"] = requestedCwd
-            }
-            let result = try await connection.request("session/new", params)
-            guard let newID = result["sessionId"] as? String else {
-                throw ACPRemoteError(code: nil, message: "the agent bridge returned no sessionId")
-            }
-            let options = ACPWire.parseConfigOptions(result)
-            lock.withLock {
-                sessionID = newID
-                sessionOptions = options
-                isAttached = true
-            }
-            eventSink.yield(.sessionReady(sessionID: newID, configOptions: options))
-            eventSink.yield(.sessionInfo(makeSessionInfo(sessionID: newID, resumed: false)))
+            try await createSession(on: connection)
 
         case "latest":
             let listing = try await connection.request("bridge/sessions", [:])
@@ -342,23 +336,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             guard let target = preferred?["sessionId"] as? String else {
                 // No session to resume is not an error; it means this is a first run.
                 logger.log("acp-remote: no existing session to resume; creating one", .info)
-                lock.withLock { sessionID = nil }
-                var params: [String: Any] = [:]
-                if let requestedCwd {
-                    params["cwd"] = requestedCwd
-                }
-                let result = try await connection.request("session/new", params)
-                guard let newID = result["sessionId"] as? String else {
-                    throw ACPRemoteError(code: nil, message: "the agent bridge returned no sessionId")
-                }
-                let options = ACPWire.parseConfigOptions(result)
-                lock.withLock {
-                    sessionID = newID
-                    sessionOptions = options
-                    isAttached = true
-                }
-                eventSink.yield(.sessionReady(sessionID: newID, configOptions: options))
-                eventSink.yield(.sessionInfo(makeSessionInfo(sessionID: newID, resumed: false)))
+                try await createSession(on: connection)
                 return
             }
             try await attach(sessionID: target, on: connection, resumed: isReconnect)
@@ -368,8 +346,36 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
     }
 
+    private func createSession(on connection: ACPRemoteConnection) async throws {
+        var params: [String: Any] = [:]
+        if let requestedCwd {
+            params["cwd"] = requestedCwd
+        }
+        let result = try await connection.request("session/new", params)
+        guard let newID = result["sessionId"] as? String else {
+            throw ACPRemoteError(code: nil, message: "the agent bridge returned no sessionId")
+        }
+        let options = ACPWire.parseConfigOptions(result)
+        lock.withLock {
+            isOwnSession = true
+            idMark = knownIDs.contains { Self.mark(of: $0) != nil } ? "-\(newID)" : ""
+            markedSession = newID
+            sessionID = newID
+            sessionOptions = options
+            isAttached = true
+        }
+        eventSink.yield(.sessionReady(sessionID: newID, configOptions: options))
+        eventSink.yield(.sessionInfo(makeSessionInfo(sessionID: newID, resumed: false)))
+    }
+
     private func attach(sessionID target: String, on connection: ACPRemoteConnection, resumed: Bool) async throws {
-        let cursor = lock.withLock { lastSeq }
+        let cursor = lock.withLock { () -> Int in
+            if markedSession != target {
+                idMark = markInTranscript(of: target)
+                markedSession = target
+            }
+            return lastSeq
+        }
         var result = try await connection.request("bridge/attach", [
             "sessionId": target,
             "afterSeq": cursor,
@@ -961,7 +967,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             return
         }
         finalizeOpenItems()
-        let id = "acpr-m-\(seq)"
+        let id = lock.withLock { itemID("m", seq) }
         eventSink.yield(.messageStart(itemID: id, role: .local))
         eventSink.yield(.messageDelta(itemID: id, text: text))
         eventSink.yield(.messageEnd(itemID: id, stopReason: nil))
@@ -993,7 +999,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         // The terminal messageEnd is what clears the store's streaming flag and its pending
         // permissions, so it must be emitted for every turn - with an open bubble if there is
         // one, and against a synthetic id if the turn produced nothing.
-        eventSink.yield(.messageEnd(itemID: open ?? "acpr-turn-\(seq)", stopReason: stopReason))
+        eventSink.yield(.messageEnd(itemID: open ?? "acpr-turn-\(seq)\(lock.withLock { idMark })", stopReason: stopReason))
     }
 
     private func routePermissionResolved(_ params: [String: Any]) {
@@ -1037,15 +1043,15 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         if lock.withLock({ openThoughtID != nil }) {
             lock.withLock { openThoughtID = nil }
         }
-        let (id, replaced): (String, String?) = lock.withLock {
+        let (id, isNew, replaced): (String, Bool, String?) = lock.withLock {
             if let openMessageID, openMessageRole == role {
-                return (openMessageID, nil)
+                return (openMessageID, false, nil)
             }
             let previous = openMessageID
-            let minted = "acpr-m-\(seq)"
+            let minted = itemID("m", seq)
             openMessageID = minted
             openMessageRole = role
-            return (minted, previous)
+            return (minted, true, previous)
         }
         // A role switch mid-turn (agent chunk then user chunk) must CLOSE the bubble it
         // replaces. Leaving it open keeps the store streaming that item until the turn ends,
@@ -1053,7 +1059,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         if let replaced {
             eventSink.yield(.messageEnd(itemID: replaced, stopReason: nil))
         }
-        if replaced != nil || id == "acpr-m-\(seq)" {
+        if isNew {
             eventSink.yield(.messageStart(itemID: id, role: role))
         }
         eventSink.yield(.messageDelta(itemID: id, text: text))
@@ -1075,7 +1081,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             if let openThoughtID {
                 return openThoughtID
             }
-            let minted = "acpr-t-\(seq)"
+            let minted = itemID("t", seq)
             openThoughtID = minted
             return minted
         }
@@ -1092,6 +1098,47 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         if let open {
             eventSink.yield(.messageEnd(itemID: open, stopReason: nil))
         }
+    }
+
+    // MARK: - Ids
+
+    /// The ids of the transcript, before it is known which session follows, and those of items the host adds.
+    func reserveIDs(seen ids: [String]) {
+        lock.withLock { knownIDs += ids }
+    }
+
+    /// To be called with the lock. In a session that was begun here no number comes twice: an id that is there is from
+    /// another one, in a transcript that the host has given meanwhile.
+    private func itemID(_ kind: String, _ seq: Int) -> String {
+        let id = "acpr-\(kind)-\(seq)\(idMark)"
+        if isOwnSession, let sessionID, knownIDs.contains(id) {
+            return "\(id)-\(sessionID)"
+        }
+        return id
+    }
+
+    /// To be called with the lock. A transcript does not tell which session it is from. If it has ids with the mark of this
+    /// one, they go on. Otherwise those without the name of a session are taken as from this one: the host has given both.
+    /// "-r1" comes from the web, for a session that has begun anew.
+    private func markInTranscript(of sessionID: String) -> String {
+        let marks = knownIDs.reversed().compactMap(Self.mark(of:))
+        let own = "-\(sessionID)"
+        return marks.first { $0 == own || ($0.hasPrefix(own) && Self.isRestart($0.dropFirst(own.count))) }
+            ?? marks.first { $0.isEmpty || Self.isRestart($0[...]) } ?? ""
+    }
+
+    /// What follows the number in the id of a message or a thought of this transport. Nil for any other id.
+    static func mark(of id: String) -> String? {
+        guard id.hasPrefix("acpr-m-") || id.hasPrefix("acpr-t-") else {
+            return nil
+        }
+        let rest = id.dropFirst("acpr-m-".count)
+        let mark = rest.drop { ("0"..."9").contains($0) }
+        return mark.startIndex == rest.startIndex ? nil : String(mark)
+    }
+
+    private static func isRestart(_ mark: Substring) -> Bool {
+        mark.hasPrefix("-r") && mark.count > 2 && mark.dropFirst(2).allSatisfy { ("0"..."9").contains($0) }
     }
 
     // MARK: - Cold-launch checkpoint

@@ -1565,6 +1565,57 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.stop()
     }
 
+    // MARK: Ids
+
+    /// The ids that a message, a thought, and the end of a turn without a message get.
+    private func ids(after seen: [String], session: String = "new", later: [String] = []) async throws -> [String] {
+        let bridge = ScriptedBridge()
+        let (transport, factory, collector) = try makeTransport(settings: ["session": session], bridge: bridge)
+        transport.reserveIDs(seen: seen)
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        transport.reserveIDs(seen: later)
+        let socket = try XCTUnwrap(factory.socket(0))
+        for kind in ["agent_message_chunk", "agent_thought_chunk"] {
+            bridge.push(socket, "session/update", ["update": ["sessionUpdate": kind, "content": ["type": "text", "text": "a"]]])
+        }
+        bridge.push(socket, "bridge/turn_ended", ["turn": 1, "stopReason": "end_turn"])
+        collector.waitFor("the end") { collector.log.contains { $0.hasSuffix(":end_turn") } }
+        await transport.stop()
+        return collector.events.compactMap { event in
+            switch event {
+            case .messageStart(let id, _), .thoughtDelta(let id, _): return id
+            case .messageEnd(let id, .some): return id
+            default: return nil
+            }
+        }
+    }
+
+    func testIdsOfANewSessionAreNotThoseOfTheTranscript() async throws {
+        let plain = ["acpr-m-1", "acpr-t-2", "acpr-turn-3"]
+        let marked = ["acpr-m-1-sess-1", "acpr-t-2-sess-1", "acpr-turn-3-sess-1"]
+        let first = try await ids(after: ["user-1", "acpr-m-x", "acpr-turn-3"])
+        XCTAssertEqual(first, plain, "nothing in the transcript is from another session")
+        let second = try await ids(after: ["acpr-m-1", "acpr-t-2"])
+        XCTAssertEqual(second, marked)
+        let given = try await ids(after: [], later: ["acpr-m-1"])
+        XCTAssertEqual(given, ["acpr-m-1-sess-1", "acpr-t-2", "acpr-turn-3"], "the host gave the transcript after the start")
+    }
+
+    func testIdsOfAKnownSessionGoOnAsInTheTranscript() async throws {
+        for (seen, mark) in [
+            (["acpr-m-7"], ""),
+            ([], ""),
+            (["acpr-m-7", "acpr-m-1-sess-1", "acpr-m-1-sess-2"], "-sess-1"),
+            (["acpr-m-7", "acpr-m-1-sess-1", "acpr-t-3-sess-1-r1"], "-sess-1-r1"),
+            (["acpr-m-7", "acpr-m-1-sess-10"], ""),
+            (["acpr-m-7", "acpr-m-2-r1", "acpr-m-1-sess-2"], "-r1"),
+        ] {
+            let result = try await ids(after: seen, session: "sess-1")
+            XCTAssertEqual(result, ["acpr-m-1\(mark)", "acpr-t-2\(mark)", "acpr-turn-3\(mark)"], "after \(seen)")
+        }
+    }
+
     // MARK: Cold-launch checkpoint (item 2.2a)
 
     func testCheckpointEmittedAtTurnBoundaryOnly() async throws {

@@ -144,6 +144,19 @@ class AcpRemoteTransport(
     private var openMessageRole: ChatRole = ChatRole.AGENT
     private var openThoughtID: String? = null
 
+    /** The ids in the transcript, in its order. */
+    private val knownIDs = LinkedHashSet<String>()
+
+    /**
+     * Ends the ids of the items of this session. Every session counts from 1, so without it they could be those of another
+     * session in the same transcript.
+     */
+    private var idMark = ""
+
+    /** The session the mark is for. It is chosen once, also when a connection is lost before the session is announced. */
+    private var markedSession: String? = null
+    private var isOwnSession = false   // begun here
+
     /**
      * echoKeys this device minted. The store already appended the user's message optimistically on send, so our own
      * `bridge/user_message` must not be rendered twice. Bounded: a set that grew forever would be a leak in a long
@@ -330,14 +343,18 @@ class AcpRemoteTransport(
         }
     }
 
-    /**
-     * No-ops with the same justification the Swift transport records: this transport's history lives server-side,
-     * so a restored transcript is never replayed onto the wire, and ids are pure functions of an append-only log,
-     * so no id a restore could re-alias is ever minted twice.
-     */
+    /** Does nothing: this transport's history lives server-side, so a restored transcript is never sent. */
     override fun primeHistory(messages: List<com.abracode.chatview.ChatMessage>) {}
 
-    override fun reserveIDs(seen: List<String>) {}
+    /** The ids of the transcript, before it is known which session follows, and those of items the host adds. */
+    override fun reserveIDs(seen: List<String>) {
+        synchronized(lock) {
+            for (id in seen) {
+                knownIDs.remove(id)   // to the end
+                knownIDs.add(id)
+            }
+        }
+    }
 
     // MARK: - Connect / reconnect
 
@@ -504,6 +521,9 @@ class AcpRemoteTransport(
             ?: throw AcpRemoteError(null, "the agent bridge returned no sessionId")
         val options = AcpWireParsing.parseConfigOptions(result)
         synchronized(lock) {
+            isOwnSession = true
+            idMark = if (knownIDs.any { mark(it) != null }) "-$newID" else ""
+            markedSession = newID
             sessionID = newID
             sessionOptions = options
             isAttached = true
@@ -513,7 +533,13 @@ class AcpRemoteTransport(
     }
 
     private suspend fun attach(target: String, connection: AcpRemoteConnection, resumed: Boolean) {
-        val cursor = synchronized(lock) { lastSeq }
+        val cursor = synchronized(lock) {
+            if (markedSession != target) {
+                idMark = markInTranscript(target)
+                markedSession = target
+            }
+            lastSeq
+        }
         var result = connection.request(
             "bridge/attach",
             buildJsonObject {
@@ -1086,7 +1112,7 @@ class AcpRemoteTransport(
             return
         }
         finalizeOpenItems()
-        val id = "acpr-m-$seq"
+        val id = synchronized(lock) { itemID("m", seq) }
         emit(ChatEvent.MessageStart(id, ChatRole.LOCAL))
         emit(ChatEvent.MessageDelta(id, text))
         emit(ChatEvent.MessageEnd(id, null))
@@ -1118,7 +1144,7 @@ class AcpRemoteTransport(
         // The terminal messageEnd is what clears the store's streaming flag and its pending permissions, so it must
         // be emitted for every turn - with an open bubble if there is one, and against a synthetic id if the turn
         // produced nothing.
-        emit(ChatEvent.MessageEnd(open ?: "acpr-turn-$seq", stopReason))
+        emit(ChatEvent.MessageEnd(open ?: synchronized(lock) { "acpr-turn-$seq$idMark" }, stopReason))
     }
 
     private fun routePermissionResolved(params: JsonObject) {
@@ -1158,15 +1184,15 @@ class AcpRemoteTransport(
             return
         }
         synchronized(lock) { openThoughtID = null }
-        val (id, replaced) = synchronized(lock) {
+        val (id, isNew, replaced) = synchronized(lock) {
             val open = openMessageID
             if (open != null && openMessageRole == role) {
-                open to null
+                Triple(open, false, null)
             } else {
-                val minted = "acpr-m-$seq"
+                val minted = itemID("m", seq)
                 openMessageID = minted
                 openMessageRole = role
-                minted to open
+                Triple(minted, true, open)
             }
         }
         // A role switch mid-turn (agent chunk then user chunk) must CLOSE the bubble it replaces. Leaving it open
@@ -1174,7 +1200,7 @@ class AcpRemoteTransport(
         if (replaced != null) {
             emit(ChatEvent.MessageEnd(replaced, null))
         }
-        if (replaced != null || id == "acpr-m-$seq") {
+        if (isNew) {
             emit(ChatEvent.MessageStart(id, role))
         }
         emit(ChatEvent.MessageDelta(id, text))
@@ -1193,7 +1219,7 @@ class AcpRemoteTransport(
             emit(ChatEvent.MessageEnd(openMessage, null))
         }
         val id = synchronized(lock) {
-            openThoughtID ?: "acpr-t-$seq".also { openThoughtID = it }
+            openThoughtID ?: itemID("t", seq).also { openThoughtID = it }
         }
         emit(ChatEvent.ThoughtDelta(id, text))
     }
@@ -1208,6 +1234,30 @@ class AcpRemoteTransport(
         if (open != null) {
             emit(ChatEvent.MessageEnd(open, null))
         }
+    }
+
+    // MARK: - Ids
+
+    /**
+     * To be called with the lock. In a session that was begun here no number comes twice: an id that is there is from
+     * another one, in a transcript that the host has given meanwhile.
+     */
+    private fun itemID(kind: String, seq: Int): String {
+        val id = "acpr-$kind-$seq$idMark"
+        return if (isOwnSession && id in knownIDs) "$id-$sessionID" else id
+    }
+
+    /**
+     * To be called with the lock. A transcript does not tell which session it is from. If it has ids with the mark of this
+     * one, they go on. Otherwise those without the name of a session are taken as from this one: the host has given both.
+     * "-r1" comes from the web, for a session that has begun anew.
+     */
+    private fun markInTranscript(sessionID: String): String {
+        val marks = knownIDs.toList().asReversed().mapNotNull { mark(it) }
+        val own = "-$sessionID"
+        return marks.firstOrNull { it == own || (it.startsWith(own) && isRestart(it.removePrefix(own))) }
+            ?: marks.firstOrNull { it.isEmpty() || isRestart(it) }
+            ?: ""
     }
 
     // MARK: - Cold-launch checkpoint
@@ -1227,6 +1277,19 @@ class AcpRemoteTransport(
     companion object {
         private const val ECHO_KEY_MEMORY = 64
         private const val PERMISSION_ANSWER_MEMORY = 64
+
+        /** What follows the number in the id of a message or a thought of this transport. Null for any other id. */
+        private fun mark(id: String): String? {
+            if (!id.startsWith("acpr-m-") && !id.startsWith("acpr-t-")) {
+                return null
+            }
+            val rest = id.substring("acpr-m-".length)
+            val mark = rest.dropWhile { it in '0'..'9' }
+            return mark.takeIf { it.length < rest.length }
+        }
+
+        private fun isRestart(mark: String): Boolean =
+            mark.startsWith("-r") && mark.length > 2 && mark.drop(2).all { it in '0'..'9' }
 
         /**
          * Loopback, `.local`, RFC 1918, link-local, CGNAT (Tailscale), and their IPv6 twins. Internal for tests.
