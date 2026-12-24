@@ -207,6 +207,26 @@ final class ChatPermissionCardTests: XCTestCase {
         }
     }
 
+    func testComingBackToTheWindowOrTheAppStartsTheWaitAgain() throws {
+        openChat()
+        ask("p")
+        let window = try XCTUnwrap(window)
+        let returns: [(Notification.Name, Any)] = [
+            (NSWindow.didChangeOcclusionStateNotification, window), (NSApplication.didBecomeActiveNotification, NSApplication.shared),
+        ]
+        for (name, object) in returns {
+            wait(0.8)
+            NotificationCenter.default.post(name: name, object: object)
+            press(0)
+            XCTAssertEqual(transport.answers, [], name.rawValue)
+        }
+        wait(0.8)
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: NSWindow())   // a tooltip
+        press(0)
+        wait(0.1)
+        XCTAssertEqual(transport.answers, ["p yes"])
+    }
+
     // MARK: Pictures, on request
 
     /// With CHAT_PICTURES set to a folder. The window is not in front, so its buttons have no color.

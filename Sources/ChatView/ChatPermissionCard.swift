@@ -7,8 +7,9 @@
 //
 // The card is made not to be answered by accident, or without knowing what it is about:
 //   - It says so when what would be allowed is not all to be seen: cut, folded, scrolled away, or not there at all.
-//   - The options do nothing in the first moment, nor when the call has just changed. A double click would allow the next
-//     request too, and one meant for something else would land on a card that has just come in under the pointer.
+//   - The options do nothing in the first moment, nor when the call has just changed or the user has just come back to
+//     the window or the app. A double click would allow the next request too, and one meant for something else would
+//     land on a card that has just come in under the pointer.
 //   - The keyboard never comes to an option by itself: the card of the next request is another view.
 
 import SwiftUI
@@ -27,6 +28,8 @@ struct PermissionCard: View {
     static let settling: Duration = .milliseconds(600)
 
     @State private var settled: Asked?
+    /// How often the user has come back to the card.
+    @State private var returns = 0
     @State private var isQuestionCut = false
     @State private var areOptionsCut = false
 
@@ -45,6 +48,11 @@ struct PermissionCard: View {
             kind = call?.kind
             diff = call?.diff
         }
+    }
+
+    private struct Wait: Equatable {
+        let asked: Asked
+        let returns: Int
     }
 
     var body: some View {
@@ -79,9 +87,14 @@ struct PermissionCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Permission")
         .onAppear {
+            settled = nil   // it can come back too, with a tab of the host
             AccessibilityNotification.Announcement(ChatVisibleText.visible(request.title)).post()
         }
-        .task(id: asked) {
+        .background(ReturnObserver {
+            settled = nil
+            returns += 1
+        })
+        .task(id: Wait(asked: asked, returns: returns)) {
             // The first sleep is over only after the frame that shows the card: a busy app draws it later than it is made.
             // Both are on a clock that no change of the date moves.
             for time in [.milliseconds(20), Self.settling] {
@@ -227,3 +240,61 @@ struct ChatAskedCallKey: PreferenceKey {
         value = value ?? nextValue()
     }
 }
+
+// MARK: - Coming back to the card
+
+/// Calls `onReturn` when the app becomes active, and when its window comes into view. The card may have come in meanwhile,
+/// and its time has passed without anybody seeing it. A window that goes out of view counts as well, which does no harm.
+@MainActor
+private final class ReturnObservingView: PlatformView {
+    var onReturn: () -> Void = {}
+
+    // By selector, so that nothing is to be taken back when the view goes.
+    private func observe(_ name: Notification.Name, of object: Any?) {
+        NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(comeBack), name: name, object: object)
+    }
+
+    @objc private func comeBack() {
+        onReturn()
+    }
+
+    #if os(macOS)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observe(NSApplication.didBecomeActiveNotification, of: nil)
+        // Of this window only: a menu or a tooltip is a window too.
+        if let window {
+            observe(NSWindow.didChangeOcclusionStateNotification, of: window)
+        }
+    }
+    #else
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        observe(UIApplication.didBecomeActiveNotification, of: nil)
+        if let scene = window?.windowScene {
+            observe(UIScene.didActivateNotification, of: scene)
+        }
+    }
+    #endif
+}
+
+#if os(macOS)
+private typealias PlatformView = NSView
+
+private struct ReturnObserver: NSViewRepresentable {
+    let onReturn: () -> Void
+
+    func makeNSView(context: Context) -> ReturnObservingView { ReturnObservingView() }
+    func updateNSView(_ view: ReturnObservingView, context: Context) { view.onReturn = onReturn }
+}
+#else
+private typealias PlatformView = UIView
+
+private struct ReturnObserver: UIViewRepresentable {
+    let onReturn: () -> Void
+
+    func makeUIView(context: Context) -> ReturnObservingView { ReturnObservingView() }
+    func updateUIView(_ view: ReturnObservingView, context: Context) { view.onReturn = onReturn }
+}
+#endif
