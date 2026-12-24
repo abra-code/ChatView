@@ -1,0 +1,161 @@
+// Sources/ChatView/Gtk/ChatGtkView.swift
+//
+// The Linux view, over the same store as the SwiftUI ChatView. A GTK program places `widget` in its widget tree and
+// keeps the object as long as the widget is in use. It takes the space it is given and scrolls inside it.
+//
+// It shows the transcript: messages, notices and errors, and one quiet line for each item of another kind. There is
+// no composer yet, so it serves as a viewer of conversations, live through the host's content channels. A
+// conversation with alignment "dual" is drawn as "single".
+//
+// The session starts when the widget first shows in a window and stops when it leaves the window. A hidden page of a
+// stack keeps it.
+//
+// The store reports its changes through Swift Observation. A change marks the part that read the value, and one idle
+// source, ahead of GTK's layout, brings the marked parts up to date, so many changes in one turn cost one update.
+
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import CChatViewGtk
+import Observation
+
+@MainActor
+public final class ChatGtkView {
+    /// The view (a `GtkWidget *`).
+    public let widget: OpaquePointer
+
+    /// The configuration. Setting it later changes how the rows look (roles, role labels, remote images). What the
+    /// store reads (readOnly, the initial content) is taken from the first one, as in the SwiftUI view.
+    public var configuration: ChatConfiguration {
+        didSet {
+            transcript.look = ChatGtkRowLook(configuration)
+        }
+    }
+
+    /// Whether a clicked link in a message may open. The default opens every link RichText made one.
+    public var allowsLink: @MainActor (URL) -> Bool {
+        get { transcript.allowsLink }
+        set { transcript.allowsLink = newValue }
+    }
+
+    let store: ChatStore
+    let transcript: ChatGtkTranscript
+
+    private enum Part: Hashable {
+        case items
+        case generation
+    }
+
+    private var marked: Set<Part> = []
+    private var updatePending = false
+    private var isRunning = false
+    private var isObserving = false
+
+    public convenience init(configuration: ChatConfiguration, logger: any ChatLogger = ConsoleChatLogger(),
+                            contentSource: (any ChatContentSource)? = nil, hostEvents: ChatHostEventSink? = nil) {
+        self.init(configuration: configuration,
+                  store: ChatStore(config: configuration, logger: logger, contentSource: contentSource,
+                                   hostEvents: hostEvents))
+        if configuration.alignment == .dual {
+            logger.log("Chat: alignment \"dual\" is not drawn on Linux yet; showing the conversation as \"single\"", .warning)
+        }
+    }
+
+    init(configuration: ChatConfiguration, store: ChatStore) {
+        self.configuration = configuration
+        self.store = store
+        transcript = ChatGtkTranscript(look: ChatGtkRowLook(configuration))
+        widget = OpaquePointer(transcript.widget)
+        g_object_ref_sink(UnsafeMutableRawPointer(widget))
+        transcript.onFollowingChanged = { [store] following in
+            store.setPinnedToBottom(following)
+        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(widget), "realize") { [weak self] in
+            self?.start()
+        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(widget), "unrealize") { [weak self, store] in
+            if let self {
+                stopUnlessMoved()
+            } else {
+                // The view was released first.
+                store.teardown()
+            }
+        }
+    }
+
+    isolated deinit {
+        g_object_unref(UnsafeMutableRawPointer(widget))
+    }
+
+    // MARK: - Session
+
+    private func start() {
+        if !isRunning {
+            isRunning = true
+            store.start()
+        }
+        guard !isObserving else {
+            return
+        }
+        isObserving = true
+        // At once, so the first frame has the rows.
+        marked = [.items, .generation]
+        update()
+    }
+
+    /// A widget that moves to another parent leaves the window and comes back in the same turn: only one that is
+    /// still out on the next turn has left. The store is kept until then, as the view may be gone.
+    private func stopUnlessMoved() {
+        ChatGtkSignals.whenIdle(priority: G_PRIORITY_DEFAULT) { [weak self, store, widget] in
+            guard let self else {
+                store.teardown()
+                return
+            }
+            guard isRunning, gtk_widget_get_realized(UnsafeMutablePointer<GtkWidget>(widget)) == 0 else {
+                return
+            }
+            isRunning = false
+            store.teardown()
+        }
+    }
+
+    // MARK: - Following the store
+
+    private func mark(_ part: Part) {
+        marked.insert(part)
+        guard !updatePending else {
+            return
+        }
+        updatePending = true
+        // Ahead of GTK's layout (G_PRIORITY_HIGH_IDLE + 10) and drawing, so the next frame has the change.
+        ChatGtkSignals.whenIdle(priority: G_PRIORITY_HIGH_IDLE) { [weak self] in
+            self?.updatePending = false
+            self?.update()
+        }
+    }
+
+    private func update() {
+        let parts = marked
+        marked = []
+        // The generation first: a new conversation is followed from its first layout on.
+        if parts.contains(.generation) {
+            _ = read(.generation) { store.transcriptGeneration }
+            transcript.follow()
+        }
+        if parts.contains(.items) {
+            transcript.show(read(.items) { store.items })
+        }
+    }
+
+    /// Reads values of the store for one part, which is marked at their next change.
+    private func read<Value>(_ part: Part, _ values: () -> Value) -> Value {
+        withObservationTracking(values) { [weak self] in
+            // The store changes on the main actor only.
+            MainActor.assumeIsolated {
+                self?.mark(part)
+            }
+        }
+    }
+}

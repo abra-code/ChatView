@@ -15,7 +15,8 @@
 // as its `Chat` element.
 
 // On Linux and Windows the ChatView module holds everything but the SwiftUI view: the model, the configuration,
-// the store, the search and the two scripted transports, over FoundationEssentials only. A host draws them.
+// the store, the search and the two scripted transports, over FoundationEssentials only. On Linux it has a GTK 4 view
+// too (Gtk/: ChatGtkView). On Windows a host draws them.
 // On Linux the ChatViewOpenAI and ChatViewACP products are there too, the second with acp-remote only, and with
 // libsoup 3 for the network. Building them needs libsoup's development package, and https and wss need glib-networking
 // when they run. The core needs neither.
@@ -24,6 +25,10 @@ import PackageDescription
 
 #if os(Linux) || os(Windows)
 #if os(Linux)
+// GTK 4's C API, for the view. RichText needs GTK as well.
+let viewTargets: [Target] = [.systemLibrary(name: "CChatViewGtk", pkgConfig: "gtk4")]
+let viewDependencies: [Target.Dependency] = ["CChatViewGtk"]
+let otherPlatformsView: [String] = []
 let transportProducts: [Product] = [
     .library(name: "ChatViewACP", targets: ["ChatViewACP"]),
     .library(name: "ChatViewOpenAI", targets: ["ChatViewOpenAI"]),
@@ -53,6 +58,9 @@ let transportTargets: [Target] = [
     ),
 ]
 #else
+let viewTargets: [Target] = []
+let viewDependencies: [Target.Dependency] = []
+let otherPlatformsView = ["Gtk"]   // the Linux view and its tests
 let transportProducts: [Product] = []
 let transportTargets: [Target] = []
 #endif
@@ -69,7 +77,7 @@ let package = Package(
     targets: [
         .target(
             name: "ChatView",
-            dependencies: [.product(name: "RichText", package: "RichText")],
+            dependencies: [.product(name: "RichText", package: "RichText")] + viewDependencies,
             path: "Sources/ChatView",
             exclude: [   // the SwiftUI view
                 "ChatDualTranscript.swift",
@@ -77,18 +85,18 @@ let package = Package(
                 "ChatTranscriptScroller.swift",
                 "ChatView.swift",
                 "ChatViewDiagnostics.swift",
-            ]
+            ] + otherPlatformsView
         ),
         .testTarget(
             name: "ChatViewTests",
-            dependencies: ["ChatView", .product(name: "RichText", package: "RichText")],
+            dependencies: ["ChatView", .product(name: "RichText", package: "RichText")] + viewDependencies,
             path: "Tests/ChatViewTests",
             exclude: [   // the view's tests
                 "ChatDualSnapshotTests.swift",
                 "ChatTranscriptScrollerTests.swift",
-            ]
+            ] + otherPlatformsView
         ),
-    ] + transportTargets
+    ] + viewTargets + transportTargets
 )
 #else
 let package = Package(
@@ -130,7 +138,8 @@ let package = Package(
                 .product(name: "AsyncImageCache", package: "AsyncImageCache"),
                 .product(name: "DiffView", package: "DiffView"),
             ],
-            path: "Sources/ChatView"
+            path: "Sources/ChatView",
+            exclude: ["Gtk"]   // the Linux view
         ),
         // The ACP transport: launches an Agent Client Protocol agent as a subprocess (macOS).
         // Depends on ChatView for the transport contract; registers the `acp` factory.
@@ -159,7 +168,7 @@ let package = Package(
         // re-implementing stdio framing. Every file inside is `#if os(macOS)`.
         .target(name: "ACPBridgeCore", dependencies: ["ChatView", "ChatViewACP"], path: "Sources/ACPBridge"),
         .executableTarget(name: "chatview-acp-bridge", dependencies: ["ACPBridgeCore"], path: "Sources/ACPBridgeCLI"),
-        .testTarget(name: "ChatViewTests", dependencies: ["ChatView"], path: "Tests/ChatViewTests"),
+        .testTarget(name: "ChatViewTests", dependencies: ["ChatView"], path: "Tests/ChatViewTests", exclude: ["Gtk"]),
         // The demo screen is the REFERENCE host implementation of the checkpoint contract, and
         // a non-atomic host is the one failure the design cannot close in code. A
         // reference that is only checked by eye is not a reference, so its persistence is tested.
