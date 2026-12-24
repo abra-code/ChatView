@@ -24,9 +24,17 @@ final class ChatHostTests: XCTestCase {
             XCTAssertFalse(ChatHost.isPrivate(host), "\(host) must NOT count as private")
         }
         // A trailing root dot is the fully-qualified spelling of the same name, not a trick.
-        for host in ["127.0.0.1", "127.0.0.1.", "10.0.0.5", "mac.local.",
+        for host in ["127.0.0.1", "10.0.0.5", "mac.local.", "localhost.", "a.localhost.",
                      "::1", "fd00::1", "fe80::1%en0"] {
             XCTAssertTrue(ChatHost.isPrivate(host), "\(host) should be private")
+        }
+    }
+
+    func testAnAddressHasNoRootDot() {
+        // The system looks these up as names, so whoever answers for the name chooses where they lead.
+        for host in ["127.0.0.1.", "10.0.0.1.", "192.168.1.2.", "100.64.0.1.", "::1.", "fd00::1.", "[::1].", "127.0.0.1..",
+                     "localhost..", "mac.local..", "."] {
+            XCTAssertFalse(ChatHost.isPrivate(host), "\(host) must NOT count as private")
         }
     }
 

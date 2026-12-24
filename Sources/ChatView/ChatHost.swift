@@ -19,20 +19,16 @@ package enum ChatHost {
     /// Every label must parse, or the host is public.
     package static func isPrivate(_ host: String) -> Bool {
         var name = host.lowercased()
-        // Strip one trailing root dot ("mac.local." is the same name as "mac.local").
-        if name.hasSuffix(".") {
-            name.removeLast()
-        }
-        if name.isEmpty {
-            return false
+        // "mac.local." is the same name as "mac.local". An address has no such form: "10.0.0.1." is looked up as a
+        // name, and the answer can be any address.
+        let withoutRootDot = name.hasSuffix(".") ? String(name.dropLast()) : name
+        if withoutRootDot == "localhost" || withoutRootDot.hasSuffix(".local") || withoutRootDot.hasSuffix(".localhost") {
+            return true
         }
         // An IPv6 address as it stands in a URL.
         if name.hasPrefix("["), name.hasSuffix("]") {
             name = String(name.dropFirst().dropLast())
             return name.contains(":") && isPrivateIPv6(name)
-        }
-        if name == "localhost" || name.hasSuffix(".local") || name.hasSuffix(".localhost") {
-            return true
         }
         if name.contains(":") {
             return isPrivateIPv6(name)

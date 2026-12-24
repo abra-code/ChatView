@@ -138,13 +138,11 @@ package final class SoupThread: @unchecked Sendable {
         return session
     }
 
-    private static func isThisMachine(_ host: String) -> Bool {
-        var name = host.lowercased()
-        // "localhost." is the same name.
-        if name.hasSuffix(".") {
-            name.removeLast()
-        }
-        if name == "localhost" || name.hasSuffix(".localhost") {
+    static func isThisMachine(_ host: String) -> Bool {
+        let name = host.lowercased()
+        // "localhost." is the same name. "127.0.0.1." is not an address: it is looked up as a name.
+        let withoutRootDot = name.hasSuffix(".") ? String(name.dropLast()) : name
+        if withoutRootDot == "localhost" || withoutRootDot.hasSuffix(".localhost") {
             return true
         }
         guard let address = g_inet_address_new_from_string(name) else {

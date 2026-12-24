@@ -397,6 +397,16 @@ final class SoupHTTPClientTests: XCTestCase {
         try await assertNothingIsLeft()
     }
 
+    func testAnAddressWithARootDotIsNotThisMachine() {
+        for host in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost.", "a.localhost."] {
+            XCTAssertTrue(SoupThread.isThisMachine(host), host)
+        }
+        // The system looks these up as names.
+        for host in ["127.0.0.1.", "::1.", "10.0.0.1.", "localhost..", "."] {
+            XCTAssertFalse(SoupThread.isThisMachine(host), host)
+        }
+    }
+
     // MARK: - Failures
 
     func testDroppedConnectionIsAnError() async throws {
