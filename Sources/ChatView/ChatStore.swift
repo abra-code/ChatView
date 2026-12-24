@@ -180,6 +180,7 @@ final class ChatStore: ObservableObject {
     private let hostEvents: ChatHostEventSink?
 
     private var transport: (any ChatTransport)?
+    private var commands: ChatCommandSender?   // for `transport`: every command goes through it
     private var eventTask: Task<Void, Never>?
     private var localCounter = 0
     private var didLoadInitial = false
@@ -565,9 +566,9 @@ final class ChatStore: ObservableObject {
             usage = nil
             configOptions = []
             availableCommands = []
-            let old = transport
             transport = nil
-            Task { await old?.stop() }
+            commands?.stop()
+            commands = nil
         }
         didConfigure = true
         resolvedTransportConfig = ChatTransportConfig(protocolName: protocolName, settings: transportSettings)
@@ -618,8 +619,9 @@ final class ChatStore: ObservableObject {
         // now; the deferred one leaves the new agent untouched until the user actually sends.
         // For a fresh session `items` is empty, so this primes an empty history.
         primeTransportFromItems()
-        eventTask = Task { [weak self] in
-            await transport.start()
+        let commands = ChatCommandSender(transport)
+        self.commands = commands
+        eventTask = commands.start { [weak self] in
             for await event in transport.events {
                 // The task is cancelled when this transport is abandoned, but an event already
                 // taken from the stream would still be routed - into the store the NEW transport
@@ -778,7 +780,6 @@ final class ChatStore: ObservableObject {
             changeSending(itemID, to: .failed, transcript: transcript)
             return
         }
-        let transport = self.transport
         // A `messageIdentity` transport always sends through `.sendMessage` (reply or not), carrying the
         // optimistic `itemID` as `localID` so the transport can address the in-flight message before it
         // has a server id (to fail it) and reconcile it (via `.messageIDConfirmed`) once it does. A v1 /
@@ -787,14 +788,14 @@ final class ChatStore: ObservableObject {
         let useMessageSend = capabilities.messageIdentity || sendsReply
         if useMessageSend {
             let ref = sendsReply ? replyTo : nil
-            Task { await transport?.send(.sendMessage(text: text, replyTo: ref, localID: itemID)) }
+            commands?.send(.sendMessage(text: text, replyTo: ref, localID: itemID))
         } else {
             // Enter the awaiting-reply state: the turn is submitted but nothing has streamed back yet.
             // Cleared by the terminal messageEnd / error (or a restore); until then the view shows a
             // "thinking" spinner, because isStreaming only flips true on the first streamed event.
             // Not for a `.sendMessage`: between people no messageEnd comes that would clear it.
             awaitingReply = true
-            Task { await transport?.send(.prompt(text: text)) }
+            commands?.send(.prompt(text: text))
         }
         if !capabilities.readReceipts {
             // It was added for a transport that reports how far a message has come. This one, after a switch,
@@ -836,8 +837,7 @@ final class ChatStore: ObservableObject {
         let generation = transportGeneration
         emit(.stop)
         guard generation == transportGeneration else { return }   // the turn ended with its transport
-        let transport = self.transport
-        Task { await transport?.send(.cancel) }
+        commands?.send(.cancel)
     }
 
     /// Changes a session option (mode / model / ...) from the status-line menus.
@@ -845,8 +845,7 @@ final class ChatStore: ObservableObject {
     /// (.configOptionsChanged, or the agent's own current_mode_update), so a failed
     /// change never needs a revert.
     func setConfigOption(_ optionID: String, value: String) {
-        let transport = self.transport
-        Task { await transport?.send(.setConfigOption(optionID: optionID, value: value)) }
+        commands?.send(.setConfigOption(optionID: optionID, value: value))
     }
 
     /// Answers a pending permission request. `optionID` is one of the request's
@@ -855,8 +854,7 @@ final class ChatStore: ObservableObject {
     /// abandons) the gated tool call.
     func respondToPermission(_ requestID: String, optionID: String?) {
         pendingPermissions.removeAll { $0.id == requestID }
-        let transport = self.transport
-        Task { await transport?.send(.permissionResponse(requestID: requestID, optionID: optionID)) }
+        commands?.send(.permissionResponse(requestID: requestID, optionID: optionID))
     }
 
     // MARK: - Person-to-person (v2) affordance availability (view display gating)
@@ -889,8 +887,7 @@ final class ChatStore: ObservableObject {
             return
         }
         let mine = reactions(of: itemID)?.first(where: { $0.emoji == emoji })?.mine ?? false
-        let transport = self.transport
-        Task { await transport?.send(.toggleReaction(itemID: itemID, emoji: emoji, add: !mine)) }
+        commands?.send(.toggleReaction(itemID: itemID, emoji: emoji, add: !mine))
     }
 
     /// Edits an own message. Not optimistic: the transport confirms with `.messageEdited`.
@@ -902,8 +899,7 @@ final class ChatStore: ObservableObject {
         guard !trimmed.isEmpty else {
             return
         }
-        let transport = self.transport
-        Task { await transport?.send(.editMessage(itemID: itemID, newText: trimmed)) }
+        commands?.send(.editMessage(itemID: itemID, newText: trimmed))
     }
 
     /// Deletes an own message. Not optimistic: the transport confirms with `.messageDeleted`.
@@ -911,8 +907,7 @@ final class ChatStore: ObservableObject {
         guard config.features.deletion, capabilities.deletion else {
             return
         }
-        let transport = self.transport
-        Task { await transport?.send(.deleteMessage(itemID: itemID)) }
+        commands?.send(.deleteMessage(itemID: itemID))
     }
 
     /// Retries a `failed` message OR a `failed` file / voice transfer (the "tap to retry" affordance).
@@ -933,8 +928,8 @@ final class ChatStore: ObservableObject {
             return
         }
         whenSettled { [self] in
-            if let transport {
-                Task { await transport.send(.resendMessage(itemID: itemID)) }
+            if let commands {
+                commands.send(.resendMessage(itemID: itemID))
                 return
             }
             // The host has closed the chat. Nobody will send it, so let the user retry.
@@ -950,8 +945,7 @@ final class ChatStore: ObservableObject {
         guard capabilities.fileTransfer else {
             return
         }
-        let transport = self.transport
-        Task { await transport?.send(.cancelFileTransfer(itemID: itemID)) }
+        commands?.send(.cancelFileTransfer(itemID: itemID))
     }
 
     // MARK: - Person-to-person (v2) store-initiated behaviors
@@ -971,8 +965,7 @@ final class ChatStore: ObservableObject {
         }
         isLoadingEarlier = true
         itemEarlierWasAskedWith = topID
-        let transport = self.transport
-        Task { await transport?.send(.loadEarlier(beforeItemID: topID, limit: 50)) }
+        commands?.send(.loadEarlier(beforeItemID: topID, limit: 50))
     }
 
     /// The view reports whether the transcript is pinned to the bottom (drives read receipts).
@@ -999,8 +992,7 @@ final class ChatStore: ObservableObject {
         }
         lastTypingSentAt = now
         isTypingActive = true
-        let transport = self.transport
-        Task { await transport?.send(.setTyping(isTyping: true)) }
+        commands?.send(.setTyping(isTyping: true))
     }
 
     /// Ends the outgoing typing state (on send, clear, or blur). A no-op when not currently typing.
@@ -1010,8 +1002,7 @@ final class ChatStore: ObservableObject {
         }
         isTypingActive = false
         lastTypingSentAt = nil
-        let transport = self.transport
-        Task { await transport?.send(.setTyping(isTyping: false)) }
+        commands?.send(.setTyping(isTyping: false))
     }
 
     /// Finishes the transport (ending its event stream so the drain task completes)
@@ -1050,9 +1041,9 @@ final class ChatStore: ObservableObject {
         connectionState = .connecting   // reset for cleanliness; the composer is already gated by isConfigured while torn down
         sessionInfo = nil               // the agent is being stopped; its session id and pid name nothing after this
         isLoadingEarlier = false        // nobody will answer the request; hasEarlier stays, start() resumes this conversation
-        let transport = self.transport
-        self.transport = nil
-        Task { await transport?.stop() }
+        transport = nil
+        commands?.stop()
+        commands = nil
         isTearingDown = false
         sendWaiting()
     }
@@ -1720,8 +1711,7 @@ final class ChatStore: ObservableObject {
         // exchange, so the context becomes unknown and the next send re-primes.
         if lastPrimeDirective == .deferred, turnWasInFlight {
             wireContext = nil
-            let transport = self.transport
-            Task { await transport?.send(.cancel) }
+            commands?.send(.cancel)
         }
         // Seed the transport's wire history from the loaded transcript so typing continues the
         // conversation WITH its prior turns as context (continue-in seam). An empty transcript
@@ -2308,8 +2298,7 @@ final class ChatStore: ObservableObject {
             return
         }
         lastReadMarkItemID = target
-        let transport = self.transport
-        Task { await transport?.send(.markRead(upToItemID: target)) }
+        commands?.send(.markRead(upToItemID: target))
     }
 
     /// The last transcript item from someone else (a message or file not authored by the local user);

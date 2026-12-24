@@ -5,6 +5,7 @@ package com.abracode.chatview
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -35,6 +36,7 @@ class ChatPeopleTest {
 
     /** For the transports after the first, when they are to be different from it. */
     private var capabilitiesOfTheNext: ChatTransportCapabilities? = null
+    private var promptsReturn = true
 
     private class PeopleTransport(override val capabilities: ChatTransportCapabilities) : ChatTransport {
         override val events = Channel<ChatEvent>(Channel.UNLIMITED)
@@ -42,8 +44,13 @@ class ChatPeopleTest {
         val primed = mutableListOf<List<String>>()
         var isStopped = false
 
-        override suspend fun start() {}
+        var promptsReturn = true
+
+        override suspend fun start() {
+            if (!promptsReturn) commands.add("start")
+        }
         override suspend fun stop() {
+            if (!promptsReturn) commands.add("end")
             isStopped = true
             events.close()
         }
@@ -55,9 +62,12 @@ class ChatPeopleTest {
                     is ChatCommand.ResendMessage -> "resend ${command.itemID}"
                     is ChatCommand.LoadEarlier -> "load ${command.beforeItemID}"
                     is ChatCommand.Prompt -> "prompt"
+                    is ChatCommand.Cancel -> "stop"
+                    is ChatCommand.PermissionResponse -> "answer ${command.requestID}"
                     else -> command.toString()
                 },
             )
+            if (command is ChatCommand.Prompt && !promptsReturn) awaitCancellation()
         }
         override fun primeHistory(messages: List<ChatMessage>) {
             primed.add(messages.map { it.text })
@@ -68,7 +78,10 @@ class ChatPeopleTest {
         capabilitiesOfTheNext = null
         source.config = mapOf("protocol" to protocolName)
         ChatTransportRegistry.shared.register(protocolName) { _, _ ->
-            PeopleTransport(capabilitiesOfTheNext ?: capabilities).also { transports.add(it) }
+            PeopleTransport(capabilitiesOfTheNext ?: capabilities).also {
+                it.promptsReturn = promptsReturn
+                transports.add(it)
+            }
         }
         val configuration = ChatConfiguration.fromJson(
             buildJsonObject { putJsonObject("features") { put("replies", true) } }, noopLogger(),
@@ -535,6 +548,38 @@ class ChatPeopleTest {
             assertEquals(name, items, store.items.dropLast(1))
             assertEquals(name, listOf("thought u"), entries)
         }
+    }
+
+    // --- The order of the commands. ---
+
+    @Test
+    fun commandsBeginInOrderAndNoneWaitsForAPromptToEnd() {
+        promptsReturn = false
+        val store = makeStore(ChatTransportCapabilities())
+        store.send("a")
+        store.stop()
+        store.respondToPermission("p", null)
+        store.send("b")
+        switchTransport()
+        store.send("c")
+        assertEquals(listOf("start", "prompt", "stop", "answer p", "prompt", "end"), commands(0))
+        assertEquals(listOf("start", "prompt"), commands(1))
+    }
+
+    /** What is launched there does not begin at once, but when the event has been handled. */
+    @Test
+    fun commandsGivenWhileAnEventIsHandledBeginInOrderToo() {
+        promptsReturn = false
+        val store = makeStore(ChatTransportCapabilities())
+        onEntry = {
+            onEntry = null
+            store.send("a")
+            store.stop()
+            store.respondToPermission("p", null)
+        }
+        transports[0].events.trySend(openCall)
+        transports[0].events.trySend(ChatEvent.ToolCallUpdateEvent(ToolCallUpdate(id = "t", status = ToolCallModel.Status.COMPLETED)))
+        assertEquals(listOf("start", "prompt", "stop", "answer p"), commands(0))
     }
 
     // --- Tool calls. ---
