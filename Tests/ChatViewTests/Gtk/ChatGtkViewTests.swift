@@ -401,6 +401,57 @@ final class ChatGtkViewTests: XCTestCase {
         XCTAssertEqual(view.transcript.rows.filter { $0.item.id == "s" }.count, 1)
     }
 
+    /// Work that takes long is followed by a pause, after which only the latest runs.
+    func testTheLongerItTakesTheLessOftenItRuns() {
+        let pace = ChatGtkPace()
+        var ran: [(name: Int, at: gint64)] = []
+        func work(_ name: Int) -> @MainActor () -> Void {
+            {
+                ran.append((name, g_get_monotonic_time()))
+                let end = g_get_monotonic_time() + 30_000
+                while g_get_monotonic_time() < end {}
+            }
+        }
+        pace.run(work(1))
+        pace.run(work(2))
+        pace.run(work(3))
+        XCTAssertEqual(ran.map(\.name), [1], "the first runs at once")
+        pump(250)
+        XCTAssertEqual(ran.map(\.name), [1, 3])
+        // From start to start: 30 ms of work and a pause of 60, less what the thread did not get of its processor.
+        XCTAssertGreaterThan(ran[1].at - ran[0].at, 60_000)
+        pace.run(work(4))
+        pace.run(work(5))
+        pace.cancel()
+        pump(250)
+        XCTAssertEqual(ran.map(\.name).last, 4, "what is canceled does not run")
+    }
+
+    func testTheLastTextOfAnAnswerIsShownAtOnce() throws {
+        let paragraph = "A paragraph with **bold** text and `code`, which goes on for a while.\n\n"
+        let card = ChatGtkMessageCard(ChatMessage(id: "a", role: .agent, text: "", isStreaming: true),
+                                      look: ChatGtkRowLook(configuration())) { _ in true }
+        g_object_ref_sink(UnsafeMutableRawPointer(card.widget))
+        defer { g_object_unref(UnsafeMutableRawPointer(card.widget)) }
+        func show(_ count: Int, isStreaming: Bool) {
+            _ = card.update(ChatMessage(id: "a", role: .agent, text: String(repeating: paragraph, count: count), isStreaming: isStreaming))
+        }
+        // 30 KB each time: the second has to wait, and comes though nothing follows it.
+        show(400, isStreaming: true)
+        let first = card.shownText?.count
+        show(410, isStreaming: true)
+        XCTAssertEqual(card.shownText?.count, first)
+        pump(1200)
+        XCTAssertEqual(card.shownText?.count, 410 * paragraph.count)
+
+        show(420, isStreaming: true)
+        show(430, isStreaming: true)
+        show(440, isStreaming: false)
+        XCTAssertEqual(card.shownText?.count, 440 * paragraph.count)
+        pump(1200)
+        XCTAssertEqual(card.shownText?.count, 440 * paragraph.count, "nothing older comes after it")
+    }
+
     func testAnotherConversationStartsAtItsEnd() throws {
         let host = Host()
         host.transcript = try json(long(60))

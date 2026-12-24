@@ -138,7 +138,8 @@ final class ChatGtkMessageCard {
     private(set) var body: RichTextGtkView?
     /// Stands in the card of an answer that has no text yet, so the card has a height.
     private var ellipsis: UnsafeMutablePointer<GtkWidget>?
-    private var shownText: String?
+    private(set) var shownText: String?
+    private let pace = ChatGtkPace()
 
     init(_ message: ChatMessage, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
         role = message.role
@@ -172,9 +173,18 @@ final class ChatGtkMessageCard {
             return false
         }
         if message.text.isEmpty, message.isStreaming {
+            // The first text after the dots does not wait.
+            pace.reset()
             showEllipsis()
-        } else if message.text != shownText {
-            shownText = message.text
+        } else if message.text == shownText {
+            pace.cancel()
+        } else if message.isStreaming {
+            pace.run { [weak self] in
+                self?.showText(message.text)
+            }
+        } else {
+            // The last text of an answer never waits.
+            pace.cancel()
             showText(message.text)
         }
         return true
@@ -198,6 +208,7 @@ final class ChatGtkMessageCard {
     }
 
     private func showText(_ markdown: String) {
+        shownText = markdown
         if let ellipsis {
             gtk_box_remove(card, ellipsis)
             self.ellipsis = nil

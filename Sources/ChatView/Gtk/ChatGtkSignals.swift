@@ -4,6 +4,11 @@
 // box as the handler's data, and GLib releases the box with the handler.
 
 import CChatViewGtk
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 @MainActor
 private final class Handler {
@@ -55,6 +60,87 @@ enum ChatGtkSignals {
                 Unmanaged<Handler>.fromOpaque(data).release()
             }
         })
+    }
+
+    /// Runs `run` once, that much later, unless the source it returns is removed before.
+    static func after(milliseconds: guint, _ run: @escaping @MainActor () -> Void) -> guint {
+        g_timeout_add_full(G_PRIORITY_DEFAULT, milliseconds, { data in
+            runHandler(data)
+            return 0
+        }, Unmanaged.passRetained(Handler(run)).toOpaque(), { data in
+            if let data {
+                Unmanaged<Handler>.fromOpaque(data).release()
+            }
+        })
+    }
+}
+
+/// The pace of work that repeats and gets longer, such as showing an answer that grows: all of its text is parsed and
+/// laid out each time. After each run comes a pause twice as long as the time the main thread was at work since, so a
+/// long answer leaves it free most of the time. That time has GTK's layout in it, which comes after the run and is a
+/// good part of the cost.
+@MainActor
+final class ChatGtkPace {
+    private var latest: (@MainActor () -> Void)?
+    private var timer: guint = 0
+    /// The clocks at the start of the last run, in microseconds.
+    private var last: (time: gint64, work: gint64)?
+
+    /// However busy the main thread is with other things, a run waits no longer than this.
+    private static let longest: gint64 = 1_000_000
+
+    /// Runs `work` now, or when the pause is over. Then only the latest of those that came meanwhile runs.
+    func run(_ work: @escaping @MainActor () -> Void) {
+        latest = work
+        if timer == 0 {
+            runOrWait()
+        }
+    }
+
+    /// Drops what waits.
+    func cancel() {
+        latest = nil
+        if timer != 0 {
+            g_source_remove(timer)
+            timer = 0
+        }
+    }
+
+    /// Drops what waits, and lets the next one run at once.
+    func reset() {
+        cancel()
+        last = nil
+    }
+
+    isolated deinit {
+        cancel()
+    }
+
+    private func runOrWait() {
+        guard let work = latest else {
+            return
+        }
+        let now = g_get_monotonic_time()
+        if let last {
+            let pauseEnd = last.time + min(3 * (Self.workTime() - last.work), Self.longest)
+            if now < pauseEnd {
+                timer = ChatGtkSignals.after(milliseconds: guint((pauseEnd - now) / 1000 + 1)) { [weak self] in
+                    self?.timer = 0
+                    self?.runOrWait()
+                }
+                return
+            }
+        }
+        latest = nil
+        last = (now, Self.workTime())
+        work()
+    }
+
+    /// The processor time of this thread.
+    private static func workTime() -> gint64 {
+        var time = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+        return gint64(time.tv_sec) * 1_000_000 + gint64(time.tv_nsec) / 1000
     }
 }
 
