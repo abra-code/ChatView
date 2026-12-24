@@ -360,6 +360,65 @@ final class ChatGtkComposerTests: XCTestCase {
         XCTAssertEqual(text(composer), "A draft")
     }
 
+    func testARowWaitsForAnAnswerThatTakesLong() async throws {
+        let (view, composer) = try present(["appearance": ["showRoleLabels": true], "roles": ["agent": ["label": "Agent"]]])
+        XCTAssertEqual(view.waitingDelay, 2000)
+        view.waitingDelay = 100
+        let transcript = view.transcript
+        type("Hello", composer)
+        composer.returnPressed(plain, event: nil)
+        pump(50)
+        XCTAssertFalse(transcript.isWaiting, "most answers begin sooner")
+        pump(200)
+        let row = try XCTUnwrap(transcript.waitingRow)
+        XCTAssertNil(gtk_widget_get_next_sibling(row))
+        XCTAssertEqual(gtk_widget_get_prev_sibling(row), transcript.rows.last?.widget)
+        XCTAssertTrue(transcript.isFollowing)
+        view.store.route(.system(text: "The model is loaded"))
+        pump()
+        XCTAssertNil(gtk_widget_get_next_sibling(row), "it stays the last")
+        view.configuration = configuration(["appearance": ["showRoleLabels": true], "roles": ["agent": ["label": "Robot"]]])
+        let title = try XCTUnwrap(gtk_widget_get_first_child(transcript.waitingRow))
+        XCTAssertEqual(String(cString: gtk_label_get_text(OpaquePointer(title))), "Robot", "with the new look")
+
+        view.store.route(.messageStart(itemID: "a", role: .agent))
+        pump()
+        XCTAssertFalse(transcript.isWaiting)
+        view.store.route(.messageEnd(itemID: "a", stopReason: "end_turn"))
+        type("Again", composer)
+        composer.returnPressed(plain, event: nil)
+        pump(50)
+        view.store.route(.error(message: "No", recoverable: true))
+        pump(200)
+        XCTAssertFalse(transcript.isWaiting, "and not after an answer that failed at once")
+    }
+
+    // MARK: - Files
+
+    func testTheAttachButtonAsksTheHost() throws {
+        var events: [ChatHostEvent] = []
+        var attach = configuration()
+        attach.attachEnabled = true
+        let (plainView, hidden) = try present()
+        XCTAssertFalse(isShown(hidden.attachButton), "a host without an action has none")
+        plainView.configuration = attach
+        XCTAssertTrue(isShown(hidden.attachButton))
+
+        let view = ChatGtkView(configuration: attach, logger: SilentLogger(), contentSource: host) { events.append($0) }
+        gtk_window_set_child(windows[0].cast(to: GtkWindow.self), Widget(view.widget))
+        pump(250)
+        let composer = try XCTUnwrap(view.composer)
+        func count() -> Int { events.filter { if case .attach = $0 { true } else { false } }.count }
+        XCTAssertTrue(isEnabled(composer.attachButton))
+        click(composer.attachButton)
+        XCTAssertEqual(count(), 1)
+        ask(view)
+        click(composer.attachButton)
+        XCTAssertEqual(count(), 1, "not while a permission is asked for")
+        pump()
+        XCTAssertFalse(isEnabled(composer.attachButton))
+    }
+
     // MARK: - Disabled
 
     func testItIsDisabledWithoutATransportAndWhenTheDocumentSaysSo() throws {

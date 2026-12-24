@@ -1,7 +1,7 @@
 // Sources/ChatView/Gtk/ChatGtkComposer.swift
 //
-// The composer: the field for the user's message with Send, or Stop while an answer is on its way, and above it a line
-// that says when there is no connection.
+// The composer: the field for the user's message with Send, or Stop while an answer is on its way, a button for the
+// host's file picker if it has one, and above them a line that says when there is no connection.
 //
 // The field grows with its text from one line (three with submitOn "modifier-return") to eight and then scrolls. Its
 // text is the store's draft, so it outlives the widget.
@@ -59,6 +59,7 @@ final class ChatGtkComposer {
     let field: Widget
     let sendButton: Widget
     let stopButton: Widget
+    let attachButton: Widget
     let connectionLine: Widget
     let placeholder: Widget
     private let scrolled: Widget
@@ -152,7 +153,11 @@ final class ChatGtkComposer {
         stopButton = Self.button("media-playback-stop-symbolic", "Stop")
         gtk_widget_set_visible(stopButton, 0)
 
+        attachButton = Self.button("mail-attachment-symbolic", "Attach")
+        gtk_widget_add_css_class(attachButton, "flat")
+
         let entry = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
+        gtk_box_append(entry.cast(to: GtkBox.self), attachButton)
         gtk_box_append(entry.cast(to: GtkBox.self), overlay)
         gtk_box_append(entry.cast(to: GtkBox.self), stopButton)
         gtk_box_append(entry.cast(to: GtkBox.self), sendButton)
@@ -171,6 +176,7 @@ final class ChatGtkComposer {
         connect()
         applyConfiguration()
         gtk_widget_set_sensitive(field, 0)
+        gtk_widget_set_sensitive(attachButton, 0)
         updateSend()
     }
 
@@ -211,6 +217,12 @@ final class ChatGtkComposer {
                 return
             }
             store.stop()
+        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(attachButton), "clicked") { [weak self] in
+            guard let self, !live.isOff, !live.isAsking else {
+                return
+            }
+            store.triggerAttach()
         }
         let keys = gtk_event_controller_key_new()!
         // Ahead of the text view, which makes a new line of any Return.
@@ -405,13 +417,14 @@ final class ChatGtkComposer {
         }
 
         let isPaused = new.isOff || new.isAsking
-        let hadFocus = [field, sendButton, stopButton].contains { gtk_widget_is_focus($0) != 0 }
+        let hadFocus = [field, sendButton, stopButton, attachButton].contains { gtk_widget_is_focus($0) != 0 }
         if isPaused, hadFocus, gtk_widget_is_focus(stopButton) == 0 || new.isOff || !new.isAnswering {
             // Before GTK takes it from a widget that gets disabled and gives it to the next one.
             expectsFocus = true
             parkFocus()
         }
         gtk_widget_set_sensitive(field, isPaused ? 0 : 1)
+        gtk_widget_set_sensitive(attachButton, isPaused ? 0 : 1)
         if !isPaused {
             let isGone = gtk_widget_is_focus(new.isAnswering ? sendButton : stopButton) != 0
             if isGone || (expectsFocus && isFocusParked()) {
@@ -442,6 +455,7 @@ final class ChatGtkComposer {
         gtk_label_set_text(OpaquePointer(placeholder), configuration.placeholder)
         let name = configuration.placeholder.trimmingWhitespaceAndNewlines()
         field.setAccessibleLabel(name.isEmpty ? "Message" : name)
+        gtk_widget_set_visible(attachButton, configuration.attachEnabled ? 1 : 0)
         updateHeight()
     }
 

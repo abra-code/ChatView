@@ -128,6 +128,48 @@ final class ChatGtkRow {
     }
 }
 
+/// The column of a role's row: its label, when labels are shown, over a tinted card.
+@MainActor
+struct ChatGtkRoleCard {
+    let widget: UnsafeMutablePointer<GtkWidget>
+    let card: UnsafeMutablePointer<GtkBox>
+
+    init(_ role: ChatRole, look: ChatGtkRowLook) {
+        widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)!
+        widget.setRole(GTK_ACCESSIBLE_ROLE_ARTICLE)
+        let label = look.labels[role] ?? ""
+        if look.showsRoleLabels, !label.isEmpty {
+            let title = gtk_label_new(label)!
+            // The row has it as its name, and it would be read twice.
+            title.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
+            gtk_label_set_xalign(OpaquePointer(title), 0)
+            gtk_widget_add_css_class(title, ChatGtkStyle.caption)
+            gtk_widget_add_css_class(title, ChatGtkStyle.secondary)
+            gtk_box_append(widget.cast(to: GtkBox.self), title)
+        }
+        if !label.isEmpty {
+            // Who speaks, also where no label is shown.
+            widget.setAccessibleLabel(label)
+        }
+        let cardWidget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        card = cardWidget.cast(to: GtkBox.self)
+        gtk_widget_add_css_class(cardWidget, ChatGtkStyle.card)
+        gtk_widget_add_css_class(cardWidget, ChatGtkStyle.tint(look.tints[role] ?? ""))
+        gtk_box_append(widget.cast(to: GtkBox.self), cardWidget)
+    }
+
+    /// Stands for an answer of which nothing has come yet.
+    static func waiting(look: ChatGtkRowLook) -> UnsafeMutablePointer<GtkWidget> {
+        let row = ChatGtkRoleCard(.agent, look: look)
+        gtk_widget_set_halign(UnsafeMutableRawPointer(row.card).assumingMemoryBound(to: GtkWidget.self), GTK_ALIGN_START)
+        let spinner = gtk_spinner_new()!
+        gtk_spinner_start(OpaquePointer(spinner))
+        spinner.setAccessibleLabel("Waiting for an answer")
+        gtk_box_append(row.card, spinner)
+        return row.widget
+    }
+}
+
 /// A message: its role, when labels are shown, over the card with the text.
 @MainActor
 final class ChatGtkMessageCard {
@@ -147,27 +189,9 @@ final class ChatGtkMessageCard {
         role = message.role
         remoteImages = look.remoteImages.richText
         self.allowsLink = allowsLink
-        widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)!
-        widget.setRole(GTK_ACCESSIBLE_ROLE_ARTICLE)
-        let label = look.labels[role] ?? ""
-        if look.showsRoleLabels, !label.isEmpty {
-            let title = gtk_label_new(label)!
-            // The message has it as its name, and it would be read twice.
-            title.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
-            gtk_label_set_xalign(OpaquePointer(title), 0)
-            gtk_widget_add_css_class(title, ChatGtkStyle.caption)
-            gtk_widget_add_css_class(title, ChatGtkStyle.secondary)
-            gtk_box_append(widget.cast(to: GtkBox.self), title)
-        }
-        if !label.isEmpty {
-            // Who speaks, also where no label is shown.
-            widget.setAccessibleLabel(label)
-        }
-        let cardWidget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
-        card = cardWidget.cast(to: GtkBox.self)
-        gtk_widget_add_css_class(cardWidget, ChatGtkStyle.card)
-        gtk_widget_add_css_class(cardWidget, ChatGtkStyle.tint(look.tints[role] ?? ""))
-        gtk_box_append(widget.cast(to: GtkBox.self), cardWidget)
+        let row = ChatGtkRoleCard(role, look: look)
+        widget = row.widget
+        card = row.card
         _ = update(message)
     }
 
