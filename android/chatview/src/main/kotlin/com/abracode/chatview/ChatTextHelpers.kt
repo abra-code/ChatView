@@ -1,8 +1,7 @@
 package com.abracode.chatview
 
-// Ports of the two pure text helpers from Sources/ChatView/ChatView.swift (SlashCommandMenu :891, ToolDetailText
-// :1142). Their consumers (the composer slash menu, the tool-call card detail) are Compose UI landing in later
-// stages, but the logic is pure and is pinned by the A5 ChatAgenticTests port, so it lives here as UI-free helpers.
+// Ports of the two pure text helpers from Sources/ChatView/ChatView.swift: SlashCommandMenu for the composer's menu
+// of commands, and ToolDetailText for the detail of a tool card.
 
 /**
  * The slash-command menu's matcher: while the draft starts with "/" and the token after it has no whitespace, list
@@ -29,6 +28,12 @@ object SlashCommandMenu {
  */
 object ToolDetailText {
     const val cap = 4000
+
+    /**
+     * The Markdown body a card shows. Empty when it only repeats the raw output: agents often send a command's output as
+     * both, and as Markdown the "#" comments of a script become headings and its lines run together.
+     */
+    fun body(call: ToolCallModel): String = if (call.contentText == call.rawOutput) "" else call.contentText
 
     fun capped(text: String): String {
         if (text.length <= cap) {

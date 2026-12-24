@@ -3,7 +3,7 @@
 // transport seam + local / local-p2p transports, the store state machine, and the Compose transcript + composer.
 // The pure-logic layer is JVM-testable; the UI layer reproduces the SwiftUI behavior. Runtime dependencies are
 // limited to the AndroidX/Compose baseline + kotlinx-coroutines + kotlinx-serialization + RichText (message
-// Markdown) + AsyncImageCache (image items). No OkHttp / Ktor / markdown / Coil-Glide.
+// Markdown) + DiffView (tool-card diffs) + AsyncImageCache (image items). No OkHttp / Ktor / markdown / Coil-Glide.
 //
 // Stage A2 scaffolds the module (coordinate, namespace, dependency surface, source sets); the ported sources
 // arrive in A3-A7.
@@ -95,9 +95,10 @@ dependencies {
     implementation(libs.androidx.core.ktx)
 
     // Sibling standalone libraries, substituted for their local Gradle builds by includeBuild (settings.gradle.kts).
-    // Same coordinates the Swift package depends on: RichText renders message Markdown, AsyncImageCache provides
-    // CachedImage for image items.
+    // Same coordinates the Swift package depends on: RichText renders message Markdown, DiffView the diffs of the
+    // tool cards, AsyncImageCache provides CachedImage for image items.
     implementation("com.abracode:richtext")
+    implementation("com.abracode:diffview")
     implementation("com.abracode:asyncimagecache")
 
     implementation(platform(libs.androidx.compose.bom))

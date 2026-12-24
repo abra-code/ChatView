@@ -103,6 +103,7 @@ import com.abracode.chatview.Reaction
 import com.abracode.chatview.ReplyRef
 import com.abracode.chatview.ToolCallModel
 import com.abracode.chatview.ToolDetailText
+import com.abracode.diffview.DiffView
 import com.abracode.richtext.RichTextRemoteImages
 import com.abracode.richtext.rendering.RichText
 import java.time.Instant
@@ -953,9 +954,10 @@ private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, remoteImages
         modifier = Modifier.fillMaxWidth().testTag("chat.toolCall.detail"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (call.contentText.isNotEmpty()) {
+        val content = ToolDetailText.body(call)
+        if (content.isNotEmpty()) {
             RichText(
-                markdown = ToolDetailText.capped(call.contentText),
+                markdown = ToolDetailText.capped(content),
                 highlights = find.body,
                 onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                 remoteImages = remoteImages,
@@ -963,14 +965,12 @@ private fun ToolCallDetail(call: ToolCallModel, showsDiff: Boolean, remoteImages
         }
         val diff = call.diff
         if (showsDiff && diff != null) {
-            // No DiffView on Android (it is not ported, deliberately), so a
-            // diff renders as its resulting text under the path - readable, and honest about what it is.
             Text(
                 diff.path,
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            CodeBlock(ToolDetailText.capped(diff.newText))
+            DiffView(oldText = diff.oldText ?: "", newText = diff.newText)
         }
         call.rawInput?.let { LabeledCode("Input", ToolDetailText.capped(it)) }
         call.rawOutput?.let { LabeledCode("Output", ToolDetailText.capped(it)) }

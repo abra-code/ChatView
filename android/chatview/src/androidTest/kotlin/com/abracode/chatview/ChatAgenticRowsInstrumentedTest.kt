@@ -207,6 +207,26 @@ class ChatAgenticRowsInstrumentedTest {
     }
 
     @Test
+    fun toolCardShowsADiffWithTheOldLines() {
+        val transport = mountAgenticChat()
+        transport.emit(
+            ChatEvent.ToolCall(
+                ToolCallModel(
+                    id = "call-1", title = "Edit a.txt", kind = ToolCallModel.Kind.EDIT,
+                    status = ToolCallModel.Status.COMPLETED, contentText = "",
+                    diff = ToolCallDiff(path = "a.txt", oldText = "one\ntwo", newText = "one\nthree"),
+                ),
+            ),
+        )
+        awaitTag("chat.toolCall.header")
+        rule.onNodeWithTag("chat.toolCall.header").performClick()
+        awaitTag("chat.toolCall.detail")
+        for (text in listOf("a.txt", "one", "two", "three")) {
+            rule.onNodeWithText(text).assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun thoughtFoldStaysCollapsedUntilTapped() {
         val transport = mountAgenticChat()
         transport.emit(ChatEvent.ThoughtDelta("t1", "Checking whether the file already exists."))

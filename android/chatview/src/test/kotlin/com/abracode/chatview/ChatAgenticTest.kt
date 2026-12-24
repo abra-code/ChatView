@@ -472,4 +472,13 @@ class ChatAgenticTest {
         assertTrue(capped.startsWith("x".repeat(100)))
         assertTrue(capped.contains("truncated, 500 more characters"))
     }
+
+    @Test
+    fun detail_contentThatRepeatsTheOutputIsNoBody() {
+        val call = ToolCallModel("t", "Run", ToolCallModel.Kind.EXECUTE, ToolCallModel.Status.COMPLETED, "# a", rawOutput = "# a")
+        assertEquals("", ToolDetailText.body(call))
+        assertEquals("# a", ToolDetailText.body(call.copy(rawOutput = "b")))
+        val scope = setOf(ChatSearchScope.TOOL_CALLS)
+        assertTrue(ChatSearch.matches(listOf(ChatItem.ToolCall(call)), "a", scope = scope).isEmpty())
+    }
 }

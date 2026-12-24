@@ -123,7 +123,7 @@ object ChatSearch {
                 if (ChatSearchScope.TOOL_CALLS !in scope || running) return emptyList()
                 fields.add(ChatSearchField.TITLE to call.title)
                 // The card renders the detail through the same cap the search must honor.
-                fields.add(ChatSearchField.BODY to ToolDetailText.capped(call.contentText))
+                fields.add(ChatSearchField.BODY to ToolDetailText.capped(ToolDetailText.body(call)))
             }
             is ChatItem.Image -> {
                 // A photo's caption is a body like a message's; a photo without one shows no text.
