@@ -527,6 +527,49 @@ final class ChatGtkViewTests: XCTestCase {
         XCTAssertEqual(CountingTransport.made, 2, "and came back")
     }
 
+    /// The host puts it into its window in the middle of its own work, and must not be called back there.
+    func testTheSessionStartsAfterTheHostsCall() throws {
+        CountingTransport.made = 0
+        ChatTransportRegistry.shared.register("counting") { _, _ in
+            CountingTransport.made += 1
+            return CountingTransport()
+        }
+        let window = gtk_window_new()!
+        windows.append(window)
+        let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtk_window_set_child(window.cast(to: GtkWindow.self), box)
+        gtk_window_set_default_size(window.cast(to: GtkWindow.self), 500, 400)
+        gtk_window_present(window.cast(to: GtkWindow.self))
+        pump(250)
+
+        let host = Host()
+        host.transcript = try json(long(60))
+        host.config = ["protocol": "counting", "transport": [:] as [String: Any]] as [String: Any]
+        let view = ChatGtkView(configuration: ChatConfiguration(dictionary: [:], logger: SilentLogger()),
+                               logger: SilentLogger(), contentSource: host)
+        var rowsInFrames: [Int] = []
+        ChatGtkSignals.on(UnsafeMutableRawPointer(gtk_widget_get_frame_clock(window)!), "after-paint") { [weak view] in
+            if let view {
+                rowsInFrames.append(view.transcript.rows.count)
+            }
+        }
+        gtk_box_append(box.cast(to: GtkBox.self), Widget(view.widget))
+        XCTAssertNotEqual(gtk_widget_get_realized(Widget(view.widget)), 0)
+        XCTAssertEqual(CountingTransport.made, 0)
+        XCTAssertTrue(view.transcript.rows.isEmpty)
+        pump()
+        XCTAssertEqual(CountingTransport.made, 1)
+        XCTAssertEqual(rowsInFrames.first, 60, "no frame without the rows")
+
+        // In and out again in one turn: no session.
+        let other = ChatGtkView(configuration: ChatConfiguration(dictionary: [:], logger: SilentLogger()),
+                                logger: SilentLogger(), contentSource: host)
+        gtk_box_append(box.cast(to: GtkBox.self), Widget(other.widget))
+        gtk_box_remove(box.cast(to: GtkBox.self), Widget(other.widget))
+        pump()
+        XCTAssertEqual(CountingTransport.made, 1)
+    }
+
     func testNothingIsLeftOfAClosedWindow() async throws {
         CountingTransport.stopped = 0
         ChatTransportRegistry.shared.register("counting") { _, _ in CountingTransport() }

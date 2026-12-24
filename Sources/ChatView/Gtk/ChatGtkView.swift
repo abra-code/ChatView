@@ -73,7 +73,7 @@ public final class ChatGtkView {
             store.setPinnedToBottom(following)
         }
         ChatGtkSignals.on(UnsafeMutableRawPointer(widget), "realize") { [weak self] in
-            self?.start()
+            self?.startSoon()
         }
         ChatGtkSignals.on(UnsafeMutableRawPointer(widget), "unrealize") { [weak self, store] in
             if let self {
@@ -90,6 +90,19 @@ public final class ChatGtkView {
     }
 
     // MARK: - Session
+
+    /// The store starts on the next turn. A widget put into a window that shows already is realized inside the host's
+    /// call, often an update of its own, and the start tells the host things and runs its handlers. The turn comes
+    /// before GTK's layout, so the first frame has the rows.
+    private func startSoon() {
+        ChatGtkSignals.whenIdle(priority: G_PRIORITY_DEFAULT) { [weak self] in
+            // It may have left the window again.
+            guard let self, gtk_widget_get_realized(UnsafeMutablePointer<GtkWidget>(widget)) != 0 else {
+                return
+            }
+            start()
+        }
+    }
 
     private func start() {
         if !isRunning {
