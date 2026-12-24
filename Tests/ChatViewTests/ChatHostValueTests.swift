@@ -71,6 +71,7 @@ final class ChatHostValueTests: XCTestCase {
             }
             XCTAssertEqual(try text(message, .compact), #"{"method":"session\/new"}"#)
             XCTAssertEqual(try text(message, .plainSlashes), #"{"method":"session/new"}"#)
+            XCTAssertEqual(try text(["b": "/", "a": 1] as [String: Any], .sortedKeys), #"{"a":1,"b":"/"}"#)
             XCTAssertEqual(try text([1, true, "a", null] as [Any], .compact), #"[1,true,"a",null]"#)
             // The spacing around ":" is the platform's.
             let lines = try text(["b": 1, "a": "x/y"] as [String: Any], .readable)

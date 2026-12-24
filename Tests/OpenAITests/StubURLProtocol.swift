@@ -29,13 +29,20 @@ final class StubURLProtocol: URLProtocol {
     // Lock-guarded per-path registry (@unchecked Sendable via the lock).
     private static let lock = NSLock()
     nonisolated(unsafe) private static var stubs: [String: Stub] = [:]
+    nonisolated(unsafe) private static var stopped = 0
+
+    /// How many requests are over, those given up included.
+    static var stoppedCount: Int { lock.withLock { stopped } }
 
     static func setStub(_ stub: Stub, forPath path: String) {
         lock.withLock { stubs[path] = stub }
     }
 
     static func reset() {
-        lock.withLock { stubs.removeAll() }
+        lock.withLock {
+            stubs.removeAll()
+            stopped = 0
+        }
     }
 
     private static func stub(forPath path: String) -> Stub? {
@@ -57,7 +64,9 @@ final class StubURLProtocol: URLProtocol {
         request
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        Self.lock.withLock { Self.stopped += 1 }
+    }
 
     override func startLoading() {
         guard let url = request.url, let stub = Self.stub(forPath: url.path) else {

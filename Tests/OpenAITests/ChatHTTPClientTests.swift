@@ -184,6 +184,133 @@ final class ChatHTTPClientTests: XCTestCase {
         XCTAssertEqual(error(events), "openai-sse HTTP 502: " + String(repeating: "a", count: 8192))
     }
 
+    // MARK: - Errors inside an answer
+
+    private static let ended = "openai-sse: the server ended the answer with an error: "
+
+    private func event(_ json: String) -> Data {
+        Data("data: \(json)\n\n".utf8)
+    }
+
+    /// One prompt, and the conversation the next one would send.
+    private func turnAndHistory(_ client: ScriptedHTTPClient) async throws -> ([ChatEvent], [String]) {
+        let config = ChatTransportConfig(settings: ["baseURL": "http://stub.local/v1", "model": "m", "apiKey": "sk-ab/cd+ef=0123456789"])
+        let transport = try OpenAIChatTransport(config: config, logger: WarningLogger(), client: client)
+        await transport.send(.prompt(text: "hi"))
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            await transport.stop()
+        }
+        var events: [ChatEvent] = []
+        for await event in transport.events {
+            events.append(event)
+            if case .messageEnd = event {
+                break
+            }
+        }
+        timeout.cancel()
+        return (events, transport.conversationSnapshot.compactMap { $0["content"] as? String })
+    }
+
+    func testAnErrorInsideAnAnswerEndsItAndKeepsTheText() async throws {
+        // The answer does not end by itself: the transport gives it up.
+        let client = ScriptedHTTPClient(pieces: [
+            event(#"{"choices":[{"delta":{"content":"Half"}}]}"#),
+            event(#"{"error":null,"choices":[{"delta":{"content":"."}}]}"#),
+            event(#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"x"}}]}}]}"#),
+            event(#"{"error":{"message":"no sk-ab/cd+ef=0123456789","code":500},"choices":[{"delta":{"content":"not shown"}}],"usage":{"total_tokens":5}}"#),
+            event("[DONE]"), event(#"{"choices":[{"delta":{"content":"nor this"}}]}"#)], end: .hang)
+        let (events, history) = try await turnAndHistory(client)
+        XCTAssertEqual(text(events), "Half.")
+        XCTAssertEqual(events.count, 5, "start, two pieces, the error and the end: no tool card, no usage")
+        guard case .error(let message, let recoverable) = try XCTUnwrap(events.dropLast().last) else {
+            return XCTFail("expected the error before the end")
+        }
+        XCTAssertEqual(message, Self.ended + "no ...")
+        XCTAssertTrue(recoverable)
+        XCTAssertEqual(stopReason(events), "error")
+        XCTAssertEqual(history, ["hi", "Half."])
+        XCTAssertEqual(client.stoppedCount, 1)
+    }
+
+    func testAnErrorInsteadOfAnAnswerTakesTheQuestionBack() async throws {
+        let client = ScriptedHTTPClient(pieces: [event(#"{"choices":[{"delta":{"reasoning_content":"Hm"}}]}"#), event(#"{"error":"too long"}"#)])
+        let (events, history) = try await turnAndHistory(client)
+        XCTAssertEqual(error(events), Self.ended + "too long")
+        XCTAssertEqual(stopReason(events), "error")
+        XCTAssertEqual(history, [], "thoughts alone are no text")
+    }
+
+    func testWhatIsAnErrorInAPiece() throws {
+        func message(_ json: String) throws -> String? {
+            let chunk = try XCTUnwrap(ChatHostValue.object(from: "{\(json)}", keys: ["error"]))
+            return OpenAIChatTransport.errorInAnswer(chunk)?.message
+        }
+        for none in ["", #""error":null"#, #""error":false"#, #""error":true"#, #""error":5"#, #""error":[]"#, #""error":["a"]"#,
+                     #""error":"""#, #""error":" \n""#] {
+            XCTAssertNil(try message(none), none)
+        }
+        XCTAssertEqual(try message(#""error":" x ""#), "x")
+        XCTAssertEqual(try message(#""error":{"message":" m ","code":1}"#), "m")
+        XCTAssertEqual(try message(#""error":{"message":"","code":1}"#), #"{"code":1,"message":""}"#)
+        XCTAssertEqual(try message(#""error":{"message":5,"code":"a/b"}"#), #"{"code":"a/b","message":5}"#)
+        XCTAssertEqual(try message(#""error":{}"#), "{}")
+        let long = try XCTUnwrap(OpenAIChatTransport.errorInAnswer(["error": String(repeating: "y", count: 9000)]))
+        XCTAssertEqual(long.message.count, 8192)
+        XCTAssertTrue(long.isCut)
+        XCTAssertEqual(OpenAIChatTransport.errorInAnswer(["error": String(repeating: "y", count: 8192)])?.isCut, false)
+    }
+
+    // MARK: - Secrets in what a server says
+
+    private func refusal(_ body: String, settings: [String: Any]) async throws -> String? {
+        let events = try await turn(ScriptedHTTPClient(status: 401, pieces: [Data(body.utf8)]), settings: settings)
+        return error(events)?.replacingOccurrences(of: String(repeating: "x", count: 8000), with: "")
+    }
+
+    func testARefusalDoesNotShowTheKey() async throws {
+        let key: [String: Any] = ["apiKey": "sk-ab/cd+ef=0123456789"]
+        let start = "openai-sse HTTP 401: "
+        for written in ["sk-ab/cd+ef=0123456789", #"sk-ab\/cd+ef=0123456789"#, "sk-ab%2Fcd%2Bef%3D0123456789", "sk-ab%2fcd%2bef%3d0123456789"] {
+            let shown = try await refusal("bad key \(written)!", settings: key)
+            XCTAssertEqual(shown, start + "bad key ...!", written)
+            let inJSON = try await refusal(#"{"error":{"message":"bad key \#(written)"}}"#, settings: key)
+            XCTAssertEqual(inJSON, start + "bad key ...", written)
+        }
+        // The limit cuts the key; three characters of it are the same in many keys.
+        let cut = try await refusal(String(repeating: "x", count: 8180) + "sk-ab/cd+ef=0123456789", settings: key)
+        XCTAssertEqual(cut, start + String(repeating: "x", count: 180) + "...")
+        let barely = try await refusal(String(repeating: "x", count: 8189) + "sk-ab/cd+ef=0123456789", settings: key)
+        XCTAssertEqual(barely, start + String(repeating: "x", count: 189) + "sk-")
+        let short = try await refusal("none of it", settings: ["apiKey": "none"])
+        XCTAssertEqual(short, start + "none of it", "a short key is a word")
+    }
+
+    func testPartsOfTheAddressAreTakenOut() {
+        let query = "version=2&code=s%2Fcret+word%21&t=short"
+        let secrets = OpenAISecrets(apiKey: "", address: "http://a.example/v1?\(query)#top")
+        for said in [query, "code=s%2Fcret+word%21", "s%2Fcret+word%21", "s/cret word!", #"s\/cret word!"#, "s%2Fcret%20word!",
+                     "s%2fcret+word%21", "s%2fcret%20word!", "version=2"] {
+            XCTAssertEqual(secrets.removed(from: "no \(said).", isCut: false), "no ....", said)
+        }
+        XCTAssertEqual(secrets.removed(from: "too short", isCut: false), "too short")
+        // One that begins like another leaves nothing of it.
+        XCTAssertEqual(OpenAISecrets(apiKey: "", address: "http://a?a=longvalue&b=longvalue42").removed(from: "longvalue42", isCut: false), "...")
+        // Such a part can begin like a common word, so its beginning goes only from a text that was cut.
+        let version = OpenAISecrets(apiKey: "", address: "http://a?api-version=2024-10-21")
+        XCTAssertEqual(version.removed(from: "Missing parameter api-version", isCut: false), "Missing parameter api-version")
+        XCTAssertEqual(version.removed(from: "Missing parameter api-version", isCut: true), "Missing parameter ...")
+        // The longest beginning goes, also when another secret begins as it ends.
+        let two = OpenAISecrets(apiKey: "abcdEFGHIJKLMNOP", address: "http://a?t=zzzzabcdQQ")
+        XCTAssertEqual(two.removed(from: "x zzzzabcd", isCut: true), "x ...")
+        XCTAssertEqual(two.removed(from: "x zzzzabcd", isCut: false), "x zzzz...", "the key's beginning always goes")
+    }
+
+    func testASecretBeforeACombiningMarkIsFound() {
+        let secrets = OpenAISecrets(apiKey: "sk-0123456789", address: "")
+        XCTAssertEqual(secrets.removed(from: "a sk-0123456789\u{301} b", isCut: false), "a ...\u{301} b")
+    }
+
     func testCancelEndsTheRequest() async throws {
         let first = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n"
         let client = ScriptedHTTPClient(pieces: [Data(first.utf8)], end: .hang)

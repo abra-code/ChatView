@@ -56,6 +56,8 @@ package enum ChatHostValue {
         case compact
         /// On one line, "/" as it is.
         case plainSlashes
+        /// On one line, "/" as it is, the keys sorted.
+        case sortedKeys
         /// For people: indented, the keys sorted, "/" as it is.
         case readable
     }
@@ -71,6 +73,7 @@ package enum ChatHostValue {
         let options: JSONSerialization.WritingOptions = switch style {
         case .compact: []
         case .plainSlashes: [.withoutEscapingSlashes]
+        case .sortedKeys: [.withoutEscapingSlashes, .sortedKeys]
         case .readable: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         }
         return try? JSONSerialization.data(withJSONObject: value, options: options)
@@ -183,6 +186,7 @@ struct ChatPlainHostValue: Codable {
         switch style {
         case .compact: break
         case .plainSlashes: encoder.outputFormatting = [.withoutEscapingSlashes]
+        case .sortedKeys: encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
         case .readable: encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         }
         return try? encoder.encode(ChatPlainHostValue(value))

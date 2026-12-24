@@ -22,7 +22,8 @@
 //     models correctly. tool_calls deltas accumulate and render as COMPLETED tool cards
 //     plus a system notice - there is NO client-side tool loop (that belongs to ACP).
 //   - the final usage chunk (requested via stream_options.include_usage) maps to `usage`.
-//   - non-200 responses and mid-stream disconnects emit `error`; cancel finalizes the
+//   - non-200 responses, mid-stream disconnects and an error that the server sends inside its
+//     answer emit `error`, without the key in the server's words (OpenAISecrets); cancel finalizes the
 //     open message with its partial text (Stop semantics, matching the local transport).
 //
 // The requests go through ChatHTTPClient, which has no subprocess on any platform, so unlike ACP
@@ -47,6 +48,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
     private let chatURL: URL
     private let modelsURL: URL
     private let apiKey: String
+    private let secrets: OpenAISecrets
     private let systemPrompt: String
     private let params: [String: Any]     // immutable after init; merged into each request body
 
@@ -81,6 +83,7 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
         let model = config.string("model") ?? "auto"
         self.resolvedModel = model.isEmpty ? "auto" : model
         self.apiKey = config.string("apiKey") ?? ""
+        self.secrets = OpenAISecrets(apiKey: apiKey, address: base)
         self.systemPrompt = config.string("systemPrompt") ?? ""
         self.params = config.dictionary("params") ?? [:]
         self.logger = logger
@@ -255,10 +258,10 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
             let response = try await client.send(request)
             if response.status != 200 {
                 if isSuperseded(gen) { return }   // primed away: the error is for a conversation the user left
-                let message = Self.errorText(from: await response.read(atMost: 8192), status: response.status)
-                popLastUserMessage(generation: gen)
-                eventSink.yield(.error(message: message, recoverable: true))
-                eventSink.yield(.messageEnd(itemID: messageID, stopReason: "error"))
+                let body = await response.read(atMost: Self.errorLimit)
+                let message = secrets.removed(from: Self.errorText(from: body, status: response.status),
+                                              isCut: body.count >= Self.errorLimit)
+                failTurn(message, messageID: messageID, partial: "", generation: gen)
                 return
             }
 
@@ -271,8 +274,15 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
                 if payload == "[DONE]" {
                     break
                 }
-                guard let json = ChatHostValue.object(from: payload, keys: ["choices", "usage"]) else {
+                guard let json = ChatHostValue.object(from: payload, keys: ["choices", "usage", "error"]) else {
                     continue
+                }
+                if let failure = Self.errorInAnswer(json) {
+                    // The answer ends here, whatever else the server sends. Tool calls can be incomplete and are dropped.
+                    failTurn("openai-sse: the server ended the answer with an error: "
+                             + secrets.removed(from: failure.message, isCut: failure.isCut),
+                             messageID: messageID, partial: fullContent, generation: gen)
+                    return
                 }
                 let chunk = Self.parseChunk(json)
                 if let reasoning = chunk.reasoning, !reasoning.isEmpty {
@@ -311,16 +321,8 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
             return
         } catch {
             if isSuperseded(gen) { return }   // primed away: the error is for a conversation the user left
-            // A connection failure or mid-stream disconnect: keep whatever streamed (and its
-            // user turn), and surface the error (mirrors ACPChatTransport). If nothing
-            // streamed, drop the dangling user message so retries do not accumulate.
-            if messageStarted {
-                appendAssistant(fullContent, generation: gen)
-            } else {
-                popLastUserMessage(generation: gen)
-            }
-            eventSink.yield(.error(message: "openai-sse request failed: \(error)", recoverable: true))
-            eventSink.yield(.messageEnd(itemID: messageID, stopReason: "error"))
+            // A connection failure or mid-stream disconnect (mirrors ACPChatTransport).
+            failTurn("openai-sse request failed: \(error)", messageID: messageID, partial: fullContent, generation: gen)
             return
         }
 
@@ -334,6 +336,18 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
             appendAssistant(fullContent, generation: gen)
         }
         eventSink.yield(.messageEnd(itemID: messageID, stopReason: finishReason ?? "stop"))
+    }
+
+    /// Ends a turn with an error the user can recover from. Whatever streamed is kept, and its user turn. If nothing
+    /// streamed, the dangling user message is dropped, so that retries do not accumulate.
+    private func failTurn(_ message: String, messageID: String, partial: String, generation gen: Int) {
+        if partial.isEmpty {
+            popLastUserMessage(generation: gen)
+        } else {
+            appendAssistant(partial, generation: gen)
+        }
+        eventSink.yield(.error(message: message, recoverable: true))
+        eventSink.yield(.messageEnd(itemID: messageID, stopReason: "error"))
     }
 
     /// Renders the accumulated tool-call fragments as completed cards, then a system notice
@@ -527,6 +541,28 @@ final class OpenAIChatTransport: ChatTransport, @unchecked Sendable {
             return text
         }
         return trimmed
+    }
+
+    /// The most that is shown of what a server says in an error: bytes of a refusal, characters of an error in an answer.
+    static let errorLimit = 8192
+
+    /// What the server says when it gives up in the middle of an answer, or nil when the chunk holds no error. Many
+    /// servers have an `error` of null in every chunk. Of one without a message, all is shown.
+    static func errorInAnswer(_ chunk: [String: Any]) -> (message: String, isCut: Bool)? {
+        let text: String
+        if let error = chunk["error"] as? String {
+            text = error.trimmingWhitespaceAndNewlines()
+        } else if let error = chunk["error"] as? [String: Any] {
+            let message = (error["message"] as? String)?.trimmingWhitespaceAndNewlines() ?? ""
+            text = message.isEmpty ? String(decoding: ChatHostValue.json(error, .sortedKeys) ?? Data(), as: UTF8.self) : message
+        } else {
+            return nil
+        }
+        guard !text.isEmpty else {
+            return nil
+        }
+        let shown = text.unicodeScalars.prefix(errorLimit)
+        return (String(shown), shown.endIndex < text.unicodeScalars.endIndex)
     }
 
     /// The text for a non-200 response: the OpenAI error message { error: { message } } when its body has

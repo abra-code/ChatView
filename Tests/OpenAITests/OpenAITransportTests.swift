@@ -256,6 +256,21 @@ final class OpenAITransportTests: XCTestCase {
 
     // MARK: - Cancel
 
+    func testAnErrorInsideAnAnswerClosesTheConnection() async throws {
+        setChatStub(StubURLProtocol.sseEvent(#"{"choices":[{"delta":{"content":"Half"}}]}"#)
+                    + StubURLProtocol.sseEvent(#"{"error":"too long"}"#), terminal: .hang)
+        let transport = try makeTransport()
+        await transport.send(.prompt(text: "hi"))
+        let events = await collect(from: transport, until: isMessageEnd)
+        XCTAssertTrue(events.contains { if case .error = $0 { return true }; return false })
+        // Before stop(), which would close it too.
+        for _ in 0..<200 where StubURLProtocol.stoppedCount == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(StubURLProtocol.stoppedCount, 1)
+        await transport.stop()
+    }
+
     func testCancelMidStreamFinalizesPartial() async throws {
         let sse = StubURLProtocol.sseEvent(#"{"choices":[{"delta":{"content":"streaming"}}]}"#)
         setChatStub(sse, terminal: .hang)   // deliver the delta, then never finish
