@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -804,7 +805,7 @@ class AcpRemoteTransportTest {
         onReturn((first.frames("session/prompt").first()["params"] as JsonObject).str("echoKey")!!)
         if (stopFirst) {
             h.transport.send(ChatCommand.Cancel)
-            assertEquals(1, first.frames("session/cancel").size)
+            assertTrue("it is not known which turn runs", first.frames("session/cancel").isEmpty())
         }
         first.dropConnection()
         if (!stopFirst) {
@@ -917,7 +918,7 @@ class AcpRemoteTransportTest {
             listOf("session/cancel", "session/prompt"),
             second.sentObjects().mapNotNull { it.str("method") }.takeLast(2),
         )
-        assertFalse(h.collector.log().any { it.startsWith("error:true:Stopped") })
+        assertFalse(h.collector.log().any { it.startsWith("end:acpr-prompt-") })
         h.transport.stop()
     }
 
@@ -951,8 +952,9 @@ class AcpRemoteTransportTest {
         delay(100)
         h.transport.send(ChatCommand.Cancel)
         h.collector.waitFor("the prompt that is not sent") {   // before the turn ends
-            h.collector.log().any { it.startsWith("error:true:Stopped before it was sent") }
+            h.collector.log().any { it.startsWith("end:acpr-prompt-") && it.endsWith(":cancelled") }
         }
+        assertEquals(1, second.frames("session/cancel").size)
         second.deliver(turnEnded(1, seq = 2))
         delay(100)
         assertTrue(second.frames("session/prompt").isEmpty())
@@ -1019,12 +1021,191 @@ class AcpRemoteTransportTest {
         // The user stops the prompt that waits. It must not begin a turn once the stopped one has ended.
         h.transport.send(ChatCommand.Cancel)
         second.deliver(turnEnded(1, seq = 1))
-        h.collector.waitFor("the prompt that is not sent") {
-            h.collector.log().any { it.startsWith("error:true:Stopped before it was sent") }
+        h.collector.waitFor("the end of both prompts") {   // the replay did not have the first one
+            h.collector.log().count { it.startsWith("end:acpr-prompt-") && it.endsWith(":cancelled") } == 2
         }
         delay(100)
-        assertEquals(1, second.frames("session/cancel").size)
+        assertTrue(second.frames("session/cancel").isEmpty())
         assertTrue(second.frames("session/prompt").isEmpty())
+        h.transport.stop()
+    }
+
+    // MARK: - Stop while other turns can run
+
+    /** A bridge that leaves the answers to the prompts to the test. */
+    private suspend fun connectWithoutAnswers(): Pair<Harness, ScriptedSocket> {
+        val h = makeTransport(
+            bridge = ScriptedBridge(),
+            configure = { _, socket ->
+                val answer = socket.onSend
+                socket.onSend = { sending, message ->
+                    if (message.str("method") != "session/prompt") {
+                        answer?.invoke(sending, message)
+                    }
+                }
+            },
+        )
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        return h to h.factory.socket(0)!!
+    }
+
+    /** Returns the echo key. */
+    private fun CoroutineScope.sendPrompt(h: Harness, socket: ScriptedSocket): String {
+        val count = socket.frames("session/prompt").size + 1
+        launch(Dispatchers.IO) { h.transport.send(ChatCommand.Prompt("go")) }
+        h.collector.waitFor("the prompt") { socket.frames("session/prompt").size == count }
+        return (socket.frames("session/prompt").last()["params"] as JsonObject).str("echoKey")!!
+    }
+
+    /** To the last prompt. Without a turn it is a refusal. */
+    private fun answerPrompt(socket: ScriptedSocket, turn: Int?) {
+        val id = socket.frames("session/prompt").last().element("id")!!
+        if (turn == null) {
+            socket.deliver(refusal(id, -32003, "a turn is running"))
+            return
+        }
+        socket.deliver(
+            buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("id", id)
+                putJsonObject("result") { put("turn", turn) }
+            },
+        )
+    }
+
+    private fun outcome(socket: ScriptedSocket) = socket.results().last()["result"]!!.jsonObject["outcome"]!!.jsonObject
+
+    @Test
+    fun stop_waitsForTheTurnOfItsPrompt() = runBlocking {
+        for (isAnswer in listOf(true, false)) {
+            val (h, socket) = connectWithoutAnswers()
+            socket.deliver(userMessage("another device", turn = 4, seq = 1))
+            val echoKey = sendPrompt(h, socket)
+            h.transport.send(ChatCommand.Cancel)
+            socket.deliver(turnEnded(4, seq = 2))
+            delay(100)
+            assertTrue("the end of another turn says nothing", socket.frames("session/cancel").isEmpty())
+
+            if (isAnswer) answerPrompt(socket, turn = 5) else socket.deliver(userMessage(echoKey, turn = 5, seq = 3))
+            h.collector.waitFor("the cancel") { socket.frames("session/cancel").isNotEmpty() }
+            if (isAnswer) socket.deliver(userMessage(echoKey, turn = 5, seq = 3)) else answerPrompt(socket, turn = 5)
+            h.transport.send(ChatCommand.Cancel)   // the user is impatient
+            delay(100)
+            assertEquals("a second one can end the next turn", 1, socket.frames("session/cancel").size)
+            h.transport.stop()
+        }
+    }
+
+    @Test
+    fun stop_ofARefusedPromptIsDropped() = runBlocking {
+        val (h, socket) = connectWithoutAnswers()
+        sendPrompt(h, socket)
+        h.transport.send(ChatCommand.Cancel)
+        answerPrompt(socket, turn = null)
+        h.collector.waitFor("the error") { h.collector.log().contains("error:true:a turn is running") }
+        sendPrompt(h, socket)
+        answerPrompt(socket, turn = 1)
+        delay(100)
+        assertTrue(socket.frames("session/cancel").isEmpty())
+        h.transport.stop()
+    }
+
+    @Test
+    fun stop_ofARefusedPromptLeavesTheQuestionOfAnotherTurn() = runBlocking {
+        val (h, socket) = connectWithoutAnswers()
+        socket.deliver(userMessage("another device", turn = 3, seq = 1))
+        socket.deliver(permissionRequestFrame(900))
+        h.collector.waitFor("the question") { h.collector.log().contains("perm:perm-1") }
+        sendPrompt(h, socket)
+        h.transport.send(ChatCommand.Cancel)
+        h.transport.send(ChatCommand.PermissionResponse("perm-1", "allow"))
+        delay(100)
+        assertTrue("the turn may be the stopped one", socket.results().isEmpty())
+
+        answerPrompt(socket, turn = null)
+        h.collector.waitFor("the question again") { h.collector.log().count { it == "perm:perm-1" } == 2 }
+        assertTrue(socket.frames("session/cancel").isEmpty())
+        h.transport.send(ChatCommand.PermissionResponse("perm-1", "allow"))
+        h.collector.waitFor("the answer") { socket.results().isNotEmpty() }
+        assertEquals("allow", outcome(socket).str("optionId"))
+        h.transport.stop()
+    }
+
+    @Test
+    fun stop_aQuestionOfAStoppedTurnIsNotShown() = runBlocking {
+        val (h, socket) = connectWithoutAnswers()
+        sendPrompt(h, socket)
+        h.transport.send(ChatCommand.Cancel)
+        socket.deliver(permissionRequestFrame(900))
+        delay(100)
+        assertTrue(socket.results().isEmpty())
+        answerPrompt(socket, turn = 1)
+        h.collector.waitFor("the answer") { socket.results().isNotEmpty() }
+        assertEquals("the cancel goes first", "session/cancel", socket.sentObjects().takeLast(2).first().str("method"))
+        assertEquals("cancelled", outcome(socket).str("outcome"))
+        assertFalse(h.collector.log().contains("perm:perm-1"))
+        h.transport.stop()
+    }
+
+    /** The Stop of the turn that runs is followed by one for a prompt, which the bridge then refuses. */
+    @Test
+    fun stop_theOneBeforeCountsAgain() = runBlocking {
+        val (h, socket) = connectWithoutAnswers()
+        h.transport.longestStopWait = 100
+        socket.deliver(userMessage("another device", turn = 3, seq = 1))
+        h.transport.send(ChatCommand.Cancel)
+        assertEquals(1, socket.frames("session/cancel").size)
+        sendPrompt(h, socket)
+        h.transport.send(ChatCommand.Cancel)
+        delay(100)
+        assertEquals(1, socket.frames("session/cancel").size)
+        answerPrompt(socket, turn = null)
+        h.collector.waitFor("the cancel of turn 3") { socket.frames("session/cancel").size == 2 }
+        h.transport.stop()
+    }
+
+    @Test
+    fun stop_promptsThatWaitGoOutInOrderOrNotAtAll() = runBlocking {
+        for (isStopped in listOf(false, true)) {
+            val (h, socket) = connectWithoutAnswers()
+            socket.deliver(userMessage("another device", turn = 1, seq = 1))
+            h.transport.send(ChatCommand.Cancel)
+            val texts = (1..20).map { "prompt $it" }
+            for (text in texts) {
+                launch(Dispatchers.IO) { h.transport.send(ChatCommand.Prompt(text)) }
+                delay(20)   // so that they are written in this order
+            }
+            assertTrue(socket.frames("session/prompt").isEmpty())
+            if (isStopped) {
+                h.transport.send(ChatCommand.Cancel)
+            }
+            socket.deliver(turnEnded(1, seq = 2))
+            delay(200)
+            val sent = socket.frames("session/prompt").map { frame ->
+                frame["params"]!!.jsonObject["prompt"]!!.jsonArray.first().jsonObject.str("text")
+            }
+            assertEquals(if (isStopped) emptyList() else texts, sent)
+            assertEquals(if (isStopped) texts.size else 0, h.collector.log().count { it.startsWith("end:acpr-prompt-") })
+            assertEquals(1, socket.frames("session/cancel").size)
+            h.transport.stop()
+        }
+    }
+
+    /** The cancel can be lost with the connection. */
+    @Test
+    fun stop_aSentOneIsSentAgainAfterAReconnect() = runBlocking {
+        val bridge = ScriptedBridge()
+        val h = makeTransport(bridge = bridge)
+        h.transport.start()
+        h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
+        val first = h.factory.socket(0)!!
+        h.transport.send(ChatCommand.Prompt("go"))
+        h.transport.send(ChatCommand.Cancel)
+        assertEquals(1, first.frames("session/cancel").size)
+        bridge.activeTurnAtAttach = 1
+        first.dropConnection()
+        h.collector.waitFor("the cancel", timeoutMs = 5_000) { h.factory.socket(1)?.frames("session/cancel")?.size == 1 }
         h.transport.stop()
     }
 
@@ -1143,6 +1324,7 @@ class AcpRemoteTransportTest {
         h.transport.start()
         h.collector.waitFor("connected") { h.collector.log().contains("state:connected") }
         val socket = h.factory.socket(0)!!
+        h.transport.send(ChatCommand.Prompt("go"))
         for ((id, key) in listOf(900 to "perm-1", 901 to "perm-2")) {
             socket.deliver(permissionRequestFrame(id, key))
             h.collector.waitFor("the gate") { h.collector.log().contains("perm:$key") }
@@ -1153,6 +1335,7 @@ class AcpRemoteTransportTest {
         for (frame in socket.results()) {
             assertEquals("cancelled", frame["result"]!!.jsonObject["outcome"]!!.jsonObject.str("outcome"))
         }
+        assertEquals("the cancel goes first", "session/cancel", socket.sentObjects().takeLast(3).first().str("method"))
         assertEquals(1, socket.frames("session/cancel").size)
         h.transport.stop()
     }

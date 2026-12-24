@@ -68,38 +68,59 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private var markedSession: String?
     private var isOwnSession = false   // begun here
 
-    /// echoKeys this device minted. The store already appended the user's message
-    /// optimistically on send, so our own `bridge/user_message` must not be rendered twice.
-    /// Bounded: a set that grew forever would be a leak in a long session, and an echoKey is
-    /// only interesting for the moment between sending and seeing it come back.
-    private var mintedEchoKeys: [String] = []
-    private static let echoKeyMemory = 64
-
-    /// The last Stop, until its turn has ended. The turn runs bridge-side, so a Stop that was
-    /// pressed while the socket was down, or that was lost with it, is sent after the next attach,
-    /// but only if that same turn is still live.
-    private struct Stop {
+    /// What a Stop can be for: a prompt from here, or a turn that another device has begun.
+    private final class StopTarget: @unchecked Sendable {   // guarded by `lock`
+        let echoKey: String?
+        /// The number the bridge has given, once it is known.
         var turn: Int?
-        /// The prompt whose turn is meant, while nobody has told us its number.
-        var echoKey: String?
-        var isSent: Bool   // on this connection
+        /// The connection the prompt went out on. Nil while it waits here.
+        var sentOn: Int?
+        /// The socket has it, so the next prompt cannot overtake it.
+        var isWritten = false
+        var isStopped = false
+        /// The prompt has waited for the end of a stopped turn as long as it is to wait.
+        var hasWaited = false
+        /// An earlier Stop, for a turn that has not ended yet.
+        var before: StopTarget?
+
+        init(echoKey: String? = nil, turn: Int? = nil) {
+            self.echoKey = echoKey
+            self.turn = turn
+        }
     }
-    private var pendingStop: Stop?
-    /// The echoKey of the last prompt while its turn is not known. The bridge may have it all the
-    /// same: a socket can die between the prompt and the reply.
-    private var unansweredPrompt: String?
+
+    /// The prompts from here that the bridge has not told of yet, in the order they were written. The echo key comes back
+    /// with the number of the turn, also when the answer to the prompt was lost. The chat has the text already, so a
+    /// `bridge/user_message` with one of these keys is not shown.
+    private var prompts: [StopTarget] = []
+
+    // THE RULE FOR STOP. "session/cancel" names no turn, and the bridge ends whatever runs. So the cancel goes out only
+    // when it is known that the turn it is meant for is the one that runs: it waits for the answer to the prompt, or for its
+    // `bridge/user_message`, or for the replay after a reconnect. The Stop is dropped when the bridge refuses the prompt,
+    // when the prompt has never arrived, and when the turn is over.
+
+    /// What Stop was pressed for, until it is over.
+    private var stopTarget: StopTarget?
+    /// Whether the cancel is out, on this connection.
+    private var isStopSent = false
+    /// What is to go out after the lock is released, as a socket may call back at once.
+    private var cancelToSend: (connection: ACPRemoteConnection, sessionID: String)?
+    private var answersToGive: [(asker: CheckedContinuation<String?, Never>, optionID: String?)] = []
+
+    /// Counts the connections, to tell them apart.
+    private var connectionNumber = 0
     /// The bridge has told this connection what runs, up to `attachedSeq`; what comes with a higher
     /// seq is new, and the rest is replayed.
     private var isAttached = false
     private var attachedSeq = 0
-    /// Prompts that wait for the end of a turn that the user has stopped, by a number of their own.
-    private var promptWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
-    private var promptNumber = 0
-    /// How long a prompt waits for that end before it is sent all the same. The bridge may refuse it then, and the user
-    /// reads why. Changed by tests.
+    private var isReplaying = false
+    /// The last turn that has begun, which can be told before the answer to the attach has been handled.
+    private var lastBegun: (turn: Int, seq: Int)?
+    /// Prompts that wait for the end of a turn that the user has stopped. Each looks again when it is woken.
+    private var promptWaiters: [CheckedContinuation<Void, Never>] = []
+    /// How long a prompt waits for that end once the cancel is out. Then it is sent all the same. The bridge may refuse it,
+    /// and the user reads why. Changed by tests.
     var longestStopWait: TimeInterval = 10
-    /// Counts the Stops, so that a prompt that waited can tell that one was given for it meanwhile.
-    private var stopCount = 0
     /// The highest turn the bridge has told us ended. `session/prompt` learns its turn number
     /// only from the reply, so a turn that ends before that reply lands would otherwise be
     /// written back into `activeTurn` as though it were live - and a later Stop would target a
@@ -118,11 +139,14 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     /// the bridge re-issues unanswered requests after a reattach, and the held answer settles
     /// them without asking the user twice.
     private var permissionAnswers: [String: String?] = [:]
-    /// Continuations parked on the UI, keyed by requestKey. A LIST because the bridge re-issues
-    /// the same requestKey to every connection that attaches while it is unanswered, and each
-    /// re-issue is its own JSON-RPC request needing its own response. Overwriting a single
-    /// continuation here leaked it (a hard runtime error) and answered only the newest request.
-    private var permissionWaiters: [String: [CheckedContinuation<String?, Never>]] = [:]
+    /// The requests that wait for the user. The bridge re-issues the same requestKey to every connection that attaches
+    /// while it is unanswered, and each re-issue is its own JSON-RPC request needing its own response.
+    private struct Asker {
+        let request: PermissionRequest
+        let update: ToolCallUpdate?
+        var waiters: [CheckedContinuation<String?, Never>] = []
+    }
+    private var askers: [Asker] = []
     /// requestKeys whose gate the store has been given. A re-issue after a reconnect must not
     /// emit a second `.permissionRequest` for a prompt the user is already looking at: the
     /// card would begin anew.
@@ -221,9 +245,32 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
         task?.cancel()
         existing?.close()
-        drainPermissionWaiters()
-        releasePrompts()
+        // A continuation that is never resumed is a hard runtime error, so teardown has to drain them.
+        update {
+            for asker in askers {
+                answersToGive += asker.waiters.map { ($0, nil) }
+            }
+            askers.removeAll()
+            wakePrompts()
+        }
         eventSink.finish()
+    }
+
+    /// Changes the state with the lock held, and then sends what the change has brought up. Events can be told inside, which
+    /// keeps them in the order of the changes.
+    private func update(_ change: () -> Void) {
+        let (cancel, answers) = lock.withLock {
+            change()
+            defer {
+                cancelToSend = nil
+                answersToGive.removeAll()
+            }
+            return (cancelToSend, answersToGive)
+        }
+        cancel?.connection.notify("session/cancel", ["sessionId": cancel?.sessionID ?? ""])
+        for (asker, optionID) in answers {
+            asker.resume(returning: optionID)
+        }
     }
 
     // MARK: - Connect / reconnect
@@ -244,7 +291,10 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             onClose: { [weak self] error in
                 self?.handleSocketClosed(error: error)
             })
-        lock.withLock { self.connection = connection }
+        lock.withLock {
+            self.connection = connection
+            connectionNumber += 1
+        }
 
         var headers = ["Authorization": "Bearer \(token)"]
         if token.isEmpty {
@@ -403,10 +453,18 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             sessionID = target
             isAttached = true
             attachedSeq = latest
+            isReplaying = true
             if !options.isEmpty {
                 sessionOptions = options
             }
-            activeTurn = turn
+            // The messages after this answer may have been handled by now.
+            activeTurn = nil
+            if let turn {
+                turnBegins(turn)
+            }
+            if let lastBegun, lastBegun.seq > latest {
+                turnBegins(lastBegun.turn)
+            }
         }
 
         eventSink.yield(.sessionReady(sessionID: target, configOptions: options))
@@ -419,7 +477,10 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             eventSink.yield(.error(message: "The remote agent session has ended (\(reason))", recoverable: false))
         }
 
-        settleStop()
+        update {
+            settleStop()
+            lookForReplayEnd()
+        }
 
         // A quiet attach is a checkpoint moment - but only ONCE THE REPLAY HAS ARRIVED. The
         // attach result returns before its replayed notifications, so checkpointing here would
@@ -444,17 +505,23 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     }
 
     private func handleSocketClosed(error: (any Error)?) {
-        let shouldReconnect: Bool = lock.withLock {
+        var shouldReconnect = false
+        update {
             // The bridge has not let us in, which connectOnce reports.
             if !isAttached, (error as? ACPRemoteError)?.code == ACPRemoteError.tokenRefusedCode {
                 abandoned = true
             }
             connection = nil
             isAttached = false
-            pendingStop?.isSent = false
-            return !stopped && !abandoned
+            isStopSent = false   // perhaps it was not heard
+            wakePrompts()
+            // The bridge asks again what nobody has seen, unless it is settled by then.
+            for asker in askers where !shownPermissionKeys.contains(asker.request.id) {
+                answersToGive += asker.waiters.map { ($0, nil) }
+            }
+            askers.removeAll { !shownPermissionKeys.contains($0.request.id) }
+            shouldReconnect = !stopped && !abandoned
         }
-        releasePrompts()
         guard shouldReconnect else {
             return
         }
@@ -512,7 +579,7 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         case .prompt(let text):
             await sendPrompt(text)
         case .cancel:
-            await sendCancel()
+            cancel()
         case .permissionResponse(let requestID, let optionID):
             answerPermission(requestKey: requestID, optionID: optionID)
         case .setConfigOption(let optionID, let value):
@@ -523,180 +590,279 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     }
 
     private func sendPrompt(_ text: String) async {
-        guard await waitForStop() else {
-            // The user stopped it while it waited: sent now, it would begin a turn after the cancel.
-            eventSink.yield(.error(message: "Stopped before it was sent; message not sent", recoverable: true))
+        let echoKey = UUID().uuidString
+        let prompt = StopTarget(echoKey: echoKey)
+        lock.withLock { prompts.append(prompt) }
+        await waitForStop(prompt)
+        let (isTakenBack, connection, session) = lock.withLock { () -> (Bool, ACPRemoteConnection?, String?) in
+            guard !prompt.isStopped else {
+                return (true, nil, nil)
+            }
+            guard isAttached, let connection, !connection.isClosed else {
+                prompts.removeAll { $0 === prompt }
+                return (false, nil, nil)
+            }
+            prompt.sentOn = connectionNumber
+            return (false, connection, sessionID)
+        }
+        if isTakenBack {
             return
         }
-        let (connection, session) = lock.withLock { (self.connection, self.sessionID) }
-        guard let connection, let session, !connection.isClosed else {
+        guard let connection, let session else {
+            update { wakePrompts() }
             // Never queue a prompt: one firing after minutes of reconnect surprises the user,
             // and the composer is connection-gated anyway.
             eventSink.yield(.error(message: "Not connected to the agent bridge; message not sent",
                                    recoverable: true))
             return
         }
-        let echoKey = UUID().uuidString
-        lock.withLock {
-            mintedEchoKeys.append(echoKey)
-            if mintedEchoKeys.count > Self.echoKeyMemory {
-                mintedEchoKeys.removeFirst(mintedEchoKeys.count - Self.echoKeyMemory)
-            }
-            unansweredPrompt = echoKey
-        }
         do {
             let result = try await connection.request("session/prompt", [
                 "sessionId": session,
                 "prompt": [["type": "text", "text": text]],
                 "echoKey": echoKey,
-            ])
-            lock.withLock {
-                guard let turn = ChatHostValue.wholeNumber(result["turn"]) else {
-                    return
-                }
-                learnTurn(turn, of: echoKey)
-                if turn > lastEndedTurn {
-                    activeTurn = turn
-                }
+            ], onSent: { letTheNextGo(after: prompt) })
+            guard let turn = ChatHostValue.wholeNumber(result["turn"]) else {
+                return
             }
-            settleStop()
+            update {
+                prompt.turn = turn
+                if turn <= lastEndedTurn {
+                    prompts.removeAll { $0 === prompt }
+                } else if isAttached, prompt.sentOn == connectionNumber {
+                    turnBegins(turn)
+                }
+                settleStop()
+            }
         } catch {
-            if (error as? ACPRemoteError)?.code != nil {
-                lock.withLock { learnTurn(nil, of: echoKey) }   // refused: there is no turn
-                releasePrompts()
-            }
-            let message = (error as? ACPRemoteError)?.message ?? "\(error)"
-            eventSink.yield(.error(message: message, recoverable: true))
-        }
-    }
-
-    private func sendCancel() async {
-        let (connection, session) = lock.withLock { () -> (ACPRemoteConnection?, String?) in
-            let connection = self.connection.flatMap { $0.isClosed || !isAttached ? nil : $0 }
-            stopCount += 1
-            if activeTurn != nil || unansweredPrompt != nil {
-                pendingStop = Stop(turn: activeTurn, echoKey: unansweredPrompt, isSent: connection != nil)
-            }
-            return (connection, sessionID)
-        }
-        guard let session else {
-            return
-        }
-        // Without a connection it is latched: the turn is still running bridge-side and Stop must
-        // still stop it.
-        connection?.notify("session/cancel", ["sessionId": session])
-        endOpenPermissions()
-        releasePrompts(all: true)   // it is for them too, so they are not sent
-    }
-
-    /// To be called with the lock. Nil when the bridge has refused the prompt.
-    private func learnTurn(_ turn: Int?, of echoKey: String) {
-        if unansweredPrompt == echoKey {
-            unansweredPrompt = nil
-        }
-        guard pendingStop?.echoKey == echoKey else {
-            return
-        }
-        pendingStop?.echoKey = nil
-        if let turn {
-            pendingStop = turn > lastEndedTurn ? Stop(turn: turn, isSent: pendingStop?.isSent == true) : nil
-        } else if pendingStop?.turn == nil {
-            pendingStop = nil
-        }
-    }
-
-    /// Sends the Stop that waits, if it is known that its turn is the one that runs. "session/cancel"
-    /// ends whatever runs, so in doubt it is not sent. A Stop whose turn is over is dropped.
-    private func settleStop() {
-        let (connection, session) = lock.withLock { () -> (ACPRemoteConnection?, String?) in
-            guard isAttached, let stop = pendingStop, !stop.isSent, let turn = stop.turn else {
-                return (nil, nil)
-            }
-            guard turn == activeTurn, turn > lastEndedTurn else {
-                pendingStop?.turn = nil
-                if stop.echoKey == nil {
-                    pendingStop = nil
+            let failure = error as? ACPRemoteError
+            let message = failure?.message ?? "\(error)"
+            letTheNextGo(after: prompt)
+            update {
+                if failure?.code != nil || failure?.isNotSent == true {   // refused: there is no turn
+                    prompts.removeAll { $0 === prompt }
+                    eventSink.yield(.error(message: message, recoverable: true))
+                    if stopTarget === prompt {
+                        forgetStop()
+                    }
+                } else if !prompt.isStopped {
+                    // The connection was lost. The bridge may have the prompt all the same, which the replay tells.
+                    eventSink.yield(.error(message: message, recoverable: true))
                 }
-                return (nil, nil)
             }
-            pendingStop?.isSent = true
-            return (self.connection, sessionID)
         }
-        if let connection, let session {
-            connection.notify("session/cancel", ["sessionId": session])
-        }
-        releasePrompts()
     }
 
-    /// To be called with the lock. A Stop is still to be sent, or it is not known yet whether it is
-    /// about the turn that runs, which the replay will tell. A prompt sent now could begin a turn that
-    /// the cancel then ends.
-    private var isStopInDoubt: Bool {
-        guard connection != nil, let stop = pendingStop, !stop.isSent else {
-            return false
+    private func letTheNextGo(after prompt: StopTarget) {
+        update {
+            prompt.isWritten = true
+            wakePrompts()
         }
-        return !isAttached || (activeTurn != nil && stop.echoKey != nil && lastSeq < attachedSeq)
     }
 
-    /// To be called with the lock. The turn that the user has stopped has not ended, and the bridge refuses a prompt
-    /// until then. The chat can have one all the same: an error, as of a lost connection, frees its composer.
-    /// A sent Stop whose turn is not known waits for nothing: its prompt may have been lost with an earlier connection,
-    /// and no reply will ever name a turn for it.
-    private var isStopOpen: Bool {
-        isStopInDoubt || (connection != nil && pendingStop?.isSent == true && pendingStop?.turn != nil)
-    }
+    // MARK: - Stop
 
-    /// False when a Stop was given while the prompt waited: that Stop is for this prompt too.
-    private func waitForStop() async -> Bool {
-        let begun: (number: Int, stops: Int)? = lock.withLock {
-            guard isStopOpen else {
-                return nil
+    private func cancel() {
+        update {
+            let prompt = prompts.last
+            // The turn that runs is not that of the prompt, and its questions are not ended by this Stop.
+            let isOthers = prompt != nil && prompt?.turn == nil && activeTurn != nil
+            if !isOthers {
+                endOpenPermissions()
             }
-            promptNumber += 1
-            return (promptNumber, stopCount)
+            if let prompt, prompt.sentOn == nil {
+                takeBackPrompts()
+                if isOthers {
+                    showPermissionsAgain()
+                }
+                return
+            }
+            guard let target = prompt ?? activeTurn.map({ StopTarget(turn: $0) }) else {
+                return
+            }
+            target.isStopped = true
+            // The cancel is out already. Another could end the turn that begins after this one.
+            if isStopSent, let turn = target.turn, stopTarget?.turn == turn {
+                return
+            }
+            if isOthers, stopTarget !== target {
+                target.before = stopTarget
+            }
+            stopTarget = target
+            isStopSent = false
+            settleStop()
         }
-        guard let (number, stops) = begun else {
-            return true
+    }
+
+    // The functions from here to `endOpenPermissions` are to be called in `update`.
+
+    /// Those that wait, which are not sent any more. All of them: the others would begin a turn after the Stop.
+    private func takeBackPrompts() {
+        for prompt in prompts where prompt.sentOn == nil {
+            prompt.isStopped = true
+            endPrompt(prompt)
         }
-        let limit = Task { [weak self, longestStopWait] in
-            repeat {
-                try? await Task.sleep(nanoseconds: UInt64(longestStopWait * 1_000_000_000))
-            } while !Task.isCancelled && self?.releasePrompt(number) == false
+        prompts.removeAll { $0.sentOn == nil }
+        wakePrompts()
+    }
+
+    /// Tells the chat that a stopped prompt has no turn.
+    private func endPrompt(_ prompt: StopTarget) {
+        eventSink.yield(.messageEnd(itemID: "acpr-prompt-\(prompt.echoKey ?? "")", stopReason: "cancelled"))
+    }
+
+    /// Told twice for a prompt from here, and in any order with its end.
+    private func turnBegins(_ turn: Int) {
+        if turn > lastEndedTurn {
+            activeTurn = max(activeTurn ?? 0, turn)
         }
-        await withCheckedContinuation { continuation in
-            let waits = lock.withLock { () -> Bool in
-                if isStopOpen, stopCount == stops {
-                    promptWaiters[number] = continuation
+    }
+
+    /// Sends the cancel if it is known that the stopped turn runs, and forgets the Stop if it is known that it does not.
+    private func settleStop() {
+        guard let target = stopTarget, !isStopSent, isAttached, let connection, let sessionID else {
+            return
+        }
+        if target.turn == nil, target.sentOn == connectionNumber || isReplaying {
+            return   // the bridge has not said yet whether it takes the prompt, and another turn can run
+        }
+        guard let turn = target.turn, turn == activeTurn else {
+            forgetStop()
+            return
+        }
+        cancelToSend = (connection, sessionID)
+        isStopSent = true
+        wakePrompts()   // from now on they wait for a limited time
+        for asker in askers {
+            decidePermission(asker.request.id)
+        }
+    }
+
+    private func forgetStop() {
+        let before = stopTarget?.before
+        stopTarget?.before = nil
+        isStopSent = false
+        if let before, before.turn != nil, before.turn == activeTurn {   // that one is to end still
+            stopTarget = before
+            settleStop()
+            return
+        }
+        stopTarget = nil
+        wakePrompts()
+        showPermissionsAgain()
+    }
+
+    /// At the end of the replay, everything that happened before the reconnect has come. A prompt that is not in it has never
+    /// arrived.
+    private func lookForReplayEnd() {
+        guard isReplaying, isAttached, lastSeq >= attachedSeq else {
+            return
+        }
+        isReplaying = false
+        let lost = prompts.filter { $0.sentOn != nil && $0.sentOn != connectionNumber && $0.turn == nil }
+        prompts.removeAll { prompt in lost.contains { $0 === prompt } }
+        for prompt in lost where prompt.isStopped {   // the others got an error when the connection was lost
+            endPrompt(prompt)
+        }
+        settleStop()
+    }
+
+    /// The bridge refuses a prompt while a turn runs. The chat can have one all the same: an error, as of a lost connection,
+    /// frees its composer. So a prompt after a Stop waits for the end of the stopped turn, for a limited time once the cancel
+    /// is out. Before that it never goes out, as the cancel would end its turn. Another Stop and a lost connection end the
+    /// wait.
+    private func waitForStop(_ prompt: StopTarget) async {
+        var limit: Task<Void, Never>?
+        while true {
+            let (isHeld, isLimited) = lock.withLock { (self.isHeld(prompt), isStopSent) }
+            if !isHeld {
+                break
+            }
+            if isLimited, limit == nil {
+                limit = Task { [weak self, longestStopWait] in
+                    try? await Task.sleep(nanoseconds: UInt64(longestStopWait * 1_000_000_000))
+                    if !Task.isCancelled {
+                        self?.update {
+                            prompt.hasWaited = true
+                            self?.wakePrompts()
+                        }
+                    }
+                }
+            }
+            await withCheckedContinuation { continuation in
+                let waits = lock.withLock { () -> Bool in
+                    guard self.isHeld(prompt), isStopSent == isLimited else {
+                        return false
+                    }
+                    promptWaiters.append(continuation)
                     return true
                 }
-                return false
-            }
-            if !waits {
-                continuation.resume()
+                if !waits {
+                    continuation.resume()
+                }
             }
         }
-        limit.cancel()
-        return lock.withLock { stopCount == stops }
+        limit?.cancel()
     }
 
-    private func releasePrompts(all: Bool = false) {
-        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            if isStopOpen, !all {
-                return []
-            }
-            defer { promptWaiters.removeAll() }
-            return Array(promptWaiters.values)
+    private func isHeld(_ prompt: StopTarget) -> Bool {
+        guard connection != nil, !stopped, !prompt.isStopped else {
+            return false
         }
-        waiters.forEach { $0.resume() }
+        if let first = prompts.first(where: { !$0.isWritten }), first !== prompt {
+            return true   // in the order they were written
+        }
+        return stopTarget != nil && !(isStopSent && prompt.hasWaited)
     }
 
-    /// For one that has waited long enough. False while the cancel is still to be sent: it would end the turn of this one.
-    private func releasePrompt(_ number: Int) -> Bool {
-        let (isDone, waiter) = lock.withLock { () -> (Bool, CheckedContinuation<Void, Never>?) in
-            isStopInDoubt ? (false, nil) : (true, promptWaiters.removeValue(forKey: number))
+    private func wakePrompts() {
+        promptWaiters.forEach { $0.resume() }
+        promptWaiters.removeAll()
+    }
+
+    // MARK: - Permission requests
+
+    /// Answers the request if the answer is known, and asks the user otherwise.
+    private func decidePermission(_ key: String) {
+        guard let asker = askers.first(where: { $0.request.id == key }), stopTarget == nil || isStopSent else {
+            return   // or until it is known whether the turn of the request is to end
         }
-        waiter?.resume()
-        return isDone
+        if stopTarget != nil, permissionAnswers[key] == nil {
+            remember(key, nil)   // it is, and nobody is asked any more
+        }
+        if let answer = permissionAnswers[key] {
+            release(key, answer)
+        } else if shownPermissionKeys.insert(key).inserted {
+            // What the request says about the call goes onto its card first, so the card has the
+            // input to show while it waits.
+            if let update = asker.update {
+                eventSink.yield(.toolCallUpdate(update))
+            }
+            eventSink.yield(.permissionRequest(asker.request))
+        }
+    }
+
+    /// The chat drops all questions when Stop is pressed. Those of a turn that goes on come back.
+    private func showPermissionsAgain() {
+        for key in askers.map(\.request.id) {
+            shownPermissionKeys.remove(key)
+            decidePermission(key)
+        }
+    }
+
+    /// Kept until the bridge confirms it: the socket may be dead already, and the bridge asks again after a reattach.
+    private func remember(_ key: String, _ optionID: String?) {
+        permissionAnswers.updateValue(optionID, forKey: key)
+        if permissionAnswers.count > Self.permissionAnswerMemory, let other = permissionAnswers.keys.first(where: { $0 != key }) {
+            permissionAnswers.removeValue(forKey: other)
+        }
+    }
+
+    private func release(_ key: String, _ optionID: String?) {
+        for asker in askers where asker.request.id == key {
+            answersToGive += asker.waiters.map { ($0, optionID) }
+        }
+        askers.removeAll { $0.request.id == key }
     }
 
     /// Answers each request that the bridge has not settled as cancelled, as the chat has dropped
@@ -705,9 +871,23 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     /// call in a turn that the user has ended.
     /// The event is for a request that reached the chat only after the Stop: its card has to go too.
     private func endOpenPermissions() {
-        for requestKey in lock.withLock({ shownPermissionKeys }) {
-            answerPermission(requestKey: requestKey, optionID: nil, replacingAnAnswer: true)
-            eventSink.yield(.permissionResolved(requestID: requestKey))
+        for key in shownPermissionKeys {
+            remember(key, nil)
+            release(key, nil)
+            eventSink.yield(.permissionResolved(requestID: key))
+        }
+    }
+
+    /// The user's answer does not replace one that is recorded, as the bridge takes the first: an "allow" from a card that
+    /// reached the chat after the Stop would otherwise undo the cancel, and go out after a reconnect. While it is not known
+    /// whether a Stop ends the turn, an answer is ignored: if the turn goes on, the user is asked again.
+    private func answerPermission(requestKey: String, optionID: String?) {
+        update {
+            guard permissionAnswers[requestKey] == nil, stopTarget == nil || isStopSent else {
+                return
+            }
+            remember(requestKey, optionID)
+            release(requestKey, optionID)
         }
     }
 
@@ -733,44 +913,6 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
         }
     }
 
-    /// `replacingAnAnswer` is for a cancel only. The user's answer does not replace one that is
-    /// recorded, as the bridge takes the first: an "allow" from a card that reached the chat after
-    /// the Stop would otherwise undo the cancel, and go out after a reconnect.
-    private func answerPermission(requestKey: String, optionID: String?, replacingAnAnswer: Bool = false) {
-        // ALWAYS record the answer, even when a waiter exists. The bad case is precisely the one
-        // where it exists: the request arrived, the socket then dropped, and the user taps
-        // Allow. Resuming the waiter writes the result into a dead connection, which the send
-        // path silently discards - so without the record the answer is lost and the user is
-        // asked again after reattach. The record is cleared when the bridge confirms the
-        // resolution, which is the only authoritative "this is settled" signal there is.
-        let waiters: [CheckedContinuation<String?, Never>] = lock.withLock {
-            if !replacingAnAnswer, permissionAnswers[requestKey] != nil {
-                return []   // a recorded answer has no waiters left
-            }
-            permissionAnswers[requestKey] = optionID
-            if permissionAnswers.count > Self.permissionAnswerMemory, let oldest = permissionAnswers.keys.first {
-                permissionAnswers.removeValue(forKey: oldest)
-            }
-            return permissionWaiters.removeValue(forKey: requestKey) ?? []
-        }
-        for waiter in waiters {
-            waiter.resume(returning: optionID)
-        }
-    }
-
-    /// Resumes every parked permission continuation. A continuation that is never resumed is a
-    /// hard runtime error in Swift, so teardown has to drain them rather than drop them.
-    private func drainPermissionWaiters() {
-        let waiters: [CheckedContinuation<String?, Never>] = lock.withLock {
-            let all = permissionWaiters.values.flatMap { $0 }
-            permissionWaiters.removeAll()
-            return all
-        }
-        for waiter in waiters {
-            waiter.resume(returning: nil)
-        }
-    }
-
     // MARK: - Inbound
 
     private func handleBridgeRequest(method: String, params: [String: Any]) async -> [String: Any]? {
@@ -779,42 +921,20 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             return nil
         }
 
-        // Already answered - either while the socket was down, or by this same user before a
-        // re-issue reached us. Settle it without asking again. The record is NOT consumed here:
-        // only the bridge's permission_resolved clears it, so a second re-issue is also settled.
-        let held: String?? = lock.withLock { permissionAnswers[requestKey] }
-        if let held {
-            return Self.permissionOutcome(optionID: held)
-        }
-
-        // Show the gate only the first time this key is seen. The bridge re-issues the same key
-        // to every connection that attaches while it is unanswered, and emitting again would
-        // make the card of the same question begin anew.
-        let alreadyShowing: Bool = lock.withLock {
-            let seen = shownPermissionKeys.contains(requestKey)
-            shownPermissionKeys.insert(requestKey)
-            return seen
-        }
-        if !alreadyShowing {
-            // What the request says about the call goes onto its card first, so the card has the
-            // input to show while it waits.
-            if let update = ACPWire.permissionToolCallUpdate(params["toolCall"] as? [String: Any]) {
-                eventSink.yield(.toolCallUpdate(update))
-            }
-            eventSink.yield(.permissionRequest(Self.parsePermissionRequest(params, requestKey: requestKey)))
-        }
-
+        let request = Self.parsePermissionRequest(params, requestKey: requestKey)
+        let toolCallUpdate = ACPWire.permissionToolCallUpdate(params["toolCall"] as? [String: Any])
         let choice: String? = await withCheckedContinuation { continuation in
-            let answered: String?? = lock.withLock {
-                if let value = permissionAnswers[requestKey] {
-                    return value
+            update {
+                guard !stopped else {
+                    answersToGive.append((continuation, nil))
+                    return
                 }
-                permissionWaiters[requestKey, default: []].append(continuation)
-                return nil
-            }
-            if let answered {
-                // Raced us between the read above and here.
-                continuation.resume(returning: answered)
+                if let index = askers.firstIndex(where: { $0.request.id == requestKey }) {
+                    askers[index].waiters.append(continuation)   // asked again, and the card stays
+                } else {
+                    askers.append(Asker(request: request, update: toolCallUpdate, waiters: [continuation]))
+                }
+                decidePermission(requestKey)
             }
         }
         return Self.permissionOutcome(optionID: choice)
@@ -898,7 +1018,10 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
             quietCheckpointTarget = nil
             return true
         }
-        releasePrompts()
+        update {
+            settleStop()
+            lookForReplayEnd()
+        }
         if quietTargetReached {
             emitCheckpointIfPossible()
         }
@@ -943,21 +1066,24 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
     private func routeUserMessage(_ params: [String: Any], seq: Int) {
         let echoKey = (params["echoKey"] as? String) ?? ""
         let isOurs: Bool = lock.withLock {
-            guard let index = mintedEchoKeys.firstIndex(of: echoKey) else {
-                return false
-            }
-            mintedEchoKeys.remove(at: index)
+            let index = prompts.firstIndex { $0.echoKey == echoKey }
             if let turn = ChatHostValue.wholeNumber(params["turn"]) {
-                learnTurn(turn, of: echoKey)
-                // Of a replayed one the bridge has said whether its turn still runs.
-                if isAttached, seq > attachedSeq, turn > lastEndedTurn {
-                    activeTurn = turn
+                if let index {
+                    prompts[index].turn = turn
+                }
+                lastBegun = (turn, seq)
+                // Of a replayed one the attach has said whether its turn still runs: the end can come later in the replay.
+                if !isAttached || seq > attachedSeq {
+                    turnBegins(turn)
                 }
             }
+            guard let index else {
+                return false
+            }
+            prompts.remove(at: index)
             return true
         }
         if isOurs {
-            settleStop()
             // Our own send; the store already appended it optimistically.
             return
         }
@@ -975,48 +1101,38 @@ final class ACPRemoteTransport: ChatTransport, @unchecked Sendable {
 
     private func routeTurnEnded(_ params: [String: Any], seq: Int) {
         let stopReason = (params["stopReason"] as? String) ?? "end_turn"
-        lock.withLock {
-            if let turn = ChatHostValue.wholeNumber(params["turn"]) {
-                lastEndedTurn = max(lastEndedTurn, turn)
-                if pendingStop?.turn == turn {
-                    pendingStop?.turn = nil
-                    if pendingStop?.echoKey == nil {
-                        pendingStop = nil
-                    }
-                }
-                if let running = activeTurn, turn < running {
-                    return   // the replayed end of an earlier turn
-                }
+        update {
+            let ended = ChatHostValue.wholeNumber(params["turn"]) ?? activeTurn ?? lastEndedTurn
+            lastEndedTurn = max(lastEndedTurn, ended)
+            if let running = activeTurn, running <= ended {   // the replay has the ends of earlier turns
+                activeTurn = nil
             }
-            activeTurn = nil
-        }
-        let open: String? = lock.withLock {
-            let id = openMessageID
+            prompts.removeAll { ($0.turn ?? .max) <= ended }
+            // The terminal messageEnd is what clears the store's streaming flag and its pending
+            // permissions, so it must be emitted for every turn - with an open bubble if there is
+            // one, and against a synthetic id if the turn produced nothing.
+            let id = openMessageID ?? "acpr-turn-\(seq)\(idMark)"
             openMessageID = nil
             openThoughtID = nil
-            return id
+            eventSink.yield(.messageEnd(itemID: id, stopReason: stopReason))
+            if let turn = stopTarget?.turn, turn <= ended {
+                forgetStop()
+            }
         }
-        // The terminal messageEnd is what clears the store's streaming flag and its pending
-        // permissions, so it must be emitted for every turn - with an open bubble if there is
-        // one, and against a synthetic id if the turn produced nothing.
-        eventSink.yield(.messageEnd(itemID: open ?? "acpr-turn-\(seq)\(lock.withLock { idMark })", stopReason: stopReason))
     }
 
     private func routePermissionResolved(_ params: [String: Any]) {
         guard let requestKey = params["requestKey"] as? String else {
             return
         }
-        let waiters: [CheckedContinuation<String?, Never>] = lock.withLock {
-            permissionAnswers.removeValue(forKey: requestKey)
-            shownPermissionKeys.remove(requestKey)
-            return permissionWaiters.removeValue(forKey: requestKey) ?? []
-        }
         // Somebody else settled it (another device, or the bridge's timeout). Unpark every
         // request handler still waiting on this key, and clear the gate in the store.
-        for waiter in waiters {
-            waiter.resume(returning: nil)
+        update {
+            permissionAnswers.removeValue(forKey: requestKey)
+            shownPermissionKeys.remove(requestKey)
+            release(requestKey, nil)
+            eventSink.yield(.permissionResolved(requestID: requestKey))
         }
-        eventSink.yield(.permissionResolved(requestID: requestKey))
         if (params["outcome"] as? String) == "timeout" {
             eventSink.yield(.system(text: "The permission request timed out and was declined"))
         }

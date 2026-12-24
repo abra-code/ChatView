@@ -1119,7 +1119,7 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         onReturn(try XCTUnwrap(params?["echoKey"] as? String))
         if stopFirst {
             await transport.send(.cancel)
-            XCTAssertEqual(first.frames(method: "session/cancel").count, 1)
+            XCTAssertTrue(first.frames(method: "session/cancel").isEmpty, "it is not known which turn runs")
         }
         first.dropConnection()
         if !stopFirst {
@@ -1246,7 +1246,7 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         collector.waitFor("the next prompt") { !second.frames(method: "session/prompt").isEmpty }
         XCTAssertEqual(second.sentFrames.compactMap { $0["method"] as? String }.suffix(2),
                        ["session/cancel", "session/prompt"])
-        XCTAssertFalse(collector.log.contains { $0.hasPrefix("error:true:Stopped") })
+        XCTAssertFalse(collector.log.contains { $0.hasPrefix("end:acpr-prompt-") })
         await transport.stop()
     }
 
@@ -1278,8 +1278,9 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 100_000_000)
         await transport.send(.cancel)
         collector.waitFor("the prompt that is not sent") {   // before the turn ends
-            collector.log.contains { $0.hasPrefix("error:true:Stopped before it was sent") }
+            collector.log.contains { $0.hasPrefix("end:acpr-prompt-") && $0.hasSuffix(":cancelled") }
         }
+        XCTAssertEqual(second.frames(method: "session/cancel").count, 1)
         let ended = turnEnded(1, seq: 2)
         second.deliver(["jsonrpc": "2.0", "method": ended.method, "params": ended.params])
         try? await Task.sleep(nanoseconds: 100_000_000)
@@ -1304,12 +1305,202 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         await transport.send(.cancel)
         let ended = turnEnded(1, seq: 1)
         second.deliver(["jsonrpc": "2.0", "method": ended.method, "params": ended.params])
-        collector.waitFor("the prompt that is not sent") {
-            collector.log.contains { $0.hasPrefix("error:true:Stopped before it was sent") }
+        collector.waitFor("the end of both prompts") {   // the replay did not have the first one
+            collector.log.filter { $0.hasPrefix("end:acpr-prompt-") && $0.hasSuffix(":cancelled") }.count == 2
         }
         try? await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertEqual(second.frames(method: "session/cancel").count, 1)
+        XCTAssertTrue(second.frames(method: "session/cancel").isEmpty)
         XCTAssertTrue(second.frames(method: "session/prompt").isEmpty)
+        await transport.stop()
+    }
+
+    // MARK: Stop while other turns can run
+
+    /// A bridge that leaves the answers to the prompts to the test.
+    private func connectWithoutAnswers() async throws
+        -> (transport: ACPRemoteTransport, socket: ScriptedSocket, collector: EventCollector) {
+        let (transport, factory, collector) = try makeTransport(bridge: ScriptedBridge(), configure: { _, socket in
+            let answer = socket.onSend
+            socket.onSend = { socket, message in
+                if message["method"] as? String != "session/prompt" {
+                    answer?(socket, message)
+                }
+            }
+        })
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        return (transport, try XCTUnwrap(factory.socket(0)), collector)
+    }
+
+    /// Returns the echo key.
+    private func sendPrompt(_ transport: ACPRemoteTransport, _ socket: ScriptedSocket,
+                            _ collector: EventCollector) throws -> String {
+        let count = socket.frames(method: "session/prompt").count + 1
+        Task { await transport.send(.prompt(text: "go")) }
+        collector.waitFor("the prompt") { socket.frames(method: "session/prompt").count == count }
+        let params = socket.frames(method: "session/prompt").last?["params"] as? [String: Any]
+        return try XCTUnwrap(params?["echoKey"] as? String)
+    }
+
+    /// To the last prompt. Without a turn it is a refusal.
+    private func answerPrompt(_ socket: ScriptedSocket, turn: Int?) {
+        let id = socket.frames(method: "session/prompt").last?["id"] ?? 0
+        if let turn {
+            socket.deliver(["jsonrpc": "2.0", "id": id, "result": ["turn": turn]])
+        } else {
+            socket.deliver(["jsonrpc": "2.0", "id": id, "error": ["code": -32003, "message": "a turn is running"]])
+        }
+    }
+
+    private func deliver(_ message: (method: String, params: [String: Any]), to socket: ScriptedSocket) {
+        socket.deliver(["jsonrpc": "2.0", "method": message.method, "params": message.params])
+    }
+
+    private func ask(_ socket: ScriptedSocket) {
+        socket.deliver(["jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": [
+            "sessionId": "sess-1", "requestKey": "perm-1", "toolCall": ["toolCallId": "c", "title": "t"],
+            "options": [["optionId": "allow", "name": "Allow", "kind": "allow_once"]],
+        ]])
+    }
+
+    /// Enough for a message that should not come.
+    private func pause() async {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+
+    func testStopWaitsForTheTurnOfItsPrompt() async throws {
+        for isAnswer in [true, false] {
+            let (transport, socket, collector) = try await connectWithoutAnswers()
+            deliver(userMessage("another device", turn: 4, seq: 1), to: socket)
+            let echoKey = try sendPrompt(transport, socket, collector)
+            await transport.send(.cancel)
+            deliver(turnEnded(4, seq: 2), to: socket)
+            await pause()
+            XCTAssertTrue(socket.frames(method: "session/cancel").isEmpty, "the end of another turn says nothing")
+
+            if isAnswer {
+                answerPrompt(socket, turn: 5)
+            } else {
+                deliver(userMessage(echoKey, turn: 5, seq: 3), to: socket)
+            }
+            collector.waitFor("the cancel") { !socket.frames(method: "session/cancel").isEmpty }
+            if isAnswer {
+                deliver(userMessage(echoKey, turn: 5, seq: 3), to: socket)
+            } else {
+                answerPrompt(socket, turn: 5)
+            }
+            await transport.send(.cancel)   // the user is impatient
+            await pause()
+            XCTAssertEqual(socket.frames(method: "session/cancel").count, 1, "a second one can end the next turn")
+            await transport.stop()
+        }
+    }
+
+    func testStopOfARefusedPromptIsDropped() async throws {
+        let (transport, socket, collector) = try await connectWithoutAnswers()
+        _ = try sendPrompt(transport, socket, collector)
+        await transport.send(.cancel)
+        answerPrompt(socket, turn: nil)
+        collector.waitFor("the error") { collector.log.contains("error:true:a turn is running") }
+        _ = try sendPrompt(transport, socket, collector)
+        answerPrompt(socket, turn: 1)
+        await pause()
+        XCTAssertTrue(socket.frames(method: "session/cancel").isEmpty)
+        await transport.stop()
+    }
+
+    func testStopOfARefusedPromptLeavesTheQuestionOfAnotherTurn() async throws {
+        let (transport, socket, collector) = try await connectWithoutAnswers()
+        deliver(userMessage("another device", turn: 3, seq: 1), to: socket)
+        ask(socket)
+        collector.waitFor("the question") { collector.log.contains("perm:perm-1") }
+        _ = try sendPrompt(transport, socket, collector)
+        await transport.send(.cancel)
+        await transport.send(.permissionResponse(requestID: "perm-1", optionID: "allow"))
+        await pause()
+        XCTAssertTrue(socket.sentFrames.allSatisfy { $0["result"] == nil }, "the turn may be the stopped one")
+
+        answerPrompt(socket, turn: nil)
+        collector.waitFor("the question again") { collector.log.filter { $0 == "perm:perm-1" }.count == 2 }
+        XCTAssertTrue(socket.frames(method: "session/cancel").isEmpty)
+        await transport.send(.permissionResponse(requestID: "perm-1", optionID: "allow"))
+        collector.waitFor("the answer") { socket.sentFrames.contains { $0["result"] != nil } }
+        let result = socket.sentFrames.last?["result"] as? [String: Any]
+        XCTAssertEqual((result?["outcome"] as? [String: Any])?["optionId"] as? String, "allow")
+        await transport.stop()
+    }
+
+    func testAQuestionOfAStoppedTurnIsNotShown() async throws {
+        let (transport, socket, collector) = try await connectWithoutAnswers()
+        _ = try sendPrompt(transport, socket, collector)
+        await transport.send(.cancel)
+        ask(socket)
+        await pause()
+        XCTAssertTrue(socket.sentFrames.allSatisfy { $0["result"] == nil })
+        answerPrompt(socket, turn: 1)
+        collector.waitFor("the answer") { socket.sentFrames.contains { $0["result"] != nil } }
+        XCTAssertEqual(socket.sentFrames.suffix(2).first?["method"] as? String, "session/cancel", "the cancel goes first")
+        let result = socket.sentFrames.last?["result"] as? [String: Any]
+        XCTAssertEqual((result?["outcome"] as? [String: Any])?["outcome"] as? String, "cancelled")
+        XCTAssertFalse(collector.log.contains("perm:perm-1"))
+        await transport.stop()
+    }
+
+    /// The Stop of the turn that runs is followed by one for a prompt, which the bridge then refuses.
+    func testTheStopBeforeCountsAgain() async throws {
+        let (transport, socket, collector) = try await connectWithoutAnswers()
+        transport.longestStopWait = 0.1
+        deliver(userMessage("another device", turn: 3, seq: 1), to: socket)
+        await transport.send(.cancel)
+        XCTAssertEqual(socket.frames(method: "session/cancel").count, 1)
+        _ = try sendPrompt(transport, socket, collector)
+        await transport.send(.cancel)
+        await pause()
+        XCTAssertEqual(socket.frames(method: "session/cancel").count, 1)
+        answerPrompt(socket, turn: nil)
+        collector.waitFor("the cancel of turn 3") { socket.frames(method: "session/cancel").count == 2 }
+        await transport.stop()
+    }
+
+    func testPromptsThatWaitGoOutInOrderOrNotAtAll() async throws {
+        for isStopped in [false, true] {
+            let (transport, socket, collector) = try await connectWithoutAnswers()
+            deliver(userMessage("another device", turn: 1, seq: 1), to: socket)
+            await transport.send(.cancel)
+            let texts = (1...20).map { "prompt \($0)" }
+            for text in texts {
+                Task { await transport.send(.prompt(text: text)) }
+                try? await Task.sleep(nanoseconds: 20_000_000)   // so that they are written in this order
+            }
+            XCTAssertTrue(socket.frames(method: "session/prompt").isEmpty)
+            if isStopped {
+                await transport.send(.cancel)
+            }
+            deliver(turnEnded(1, seq: 2), to: socket)
+            await pause()
+            let sent = socket.frames(method: "session/prompt").compactMap { frame in
+                (((frame["params"] as? [String: Any])?["prompt"] as? [[String: Any]])?.first)?["text"] as? String
+            }
+            XCTAssertEqual(sent, isStopped ? [] : texts)
+            XCTAssertEqual(collector.log.filter { $0.hasPrefix("end:acpr-prompt-") }.count, isStopped ? texts.count : 0)
+            XCTAssertEqual(socket.frames(method: "session/cancel").count, 1)
+            await transport.stop()
+        }
+    }
+
+    /// The cancel can be lost with the connection.
+    func testASentStopIsSentAgainAfterAReconnect() async throws {
+        let bridge = ScriptedBridge()
+        let (transport, factory, collector) = try makeTransport(bridge: bridge)
+        await transport.start()
+        collector.waitFor("connected") { collector.log.contains("state:connected") }
+        let first = try XCTUnwrap(factory.socket(0))
+        await transport.send(.prompt(text: "go"))
+        await transport.send(.cancel)
+        XCTAssertEqual(first.frames(method: "session/cancel").count, 1)
+        bridge.activeTurnAtAttach = 1
+        first.dropConnection()
+        collector.waitFor("the cancel", timeout: 5) { factory.socket(1)?.frames(method: "session/cancel").count == 1 }
         await transport.stop()
     }
 
@@ -1438,6 +1629,7 @@ final class ChatACPRemoteTransportTests: XCTestCase {
         guard let socket = factory.socket(0) else {
             return XCTFail("no socket")
         }
+        await transport.send(.prompt(text: "go"))
         for (id, key) in [(900, "perm-1"), (901, "perm-2")] {
             socket.deliver(["jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": [
                 "sessionId": "sess-1", "requestKey": key, "toolCall": ["toolCallId": "c", "title": "t"],

@@ -60,6 +60,8 @@ protocol ACPRemoteSocketFactory: Sendable {
 struct ACPRemoteError: Error, CustomStringConvertible {
     let code: Int?
     let message: String
+    /// The message has never gone out, as opposed to one whose answer is missing.
+    var isNotSent = false
 
     /// The bridge uses this code also for what the agent reports, when nobody has signed in to it.
     static let tokenRefusedCode = -32000
@@ -230,7 +232,9 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
 
     // MARK: - Outbound
 
-    func request(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+    /// `onSent` is called when the message has been handed to the socket. It is not called on a closed connection.
+    func request(_ method: String, _ params: [String: Any],
+                 onSent: () -> Void = {}) async throws -> [String: Any] {
         let requestID: Int = try lock.withLock {
             if closed {
                 throw ACPRemoteError(code: nil, message: "not connected to the agent bridge")
@@ -259,6 +263,7 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
                let waiting = lock.withLock({ pending.removeValue(forKey: requestID) }) {
                 waiting.resume(throwing: failure)
             }
+            onSent()
         }
     }
 
@@ -272,13 +277,13 @@ final class ACPRemoteConnection: @unchecked Sendable, ACPRemoteSocketDelegate {
         guard let data = ChatHostValue.json(object),
               let text = String(data: data, encoding: .utf8) else {
             logger.log("acp-remote: refusing to send an unserializable message", .error)
-            return ACPRemoteError(code: nil, message: "The message cannot be written as JSON")
+            return ACPRemoteError(code: nil, message: "The message cannot be written as JSON", isNotSent: true)
         }
         // The bridge would close the connection over it, and the socket's error does not say why.
         guard data.count <= ACPBridgeProtocol.maximumMessageSize else {
             logger.log("acp-remote: refusing to send a message of \(data.count) bytes", .error)
             return ACPRemoteError(code: nil, message:
-                "The message is too long to send. The limit is \(ACPBridgeProtocol.maximumMessageText).")
+                "The message is too long to send. The limit is \(ACPBridgeProtocol.maximumMessageText).", isNotSent: true)
         }
         let socket: (any ACPRemoteSocket)? = lock.withLock { closed ? nil : self.socket }
         socket?.sendText(text)

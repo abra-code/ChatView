@@ -41,8 +41,16 @@ import okio.utf8Size
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** A JSON-RPC error returned by the bridge, or a connection failure. */
-class AcpRemoteError(val code: Int?, override val message: String) : Exception(message) {
+/**
+ * A JSON-RPC error returned by the bridge, or a connection failure.
+ *
+ * @property isNotSent The message has never gone out, as opposed to one whose answer is missing.
+ */
+class AcpRemoteError(
+    val code: Int?,
+    override val message: String,
+    val isNotSent: Boolean = false,
+) : Exception(message) {
     override fun toString(): String = if (code != null) "$message (code $code)" else message
 
     internal companion object {
@@ -213,7 +221,8 @@ class AcpRemoteConnection(
 
     // MARK: - Outbound
 
-    suspend fun request(method: String, params: JsonObject): JsonObject {
+    /** [onSent] is called when the message has been handed to the socket. It is not called on a closed connection. */
+    suspend fun request(method: String, params: JsonObject, onSent: () -> Unit = {}): JsonObject {
         val requestID = synchronized(lock) {
             if (closed) {
                 throw AcpRemoteError(null, "not connected to the agent bridge")
@@ -249,6 +258,7 @@ class AcpRemoteConnection(
             if (failure != null && synchronized(lock) { pending.remove(requestID) } != null) {
                 continuation.resumeWithException(failure)
             }
+            onSent()
         }
     }
 
@@ -266,13 +276,14 @@ class AcpRemoteConnection(
     private fun send(message: JsonObject): AcpRemoteError? {
         val text = runCatching { Json.encodeToString(JsonObject.serializer(), message) }.getOrElse {
             logger.log("acp-remote: refusing to send an unserializable message", ChatLogLevel.ERROR)
-            return AcpRemoteError(null, "The message cannot be written as JSON")
+            return AcpRemoteError(null, "The message cannot be written as JSON", isNotSent = true)
         }
         // The bridge, or OkHttp before it, would close the connection over it, and the error does not say why.
         val size = text.utf8Size()
         if (size > MAXIMUM_MESSAGE_SIZE) {
             logger.log("acp-remote: refusing to send a message of $size bytes", ChatLogLevel.ERROR)
-            return AcpRemoteError(null, "The message is too long to send. The limit is ${MAXIMUM_MESSAGE_SIZE / (1024 * 1024)} MB.")
+            val limit = "${MAXIMUM_MESSAGE_SIZE / (1024 * 1024)} MB"
+            return AcpRemoteError(null, "The message is too long to send. The limit is $limit.", isNotSent = true)
         }
         val socket = synchronized(lock) { if (closed) null else socket }
         socket?.send(text)
