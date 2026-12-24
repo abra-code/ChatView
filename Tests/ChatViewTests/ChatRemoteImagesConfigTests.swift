@@ -68,4 +68,31 @@ final class ChatRemoteImagesConfigTests: XCTestCase {
     func testTheMemberwiseInitializerTakesIt() {
         XCTAssertEqual(ChatConfiguration(remoteImages: .onClick).remoteImages, .onClick)
     }
+
+    // Local pictures follow the setting too, and a host can refuse single files.
+
+    private let local = URL(string: "file:///tmp/a.png")!
+    private let remote = URL(string: "https://example.test/a.png")!
+    private let data = URL(string: "data:image/png;base64,AAAA")!
+
+    @MainActor
+    func testLocalPicturesFollowTheSettingWithoutARuleOfTheHost() {
+        for setting in [ChatConfiguration.RemoteImages.automatic, .onClick, .never] {
+            let policy = ChatPicturePolicy(remoteImages: setting)
+            XCTAssertEqual(policy.mode(for: local), setting.richText)
+            XCTAssertEqual(policy.mode(for: remote), setting.richText)
+            XCTAssertEqual(policy.mode(for: data), .automatic, "a data: picture always shows")
+        }
+    }
+
+    @MainActor
+    func testTheHostCanRefuseAFileButNotAllowMoreThanTheSetting() {
+        var asked: [URL] = []
+        let refusing = ChatPicturePolicy(remoteImages: .automatic) { asked.append($0); return false }
+        XCTAssertEqual(refusing.mode(for: local), .never)
+        XCTAssertEqual(refusing.mode(for: remote), .automatic)
+        XCTAssertEqual(asked, [local], "asked about local files only")
+        XCTAssertEqual(ChatPicturePolicy(remoteImages: .onClick) { _ in true }.mode(for: local), .onClick)
+        XCTAssertEqual(ChatPicturePolicy(remoteImages: .never) { _ in true }.mode(for: local), .never)
+    }
 }

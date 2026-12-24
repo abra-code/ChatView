@@ -96,6 +96,10 @@ internal val ELLIPSIS = String(Character.toChars(0x2026))
  * and a Send button that swaps to Stop while a turn is in flight, with reply / edit banners driven by the row menu.
  *
  * With [enabled] false nothing can be pressed or written, and no link opens; one can still scroll and select.
+ *
+ * [allowsLocalImage] is asked before a picture from a local file is shown, wherever the conversation names one. Without it
+ * none is refused. Either way such a picture loads when the configuration's `remoteImages` says so.
+ * It gets `content:` addresses of picture messages too. Pass the same function each time, such as a remembered one.
  */
 // The store is `remember`ed with NO keys, deliberately: it owns the transport, the transcript, and the host-event
 // sink for the element's whole lifetime, and re-creating it on an argument change would drop a live session. The
@@ -111,7 +115,11 @@ fun ChatView(
     hostEvents: ChatHostEventSink? = null,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-) = CompositionLocalProvider(LocalChatEnabled provides enabled) {
+    allowsLocalImage: ((url: String) -> Boolean)? = null,
+) = CompositionLocalProvider(
+    LocalChatEnabled provides enabled,
+    LocalChatPictures provides ChatPicturePolicy(configuration.remoteImages, allowsLocalImage),
+) {
     // A composition-scoped launcher for the view's OWN scroll animations (jump pill, reply-jump). The STORE is given
     // its own default scope (SupervisorJob + Main.immediate), NOT this one: teardown()'s `transport.stop()` launches
     // on the store scope and must survive the view leaving composition - a rememberCoroutineScope would be cancelled

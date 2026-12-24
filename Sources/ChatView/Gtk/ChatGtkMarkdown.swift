@@ -14,7 +14,7 @@ import RichText
 @MainActor
 final class ChatGtkMarkdown {
     private let box: UnsafeMutablePointer<GtkBox>
-    private let remoteImages: RichTextRemoteImages
+    private let pictures: ChatPicturePolicy
     private let allowsLink: @MainActor (URL) -> Bool
     /// The text, once there is some.
     private(set) var body: RichTextGtkView?
@@ -26,7 +26,7 @@ final class ChatGtkMarkdown {
     /// Puts what it shows into `box`.
     init(in box: UnsafeMutablePointer<GtkBox>, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
         self.box = box
-        remoteImages = look.remoteImages.richText
+        pictures = look.pictures
         self.allowsLink = allowsLink
     }
 
@@ -76,7 +76,7 @@ final class ChatGtkMarkdown {
             body.showInChat(document)
             return
         }
-        let made = RichTextGtkView.inChat(document, remoteImages: remoteImages, allowsLink: allowsLink)
+        let made = RichTextGtkView.inChat(document, pictures: pictures, allowsLink: allowsLink)
         gtk_box_append(box, UnsafeMutablePointer<GtkWidget>(made.widget))
         body = made
     }
@@ -85,9 +85,10 @@ final class ChatGtkMarkdown {
 extension RichTextGtkView {
     /// A view that asks before it opens a link, and has no space below its last line.
     static func inChat(_ document: RichTextDocument, theme: RichTextTheme = .default,
-                       remoteImages: RichTextRemoteImages = .automatic,
+                       pictures: ChatPicturePolicy,
                        allowsLink: @escaping @MainActor (URL) -> Bool) -> RichTextGtkView {
-        let made = RichTextGtkView(document: document, theme: theme, remoteImages: remoteImages)
+        let made = RichTextGtkView(document: document, theme: theme, remoteImages: pictures.remoteImages.richText,
+                                   localImages: { pictures.mode(for: $0) })
         let open = made.openLink
         made.openLink = { url, view in
             if allowsLink(url) {

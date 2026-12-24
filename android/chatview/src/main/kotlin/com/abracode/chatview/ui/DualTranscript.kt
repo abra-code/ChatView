@@ -73,7 +73,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.abracode.asyncimagecache.CachedImage
 import com.abracode.asyncimagecache.ContentMode
+import com.abracode.asyncimagecache.ImageStore
 import com.abracode.chatview.ChatConfiguration
 import com.abracode.chatview.ChatFile
 import com.abracode.chatview.ChatItem
@@ -359,6 +359,7 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
                 onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                 remoteImages = actions.config.remoteImages.richText,
                 linksEnabled = LocalChatEnabled.current,
+                localImages = LocalChatPictures.current::mode,
             )
         }
         MessageContextMenu(actions.isMenuOpen(msg.id), onDismiss = { actions.openMenu(null) }, msg, ctx.isSelf, actions)
@@ -579,7 +580,6 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
         },
     ) {
         val frameMax = minOf(actions.maxBubbleWidth, 280.dp)
-        val intrinsic = photo.image.pixelSize?.let { Size(it.width.toFloat(), it.height.toFloat()) }
         val hasMenu = actions.canReact || actions.canReply
         var menuOpen by remember { mutableStateOf(false) }
         CloseWhenDisabled { menuOpen = false }
@@ -596,15 +596,10 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
                     },
                 ),
         ) {
-            CachedImage(
-                url = photo.image.url,
-                modifier = Modifier.widthIn(max = frameMax),
-                intrinsicSize = intrinsic,
-                cornerRadius = 12.dp,
-                contentMode = ContentMode.Fill,
-                maxPixelWidth = actions.maxBubbleWidth.value * 3f,
-                // The alt text stays the picture's own label: the caption is its own accessible element under it.
-                contentDescription = photo.image.alt.ifEmpty { "Image" },
+            // The alt text stays the picture's own label: the caption is its own accessible element under it.
+            ChatPicture(
+                photo.image, 12.dp, actions.maxBubbleWidth.value * 3f, Modifier.widthIn(max = frameMax),
+                onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
             )
             if (caption != null) {
                 Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
@@ -614,6 +609,7 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
                         onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                         remoteImages = actions.config.remoteImages.richText,
                         linksEnabled = LocalChatEnabled.current,
+                        localImages = LocalChatPictures.current::mode,
                     )
                 }
             }
@@ -673,6 +669,7 @@ private fun DualFileRow(ctx: DualRowContext, actions: DualRowActions, file: Chat
                     onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                     remoteImages = actions.config.remoteImages.richText,
                     linksEnabled = LocalChatEnabled.current,
+                    localImages = LocalChatPictures.current::mode,
                 )
             }
             if (hasMenu) {
@@ -884,6 +881,7 @@ private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, remoteI
                         onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                         remoteImages = remoteImages,
                         linksEnabled = LocalChatEnabled.current,
+                        localImages = LocalChatPictures.current::mode,
                     )
                 }
             }
@@ -1021,6 +1019,7 @@ private fun ToolCallDetail(
                 onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                 remoteImages = remoteImages,
                 linksEnabled = LocalChatEnabled.current,
+                localImages = LocalChatPictures.current::mode,
             )
         }
         val diff = call.diff
@@ -1112,7 +1111,8 @@ private fun ToolStatusIndicator(status: ToolCallModel.Status) {
 
 @Composable
 internal fun AvatarView(name: String?, url: String?, size: androidx.compose.ui.unit.Dp) {
-    if (!url.isNullOrEmpty()) {
+    // The picture shows only where pictures load at once: nobody would tap so small a thing.
+    if (!url.isNullOrEmpty() && LocalChatPictures.current.showsAtOnce(url, ImageStore.shared(LocalContext.current))) {
         CachedImage(
             url = url,
             modifier = Modifier.size(size).clip(CircleShape),

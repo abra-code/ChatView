@@ -388,7 +388,7 @@ final class ChatGtkToolCard {
         let caption = [ChatGtkStyle.caption, ChatGtkStyle.secondary]
         switch part {
         case .markdown:
-            let text = RichTextGtkView.inChat(part.document!, remoteImages: look.remoteImages.richText, allowsLink: allowsLink)
+            let text = RichTextGtkView.inChat(part.document!, pictures: look.pictures, allowsLink: allowsLink)
             return ShownPart(part: part, widget: UnsafeMutablePointer<GtkWidget>(text.widget), text: text)
         case .changes(let path):
             let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)!
@@ -400,7 +400,7 @@ final class ChatGtkToolCard {
             gtk_box_append(box.cast(to: GtkBox.self), label(title, classes: caption))
             // No space below the block: that is the box's.
             let theme = RichTextTheme(blockSpacing: 2, syntaxHighlighting: false)
-            let text = RichTextGtkView.inChat(part.document!, theme: theme, allowsLink: allowsLink)
+            let text = RichTextGtkView.inChat(part.document!, theme: theme, pictures: look.pictures, allowsLink: allowsLink)
             let code = UnsafeMutablePointer<GtkWidget>(text.widget)
             gtk_widget_add_css_class(code, ChatGtkStyle.caption)
             code.setAccessibleLabel(title)
