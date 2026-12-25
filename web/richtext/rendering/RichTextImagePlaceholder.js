@@ -1,6 +1,6 @@
 // What an image's placeholder says before its pixels show, the same on every renderer: the alt text while loading
-// or after a failure, and for a remote image held by RichTextRemoteImages, the alt text over a line naming the host
-// a click would contact.
+// or after a failure, and for an image held by RichTextRemoteImages, the alt text over a line naming the host a click
+// would contact, or saying that the image is a local file.
 // A port of Sources/RichText/Rendering/RichTextImagePlaceholder.swift (Kotlin: RichTextRemoteImages.kt).
 //
 // The host is the one the browser would contact, from its URL parser: lower case, without the port or the user
@@ -8,13 +8,15 @@
 // "apple.com" cannot pass for the real domain. (Swift and Kotlin show such a host as percent escapes instead.) A
 // URL the parser refuses, such as a host with an escaped "/", names no host; the browser would not load it either.
 
+import { isLocalImage } from "../RichTextURLPolicy.js";
+
 /** Why an image that is not loaded is not being fetched (see RichTextRemoteImages). */
 export const RichTextImageHold = Object.freeze({
     /** Not held: loading, failed, or about to load. */
     none: "none",
-    /** A remote image under on-click: fetched when the user clicks (taps) its placeholder. */
+    /** An image under on-click: fetched when the user clicks (taps) its placeholder. */
     awaitingClick: "awaitingClick",
-    /** A remote image under never. */
+    /** An image under never. */
     off: "off",
 });
 
@@ -39,11 +41,12 @@ export function imageHost(url) {
 export function imagePlaceholderLabel(alt, url, failed, hold, action) {
     const text = typeof alt === "string" ? alt : "";
     const host = imageHost(url) ?? "the web";
+    const isLocal = isLocalImage(url);
     switch (hold) {
         case RichTextImageHold.awaitingClick:
-            return `${text.length === 0 ? "Image" : text}\n${action} to load from ${host}`;
+            return `${text.length === 0 ? "Image" : text}\n${action} to load ${isLocal ? "the local file" : `from ${host}`}`;
         case RichTextImageHold.off:
-            return `${text.length === 0 ? "Image" : text}\nNot loaded from ${host}: remote images are off`;
+            return `${text.length === 0 ? "Image" : text}\n${isLocal ? "Not loaded: a local file" : `Not loaded from ${host}: remote images are off`}`;
         default:
             if (failed) {
                 return text.length === 0 ? "image unavailable" : `${text} (unavailable)`;

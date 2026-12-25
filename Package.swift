@@ -71,8 +71,9 @@ let package = Package(
         .library(name: "ChatView", targets: ["ChatView"]),
     ] + transportProducts,
     dependencies: [
-        // The Markdown parser and the search engine. 0.6.5 adds the rule for local images.
-        .package(url: "https://github.com/abra-code/RichText", from: "0.6.5"),
+        // The Markdown parser and the search engine. 0.6.5 adds the rule for local images, and
+        // with 0.6.6 a refused one does not show from the image cache either.
+        .package(url: "https://github.com/abra-code/RichText", from: "0.6.6"),
     ],
     targets: [
         .target(
@@ -126,7 +127,8 @@ let package = Package(
         // transcript find is built on; a host that stays below it has no ChatSearch and no find bar.
         // 0.2.4 adds remoteImages, which ChatConfiguration.remoteImages hands to every RichText it renders.
         // 0.6.3 adds RichTextDocument.renderedText, the text ChatSearch searches.
-        .package(url: "https://github.com/abra-code/RichText", from: "0.6.5"),          // renders message Markdown
+        // With 0.6.6 a refused local image does not show from the image cache either.
+        .package(url: "https://github.com/abra-code/RichText", from: "0.6.6"),          // renders message Markdown
         // DO NOT COMMIT: local path dependency so an unreleased RichText can be built
         // .package(path: "../RichText"),
         .package(url: "https://github.com/abra-code/DiffView", from: "0.1.0"),          // renders tool-card diffs

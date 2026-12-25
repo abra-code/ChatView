@@ -9,14 +9,14 @@
 //   a button naming the host a click would contact ("Click to load from charts.example", "Tap" on a touch screen);
 //   never holds it with "Not loaded from charts.example: remote images are off". A present but unknown mode counts
 //   as onClick (fail closed), as on Apple. data: images always show; a file: image loads only where the page may
-//   read it (the browser refuses it on a web page, so it fails).
+//   read it (the browser refuses it on a web page, so it fails), and follows `localImages` where there is one.
 // - Every image gets referrerpolicy="no-referrer" and decoding="async". The URL loaded is the href of the parsed
 //   URL, so the scheme the policy checked is the scheme the browser acts on.
 //
 // Use: renderDocument(blocks, { document, makeImage: createImageMaker({ remoteImages }) }). One maker keeps the
 // images clicked under onClick, so a document drawn again with the same maker shows them without a second click.
 
-import { allowsImage, isRemoteImage, RichTextRemoteImages } from "../RichTextURLPolicy.js";
+import { allowsImage, isLocalImage, isRemoteImage, RichTextRemoteImages } from "../RichTextURLPolicy.js";
 import { imagePlaceholderLabel, RichTextImageHold } from "./RichTextImagePlaceholder.js";
 
 /** The widest an image in a table cell is shown, in CSS pixels (RichTextImageLoading.tableCellMaxWidth). */
@@ -31,22 +31,34 @@ export function remoteImagesMode(mode) {
 }
 
 /**
- * A makeImage callback for renderDocument. Options: remoteImages (a RichTextRemoteImages value), onChange (called
- * after an image loads, fails, or is released by a click, since the layout of the document changed).
+ * A makeImage callback for renderDocument. Options: remoteImages (a RichTextRemoteImages value), localImages (called
+ * with the address of each file: image, it returns the value for that one; without it they load at once), onChange
+ * (called after an image loads, fails, or is released by a click, since the layout of the document changed).
+ * A localImages that throws, or returns no RichTextRemoteImages value, counts as onClick.
  */
 export function createImageMaker(options = {}) {
     const mode = remoteImagesMode(options.remoteImages);
+    const localImages = typeof options.localImages === "function" ? options.localImages : null;
+    const modeOf = (href) => {
+        if (isRemoteImage(href)) return mode;
+        if (localImages === null || !isLocalImage(href)) return RichTextRemoteImages.automatic;
+        try {
+            return remoteImagesMode(localImages(href) ?? RichTextRemoteImages.onClick);
+        } catch {
+            return RichTextRemoteImages.onClick;
+        }
+    };
     const onChange = typeof options.onChange === "function" ? options.onChange : null;
     // The hrefs released by a click, and the views still held, by href: one click releases every copy of an image,
     // as on Apple the loaded image is then cached and shows in every mode. The views are held weakly: a drawn view
     // stays alive through its frame, and a copy from an earlier drawing goes with its frame, so a document drawn
     // again and again without a click (streamed Markdown) does not keep every earlier copy.
     const state = { clicked: new Set(), held: new Map() };
-    return (image) => new ImageView(image, mode, state, onChange).frame;
+    return (image) => new ImageView(image, modeOf, state, onChange).frame;
 }
 
 class ImageView {
-    constructor(image, mode, state, onChange) {
+    constructor(image, modeOf, state, onChange) {
         this.doc = image.document;
         this.alt = typeof image.alt === "string" ? image.alt : "";
         this.raw = typeof image.url === "string" ? image.url : "";
@@ -58,10 +70,10 @@ class ImageView {
             return;
         }
         this.href = new URL(this.raw).href;
-        const remote = isRemoteImage(this.href);
-        if (remote && mode === RichTextRemoteImages.never) {
+        const mode = modeOf(this.href);
+        if (mode === RichTextRemoteImages.never) {
             this.showPlaceholder(RichTextImageHold.off, false);
-        } else if (remote && mode === RichTextRemoteImages.onClick && !state.clicked.has(this.href)) {
+        } else if (mode === RichTextRemoteImages.onClick && !state.clicked.has(this.href)) {
             const live = [...(state.held.get(this.href) ?? [])].filter((ref) => ref.deref() !== undefined);
             state.held.set(this.href, new Set([...live, new WeakRef(this)]));
             this.showPlaceholder(RichTextImageHold.awaitingClick, false, () => {

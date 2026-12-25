@@ -69,10 +69,17 @@ export function isRemoteImage(string) {
     return scheme !== "data" && scheme !== "file";
 }
 
+/** Whether an image URL (a string or a URL) names a file (file:), which the localImages of an image maker governs. */
+export function isLocalImage(url) {
+    const parsed = parseAbsolute(url instanceof URL ? url.href : url);
+    return parsed !== null && schemeOf(parsed) === "file";
+}
+
 export const RichTextURLPolicy = Object.freeze({
     allowedLinkSchemes,
     allowedImageSchemes,
     allowedLink,
     allowsImage,
     isRemoteImage,
+    isLocalImage,
 });
