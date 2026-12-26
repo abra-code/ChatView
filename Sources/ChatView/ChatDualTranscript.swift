@@ -24,18 +24,6 @@ import AppKit
 import UIKit
 #endif
 
-/// One transcript item reduced to what a dual row renders: the resolved sender identity, the
-/// parsed timestamp, self-authorship, and the run/day placement from ChatTranscriptLayout.
-struct DualRowContext: Identifiable {
-    let id: String
-    let item: ChatItem
-    let info: ChatTranscriptLayout.Info
-    let isSelf: Bool
-    let senderName: String?
-    let avatarURL: String?
-    let timestamp: Date?
-}
-
 /// The message affordances the transcript offers, each already gated (features AND capabilities) by
 /// the caller, plus the closures that run them. Copy is always available (ungated); the gated flags
 /// drive whether Reply / Edit / Delete / React appear.
@@ -186,7 +174,7 @@ private struct DualMessageRow: View {
     private var bubble: some View {
         Group {
             if isTombstone {
-                Text("Message deleted")
+                Text(ChatDualText.deleted)
                     .italic()
                     .foregroundStyle(.secondary)
             } else {
@@ -301,15 +289,7 @@ private struct DualMessageRow: View {
     }
 
     private var timestampCaption: String? {
-        guard config.showTimestamps, let date = ctx.timestamp else {
-            // An edited message with no timestamp still shows the edited badge.
-            return message.editedAt != nil ? "(edited)" : nil
-        }
-        var text = ChatDateFormat.shortTime(date)
-        if message.editedAt != nil {
-            text += " \u{00B7} (edited)"
-        }
-        return text
+        ChatDualText.time(ctx.timestamp, isEdited: message.editedAt != nil, showsTime: config.showTimestamps)
     }
 }
 
@@ -661,13 +641,7 @@ struct TypingIndicatorRow: View {
     }
 
     private var typingLabel: String? {
-        let known = names.filter { !$0.isEmpty }
-        switch known.count {
-        case 0:  return nil
-        case 1:  return "\(known[0]) is typing\u{2026}"
-        case 2:  return "\(known[0]) and \(known[1]) are typing\u{2026}"
-        default: return "Several people are typing\u{2026}"
-        }
+        ChatDualText.typing(names)
     }
 }
 
@@ -876,18 +850,15 @@ private struct DeliveryStatusCaption: View {
     let onRetry: () -> Void
 
     var body: some View {
+        let text = ChatDualText.delivery(status)
         switch status {
-        case .sending:
-            Text("Sending\u{2026}").font(.caption2).foregroundStyle(.secondary)
-        case .sent:
-            Text("Sent").font(.caption2).foregroundStyle(.secondary)
-        case .delivered:
-            Text("Delivered").font(.caption2).foregroundStyle(.secondary)
+        case .sending, .sent, .delivered:
+            Text(text).font(.caption2).foregroundStyle(.secondary)
         case .read:
-            Text("Read").font(.caption2).foregroundStyle(.tint)
+            Text(text).font(.caption2).foregroundStyle(.tint)
         case .failed:
             Button(action: onRetry) {
-                Label("Failed \u{2013} tap to retry", systemImage: "exclamationmark.circle.fill")
+                Label(text, systemImage: "exclamationmark.circle.fill")
                     .font(.caption2)
                     .foregroundStyle(.red)
             }
@@ -916,28 +887,16 @@ struct AvatarView: View {
                 .fill(discColor.opacity(0.25))
                 .frame(width: size, height: size)
                 .overlay(
-                    Text(initials)
+                    Text(ChatDualText.initials(name))
                         .font(.system(size: size * 0.4, weight: .semibold))
                         .foregroundStyle(discColor)
                 )
         }
     }
 
-    private var initials: String {
-        let words = (name ?? "").split(separator: " ").prefix(2)
-        let letters = words.compactMap { $0.first }.map(String.init).joined()
-        return letters.isEmpty ? "?" : letters.uppercased()
-    }
-
     // A stable per-name hue so a participant keeps the same disc color across the transcript.
     private var discColor: Color {
-        let palette: [Color] = [.blue, .green, .orange, .purple, .pink, .teal, .indigo, .red]
-        let key = name ?? ""
-        var hash = 5381
-        for byte in key.utf8 {
-            hash = ((hash << 5) &+ hash) &+ Int(byte)
-        }
-        return palette[abs(hash) % palette.count]
+        ChatTint.color(for: ChatDualText.discTint(name))
     }
 }
 

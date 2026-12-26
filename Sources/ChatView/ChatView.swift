@@ -608,13 +608,14 @@ public struct ChatView: View {
     /// and tighter spacing inside a run.
     @ViewBuilder
     private func dualContent(maxBubbleWidth: CGFloat) -> some View {
-        ForEach(dualRows) { ctx in
+        let senders = senders
+        ForEach(DualRowContext.rows(store.items, senders)) { ctx in
             VStack(alignment: .leading, spacing: 4) {
                 if ctx.info.startsNewDay, let date = ctx.timestamp {
                     DaySeparatorRow(date: date)
                 }
                 DualTranscriptRow(ctx: ctx, config: config, maxBubbleWidth: maxBubbleWidth,
-                                  showsSenderNames: showsSenderNames, actions: dualActions,
+                                  showsSenderNames: senders.showsNames, actions: dualActions,
                                   highlighted: highlightedItemID == ctx.id,
                                   highlights: store.find.highlights(for: ctx.id, style: chatFindStyle),
                                   captionFind: store.find.ranges(for: ctx.id, field: .caption),
@@ -688,13 +689,13 @@ public struct ChatView: View {
         switch item {
         case .message(let message):
             target = ReplyTarget(id: message.id, excerpt: replyExcerpt(message.text),
-                                 sender: resolvedName(role: message.role, senderID: message.senderID, explicit: message.senderName))
+                                 sender: senders.name(role: message.role, senderID: message.senderID, explicit: message.senderName))
         case .file(let file):
             target = ReplyTarget(id: file.id, excerpt: ChatItemExcerpt.file(file, excerpt: replyExcerpt),
-                                 sender: resolvedName(role: file.role, senderID: file.senderID, explicit: file.senderName))
+                                 sender: senders.name(role: file.role, senderID: file.senderID, explicit: file.senderName))
         case .image(let photo):
             target = ReplyTarget(id: photo.id, excerpt: ChatItemExcerpt.image(photo, excerpt: replyExcerpt),
-                                 sender: resolvedName(role: photo.role, senderID: photo.senderID, explicit: photo.senderName))
+                                 sender: senders.name(role: photo.role, senderID: photo.senderID, explicit: photo.senderName))
         default:
             return
         }
@@ -768,111 +769,8 @@ public struct ChatView: View {
         return oneLine.count > 120 ? String(oneLine.prefix(120)) + "\u{2026}" : oneLine
     }
 
-    /// Builds the per-item render contexts: run/day placement from ChatTranscriptLayout, plus resolved
-    /// sender identity (message overrides -> participant roster -> role default) and self-authorship.
-    private var dualRows: [DualRowContext] {
-        let items = store.items
-        let inputs = items.map { item -> ChatTranscriptLayout.Input in
-            switch item {
-            case .message(let message):
-                return ChatTranscriptLayout.Input(senderKey: senderKey(role: message.role, senderID: message.senderID),
-                                                  groupable: true, timestamp: ChatTimestamp.parse(message.timestamp))
-            case .image(let item):
-                return ChatTranscriptLayout.Input(senderKey: senderKey(role: item.role, senderID: item.senderID),
-                                                  groupable: true, timestamp: ChatTimestamp.parse(item.timestamp))
-            case .file(let file):
-                return ChatTranscriptLayout.Input(senderKey: senderKey(role: file.role, senderID: file.senderID),
-                                                  groupable: true, timestamp: ChatTimestamp.parse(file.timestamp))
-            default:
-                // system / error / member / call / thought / toolCall: never grouped; unique key.
-                return ChatTranscriptLayout.Input(senderKey: item.id, groupable: false,
-                                                  timestamp: nonGroupableTimestamp(item))
-            }
-        }
-        let layout = ChatTranscriptLayout.layout(inputs)
-        return zip(items, layout).map { item, info in buildContext(item: item, info: info) }
-    }
-
-    private func buildContext(item: ChatItem, info: ChatTranscriptLayout.Info) -> DualRowContext {
-        switch item {
-        case .message(let message):
-            return DualRowContext(id: item.id, item: item, info: info,
-                                  isSelf: isSelf(role: message.role, senderID: message.senderID),
-                                  senderName: resolvedName(role: message.role, senderID: message.senderID, explicit: message.senderName),
-                                  avatarURL: resolvedAvatar(senderID: message.senderID, explicit: message.avatarURL),
-                                  timestamp: ChatTimestamp.parse(message.timestamp))
-        case .image(let image):
-            return DualRowContext(id: item.id, item: item, info: info,
-                                  isSelf: isSelf(role: image.role, senderID: image.senderID),
-                                  senderName: resolvedName(role: image.role, senderID: image.senderID, explicit: image.senderName),
-                                  avatarURL: resolvedAvatar(senderID: image.senderID, explicit: nil),
-                                  timestamp: ChatTimestamp.parse(image.timestamp))
-        case .file(let file):
-            return DualRowContext(id: item.id, item: item, info: info,
-                                  isSelf: isSelf(role: file.role, senderID: file.senderID),
-                                  senderName: resolvedName(role: file.role, senderID: file.senderID, explicit: file.senderName),
-                                  avatarURL: resolvedAvatar(senderID: file.senderID, explicit: nil),
-                                  timestamp: ChatTimestamp.parse(file.timestamp))
-        default:
-            return DualRowContext(id: item.id, item: item, info: info, isSelf: false,
-                                  senderName: nil, avatarURL: nil, timestamp: nonGroupableTimestamp(item))
-        }
-    }
-
-    private func nonGroupableTimestamp(_ item: ChatItem) -> Date? {
-        switch item {
-        case .memberEvent(let event): return ChatTimestamp.parse(event.timestamp)
-        case .callEvent(let event):   return ChatTimestamp.parse(event.timestamp)
-        default:                      return nil
-        }
-    }
-
-    // Sender resolution (mirrors the store): self is role `.local` or a senderID marked isSelf in the roster.
-    private func isSelf(role: ChatRole, senderID: String?) -> Bool {
-        if role == .local {
-            return true
-        }
-        if let senderID {
-            return store.participants.first(where: { $0.id == senderID })?.isSelf == true
-        }
-        return false
-    }
-
-    private func senderKey(role: ChatRole, senderID: String?) -> String {
-        if isSelf(role: role, senderID: senderID) {
-            return "self"
-        }
-        return senderID ?? role.rawValue
-    }
-
-    private func resolvedName(role: ChatRole, senderID: String?, explicit: String?) -> String? {
-        if let explicit, !explicit.isEmpty {
-            return explicit
-        }
-        if let senderID, let participant = store.participants.first(where: { $0.id == senderID }) {
-            return participant.name
-        }
-        let label = config.style(for: role).label
-        return label.isEmpty ? nil : label
-    }
-
-    private func resolvedAvatar(senderID: String?, explicit: String?) -> String? {
-        if let explicit, !explicit.isEmpty {
-            return explicit
-        }
-        if let senderID {
-            return store.participants.first(where: { $0.id == senderID })?.avatarURL
-        }
-        return nil
-    }
-
-    /// Show a sender-name label above the first message of a run when role labels are on, or when the
-    /// conversation has more than one non-self participant (a group).
-    private var showsSenderNames: Bool {
-        if config.showRoleLabels {
-            return true
-        }
-        return store.participants.filter { $0.isSelf != true }.count > 1
+    private var senders: ChatSenders {
+        ChatSenders(store.participants, config)
     }
 
     // Shown in the gap between submitting a prompt and the first streamed reply event: a spinner
