@@ -57,8 +57,10 @@ final class ChatGtkTranscript {
     /// Told, also in the middle of a layout, when what is in view may be something else.
     var onViewChanged: @MainActor () -> Void = {}
 
-    /// Gets the id of a message that is to be sent again.
+    /// Gets the id of a message or a file that is to be sent again.
     var onResend: @MainActor (String) -> Void = { _ in }
+    /// Gets the id of a file whose transfer is to end.
+    var onCancel: @MainActor (String) -> Void = { _ in }
 
     private(set) var rows: [ChatGtkRow] = []
 
@@ -258,6 +260,7 @@ final class ChatGtkTranscript {
                 row.toolCard?.onToggle = { [weak self] in self?.onViewChanged() }
                 row.toolCard?.setRequest(requests[item.id] ?? .init())
                 row.bubble?.onResend = { [weak self] id in self?.onResend(id) }
+                row.bubble?.onCancel = { [weak self] id in self?.onCancel(id) }
                 row.onOpen = { [weak self, weak row] in
                     if let self, let row {
                         keepTopInView(of: row)

@@ -77,6 +77,30 @@ final class ChatDualRowTests: XCTestCase {
         XCTAssertNil(ChatDualText.time(nil, isEdited: false, showsTime: true))
     }
 
+    func testTheDetailOfAFile() {
+        func detail(_ kind: ChatFile.Kind, _ status: FileTransferStatus, bytes: Int? = nil, seconds: Int? = nil, progress: Double? = nil) -> String {
+            ChatDualText.fileDetail(ChatFile(id: "f", role: .remote, name: "a", sizeBytes: bytes, kind: kind, durationSeconds: seconds,
+                                             transferStatus: status, progress: progress))
+        }
+        XCTAssertEqual(detail(.file, .completed, bytes: 5000), ChatDualText.fileSize(5000))
+        XCTAssertEqual(detail(.file, .transferring, bytes: 5000, progress: 0.426), ChatDualText.fileSize(5000) + " \u{00B7} 42%")
+        XCTAssertEqual(detail(.file, .pending), "Waiting\u{2026}")
+        XCTAssertEqual(detail(.file, .cancelled, bytes: -1), "Canceled")
+        XCTAssertEqual(detail(.voice, .completed, bytes: 5000, seconds: 65), "1:05")
+        XCTAssertEqual(detail(.voice, .completed), "")
+        for (progress, text) in [(nil, "0%"), (-1, "0%"), (.nan, "0%"), (1e300, "100%"), (.infinity, "100%")] as [(Double?, String)] {
+            XCTAssertEqual(detail(.file, .transferring, progress: progress), text)
+        }
+    }
+
+    func testTheSizeOfAFile() {
+        let sizes = [0, 1, 999, 1000, 999_499, 999_500, 1_249_999, 12_345_678, 999_950_000, 1_234_567_890, 1_005_000_000, 5_000_000_000_000, 1_234_567_890_123]
+        XCTAssertEqual(sizes.map(ChatDualText.portableFileSize), ["Zero KB", "1 byte", "999 bytes", "1 KB", "999 KB", "1 MB", "1.2 MB", "12.3 MB",
+                                                                 "1 GB", "1.23 GB", "1.01 GB", "5 TB", "1.23 TB"])
+        XCTAssertEqual(ChatDualText.portableFileSize(.max), "9.22 EB")
+        XCTAssertEqual(ChatDualText.fileSize(999), "999 bytes")
+    }
+
     func testOtherWords() {
         XCTAssertEqual(ChatDualText.delivery(.failed), "Failed \u{2013} tap to retry")
         XCTAssertEqual(ChatDualText.delivery(.failed, action: "click"), "Failed \u{2013} click to retry")

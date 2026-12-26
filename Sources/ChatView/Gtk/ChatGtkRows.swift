@@ -3,7 +3,7 @@
 // The transcript's rows. A message is a tinted card with its role above it, its Markdown drawn by RichText in one text
 // view that can be selected. A thought and a tool call are folded under a line of their own (ChatGtkToolCard.swift). A
 // notice is a centered caption, an error a red one with an icon. A picture is under its role (ChatGtkPicture.swift). Every
-// other kind is a caption that says what it is. In a chat between people, messages and pictures are bubbles instead
+// other kind is a caption that says what it is. In a chat between people, messages, pictures and files are bubbles instead
 // (ChatGtkBubble.swift).
 
 #if canImport(FoundationEssentials)
@@ -121,7 +121,7 @@ final class ChatGtkRow {
 
     private static func make(_ entry: ChatGtkEntry, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) -> (Content, Widget) {
         switch (entry.item, entry.place) {
-        case (.message, let place?), (.image, let place?):
+        case (.message, let place?), (.image, let place?), (.file, let place?):
             let bubble = ChatGtkBubble(entry.item, place: place, look: look, allowsLink: allowsLink)
             return (.bubble(bubble), bubble.widget)
         case (.message(let message), nil):

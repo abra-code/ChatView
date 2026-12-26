@@ -44,6 +44,10 @@ enum ChatGtkStyle {
     static let avatar = "chatview-avatar"
     static let read = "chatview-read"
     static let retry = "chatview-retry"
+    /// The bubble of a picture with its caption.
+    static let captioned = "chatview-captioned"
+    static let file = "chatview-file"
+    static let cancel = "chatview-cancel"
 
     /// The class of a tint token (the SwiftUI view's ChatTint has the same tokens). An unknown one is "secondary".
     static func tint(_ token: String) -> String {
@@ -145,6 +149,11 @@ enum ChatGtkStyle {
             .\(day) { padding: 3px 10px; margin: 6px 0; border-radius: 99px; font-weight: 500;
                 background-color: alpha(currentColor, 0.08); }
             .\(bubble) { border-radius: 14px; padding: 7px 10px; background-color: alpha(currentColor, 0.1); }
+            .\(bubble).\(captioned) { padding: 0; }
+            .\(captioned) > box:last-child { padding: 7px 10px; }
+            .\(captioned) .\(picture) { border-radius: 0; }
+            .\(bubble).\(file) { min-width: 160px; }
+            .\(cancel) { min-width: 20px; min-height: 20px; padding: 0; }
             .\(deleted) { font-style: italic; }
             .\(avatar) { border-radius: 50%; font-size: 75%; font-weight: 600; }
             .\(read) { color: var(--accent-color, color-mix(in srgb, #3584e4 60%, currentColor)); }

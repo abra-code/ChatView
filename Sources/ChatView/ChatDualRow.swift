@@ -137,6 +137,73 @@ enum ChatDualText {
 
     static let deleted = "Message deleted"
 
+    static func transferFailed(action: String = "tap") -> String {
+        "Transfer failed \u{2013} \(action) to retry"
+    }
+
+    /// Under the name of a file: its size, or the length of a voice message, and how far the transfer is.
+    static func fileDetail(_ file: ChatFile) -> String {
+        var parts: [String] = []
+        if file.kind == .voice {
+            if let seconds = file.durationSeconds {
+                parts.append(CallEventText.durationText(seconds))
+            }
+        } else if let size = file.sizeBytes, size >= 0 {
+            parts.append(fileSize(size))
+        }
+        switch file.transferStatus {
+        case .pending:      parts.append("Waiting\u{2026}")
+        case .transferring: parts.append("\(Int(transferred(file) * 100))%")
+        case .cancelled:    parts.append("Canceled")
+        case .completed, .failed: break
+        }
+        return parts.joined(separator: " \u{00B7} ")
+    }
+
+    /// The part of a file that is there, 0...1. A transport can say any number.
+    static func transferred(_ file: ChatFile) -> Double {
+        guard let progress = file.progress, progress > 0 else {
+            return 0
+        }
+        return min(progress, 1)
+    }
+
+    /// "999 bytes", "12 KB", "1.3 MB", "2.25 GB".
+    static func fileSize(_ bytes: Int) -> String {
+        #if canImport(Darwin)
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: Int64(bytes))
+        #else
+        return portableFileSize(bytes)
+        #endif
+    }
+
+    /// As ByteCountFormatter writes it, which FoundationEssentials does not have.
+    static func portableFileSize(_ bytes: Int) -> String {
+        if bytes == 0 {
+            return "Zero KB"
+        }
+        guard bytes >= 1000 else {
+            return bytes == 1 ? "1 byte" : "\(bytes) bytes"
+        }
+        let units = ["KB", "MB", "GB", "TB", "PB", "EB"]
+        var unit = 1000.0
+        for (index, name) in units.enumerated() {
+            let scale = [1.0, 10, 100][min(index, 2)]
+            let parts = (Double(bytes) / (unit / scale)).rounded()
+            if parts < 1000 * scale || index == units.count - 1 {
+                var text = "\(parts / scale)"
+                if text.hasSuffix(".0") {
+                    text.removeLast(2)
+                }
+                return "\(text) \(name)"
+            }
+            unit *= 1000
+        }
+        return "\(bytes) bytes"
+    }
+
     static func typing(_ names: [String?]) -> String? {
         let known = names.compactMap { $0 }.filter { !$0.isEmpty }
         switch known.count {

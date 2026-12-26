@@ -87,24 +87,28 @@ final class ChatGtkPlacedRow {
     }
 }
 
-/// What somebody has sent: a bubble with a message or a picture.
+/// What somebody has sent: a bubble with a message, a picture or a file. A picture with no caption is without a bubble.
 @MainActor
 final class ChatGtkBubble {
     typealias Widget = UnsafeMutablePointer<GtkWidget>
 
     let widget: Widget
-    /// The text of a message is in it.
+    /// All that somebody has sent is in it.
     let box: Widget
+    /// The text of a message, or the caption of a picture or a file.
     private(set) var markdown: ChatGtkMarkdown?
     let picture: ChatGtkPicture?
+    let file: ChatGtkFileCard?
     private(set) var name: Widget?
     private(set) var avatar: ChatGtkAvatar?
     private(set) var time: Widget?
     /// A text, or a button when the message has failed.
     private(set) var delivery: Widget?
 
-    /// Gets the id of a message that is to be sent again.
+    /// Gets the id of a message or a file that is to be sent again.
     var onResend: @MainActor (String) -> Void = { _ in }
+    /// Gets the id of a file whose transfer is to end.
+    var onCancel: @MainActor (String) -> Void = { _ in }
 
     private let look: ChatGtkRowLook
     private let allowsLink: @MainActor (URL) -> Bool
@@ -112,6 +116,8 @@ final class ChatGtkBubble {
     private let role: ChatRole
     private let line: Widget
     private let avatarRoom: Widget?
+    /// The markdown is in it.
+    private let textBox: Widget
     private var under: Widget?
     private var deleted: Widget?
     private var id = ""
@@ -143,20 +149,67 @@ final class ChatGtkBubble {
             avatarRoom = nil
         }
         if case .image(let image) = item {
-            let picture = ChatGtkPicture(image.image, policy: look.pictures)
-            box = picture.widget
-            self.picture = picture
+            picture = ChatGtkPicture(image.image, policy: look.pictures)
         } else {
-            box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4)!
+            picture = nil
+        }
+        if case .file = item {
+            file = ChatGtkFileCard()
+        } else {
+            file = nil
+        }
+        if let picture, Self.caption(of: item) == nil {
+            box = picture.widget
+            textBox = box
+        } else {
+            box = gtk_box_new(GTK_ORIENTATION_VERTICAL, picture == nil ? 4 : 0)!
             gtk_widget_add_css_class(box, ChatGtkStyle.bubble)
             if isSelf {
-                gtk_widget_add_css_class(box, ChatGtkStyle.tint(look.tints[role] ?? ""))
+                // A message has the color of its own role, all else the color of the user's.
+                var tint = ChatRole.local
+                if case .message = item {
+                    tint = role
+                }
+                gtk_widget_add_css_class(box, ChatGtkStyle.tint(look.tints[tint] ?? ""))
             }
-            picture = nil
+            if let picture {
+                // From edge to edge, with the caption under it.
+                gtk_widget_add_css_class(box, ChatGtkStyle.captioned)
+                gtk_widget_set_overflow(box, GTK_OVERFLOW_HIDDEN)
+                textBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+                gtk_box_append(box.cast(to: GtkBox.self), picture.widget)
+                gtk_box_append(box.cast(to: GtkBox.self), textBox)
+            } else {
+                textBox = box
+            }
+            if let file {
+                gtk_widget_add_css_class(box, ChatGtkStyle.file)
+                gtk_box_append(box.cast(to: GtkBox.self), file.widget)
+            }
         }
         gtk_box_append(line.cast(to: GtkBox.self), box)
         gtk_box_append(widget.cast(to: GtkBox.self), line)
+        file?.onRetry = { [weak self] in
+            if let self {
+                onResend(id)
+            }
+        }
+        file?.onCancel = { [weak self] in
+            if let self {
+                onCancel(id)
+            }
+        }
+        file?.keepFocus = { [weak self] in self?.keepFocus(from: $0) }
         _ = update(item, place: place)
+    }
+
+    private static func caption(of item: ChatItem) -> String? {
+        let caption: String? = switch item {
+        case .image(let image): image.caption
+        case .file(let file): file.caption
+        default: nil
+        }
+        return caption?.isEmpty == false ? caption : nil
     }
 
     private static func role(of item: ChatItem) -> ChatRole {
@@ -176,14 +229,17 @@ final class ChatGtkBubble {
         id = item.id
         var status: MessageStatus?
         switch item {
-        case .message(let message) where picture == nil:
+        case .message(let message) where picture == nil && file == nil:
             show(message)
             // The status of the last message says nothing about one before it that has failed.
             if isSelf, look.showsDelivery, place.isLastInRun || message.status == .failed {
                 status = message.status
             }
-        case .image(let image) where picture?.image == image.image:
-            break
+        case .image(let image) where picture?.image == image.image && (Self.caption(of: item) == nil) == (box == picture?.widget):
+            showCaption(Self.caption(of: item))
+        case .file(let new) where file != nil:
+            file?.show(new)
+            showCaption(Self.caption(of: item))
         default:
             return false
         }
@@ -197,12 +253,7 @@ final class ChatGtkBubble {
 
     private func show(_ message: ChatMessage) {
         guard message.deleted != true else {
-            // The text can be selected, and so have the keyboard.
-            if let body = markdown?.body {
-                keepFocus(from: Widget(body.widget))
-            }
-            markdown?.remove()
-            markdown = nil
+            removeText()
             if deleted == nil {
                 let label = ChatGtkStyle.label(ChatDualText.deleted, classes: [ChatGtkStyle.secondary, ChatGtkStyle.deleted])
                 gtk_box_append(box.cast(to: GtkBox.self), label)
@@ -214,9 +265,33 @@ final class ChatGtkBubble {
             gtk_box_remove(box.cast(to: GtkBox.self), deleted)
             self.deleted = nil
         }
-        let markdown = markdown ?? ChatGtkMarkdown(in: box.cast(to: GtkBox.self), look: look, allowsLink: allowsLink)
-        markdown.show(message)
-        self.markdown = markdown
+        text().show(message)
+    }
+
+    private func showCaption(_ caption: String?) {
+        if let caption {
+            text().show(caption)
+        } else {
+            removeText()
+        }
+    }
+
+    private func text() -> ChatGtkMarkdown {
+        if let markdown {
+            return markdown
+        }
+        let made = ChatGtkMarkdown(in: textBox.cast(to: GtkBox.self), look: look, allowsLink: allowsLink)
+        markdown = made
+        return made
+    }
+
+    private func removeText() {
+        // It can be selected, and so have the keyboard.
+        if let body = markdown?.body {
+            keepFocus(from: Widget(body.widget))
+        }
+        markdown?.remove()
+        markdown = nil
     }
 
     // MARK: - Around it
@@ -324,6 +399,26 @@ final class ChatGtkBubble {
         guard status == .failed else {
             return ChatGtkStyle.label(text, classes: [status == .read ? ChatGtkStyle.read : ChatGtkStyle.secondary])
         }
+        return ChatGtkRetry.button(text) { [weak self] in
+            if let self {
+                onResend(id)
+            }
+        }
+    }
+
+    /// GTK would give the keyboard to the first widget it finds. The transcript takes it, as when a row with it goes.
+    private func keepFocus(from part: Widget) {
+        if gtk_widget_is_focus(part) != 0 || gtk_widget_get_focus_child(part) != nil,
+           let transcript = gtk_widget_get_ancestor(widget, gtk_scrolled_window_get_type()) {
+            gtk_widget_grab_focus(transcript)
+        }
+    }
+}
+
+/// What failed, as a button that tries it again.
+@MainActor
+enum ChatGtkRetry {
+    static func button(_ text: String, _ action: @escaping @MainActor () -> Void) -> UnsafeMutablePointer<GtkWidget> {
         let content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4)!
         let icon = gtk_image_new_from_icon_name("dialog-error-symbolic")!
         icon.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
@@ -336,20 +431,8 @@ final class ChatGtkBubble {
             gtk_widget_add_css_class(button, name)
         }
         gtk_widget_set_focus_on_click(button, 0)
-        ChatGtkSignals.on(UnsafeMutableRawPointer(button), "clicked") { [weak self] in
-            if let self {
-                onResend(id)
-            }
-        }
+        ChatGtkSignals.on(UnsafeMutableRawPointer(button), "clicked", action)
         return button
-    }
-
-    /// GTK would give the keyboard to the first widget it finds. The transcript takes it, as when a row with it goes.
-    private func keepFocus(from part: Widget) {
-        if gtk_widget_is_focus(part) != 0 || gtk_widget_get_focus_child(part) != nil,
-           let transcript = gtk_widget_get_ancestor(widget, gtk_scrolled_window_get_type()) {
-            gtk_widget_grab_focus(transcript)
-        }
     }
 }
 
@@ -442,7 +525,10 @@ private enum ChatGtkBubbleLayout {
 
     private static func bubbleWidth(_ bubble: Widget, gutter: Int32, in width: Int32) -> Int32 {
         let own = size(bubble, GTK_ORIENTATION_HORIZONTAL, -1)
-        let most = min(max(120, width * 3 / 4), width - gutter - ChatGtkBubble.otherSide)
+        var most = min(max(120, width * 3 / 4), width - gutter - ChatGtkBubble.otherSide)
+        if gtk_widget_has_css_class(bubble, ChatGtkStyle.captioned) != 0 {
+            most = min(most, Int32(ChatGtkPicture.maxWidth))   // a caption is no wider than a picture
+        }
         return max(own.minimum, min(own.natural, most))
     }
 

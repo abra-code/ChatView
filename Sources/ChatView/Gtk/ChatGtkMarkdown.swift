@@ -48,6 +48,14 @@ final class ChatGtkMarkdown {
         }
     }
 
+    /// Shows a text that is all there.
+    func show(_ text: String) {
+        pace.cancel()
+        if text != shownText {
+            showText(text)
+        }
+    }
+
     /// Takes what it shows out of the box.
     func remove() {
         pace.cancel()

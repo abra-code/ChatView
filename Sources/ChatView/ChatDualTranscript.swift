@@ -551,12 +551,12 @@ private struct DualFileRow: View {
                 Image(systemName: "doc.fill").font(.title3).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     ChatHighlightedText(file.name, find: nameFind).font(.callout.weight(.medium)).lineLimit(1)
-                    Text(transferSubtitle).font(.caption2).foregroundStyle(.secondary)
+                    Text(ChatDualText.fileDetail(file)).font(.caption2).foregroundStyle(.secondary)
                 }
             }
             if file.transferStatus == .transferring {
                 HStack(spacing: 8) {
-                    ProgressView(value: file.progress ?? 0).frame(maxWidth: .infinity)
+                    ProgressView(value: ChatDualText.transferred(file)).frame(maxWidth: .infinity)
                     Button(action: onCancel) {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
@@ -564,7 +564,7 @@ private struct DualFileRow: View {
                 }
             } else if file.transferStatus == .failed {
                 Button(action: onRetry) {
-                    Label("Transfer failed \u{2013} tap to retry", systemImage: "exclamationmark.circle")
+                    Label(ChatDualText.transferFailed(), systemImage: "exclamationmark.circle")
                         .font(.caption2)
                         .foregroundStyle(.red)
                 }
@@ -582,26 +582,6 @@ private struct DualFileRow: View {
             return "\(CallEventText.durationText(elapsed)) / \(CallEventText.durationText(seconds))"
         }
         return CallEventText.durationText(seconds)
-    }
-
-    private var transferSubtitle: String {
-        var parts: [String] = []
-        if let size = file.sizeBytes {
-            parts.append(Self.formatSize(size))
-        }
-        switch file.transferStatus {
-        case .pending:      parts.append("Waiting\u{2026}")
-        case .transferring: parts.append("\(Int((file.progress ?? 0) * 100))%")
-        case .cancelled:    parts.append("Canceled")
-        case .completed, .failed: break
-        }
-        return parts.joined(separator: " \u{00B7} ")
-    }
-
-    static func formatSize(_ bytes: Int) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(bytes))
     }
 }
 

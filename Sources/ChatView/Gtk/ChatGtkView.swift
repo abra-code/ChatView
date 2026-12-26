@@ -143,6 +143,9 @@ public final class ChatGtkView {
         transcript.onResend = { [store] id in
             store.resendMessage(itemID: id)
         }
+        transcript.onCancel = { [store] id in
+            store.cancelFileTransfer(itemID: id)
+        }
         transcript.onFollowingChanged = { [store] following in
             store.setPinnedToBottom(following)
         }

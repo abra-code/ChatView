@@ -248,6 +248,99 @@ final class ChatGtkBubbleTests: XCTestCase {
         XCTAssertEqual(try frame(bubble.box, in: row).right, Double(gtk_widget_get_width(row)), accuracy: 1)
     }
 
+    func testTheCaptionOfAPictureIsInOneBubbleWithIt() throws {
+        let image = ChatImage(url: try XCTUnwrap(URL(string: "https://example.invalid/a.png")), alt: "A cat")
+        func item(_ caption: String?) -> ChatItem {
+            .image(ChatImageItem(id: "p", role: .remote, senderID: "ann", image: image, caption: caption))
+        }
+        let transcript = show([item(long)], width: 700)
+        let bubble = try bubble(transcript, 0)
+        let picture = try XCTUnwrap(bubble.picture)
+        XCTAssertNotEqual(bubble.box, picture.widget)
+        XCTAssertEqual(bubble.markdown?.shownText, long)
+        let row = transcript.rows[0].widget
+        let (outer, inner) = try (frame(bubble.box, in: row), frame(picture.widget, in: row))
+        XCTAssertEqual(outer.right - outer.left, ChatGtkPicture.maxWidth, accuracy: 1, "no wider than a picture")
+        XCTAssertEqual(outer.left, inner.left, accuracy: 0.5)
+        XCTAssertEqual(outer.top, inner.top, accuracy: 0.5)
+        XCTAssertGreaterThan(outer.bottom, inner.bottom + 20)
+
+        update(transcript, [item("Another")])
+        XCTAssertTrue(try self.bubble(transcript, 0) === bubble)
+        XCTAssertEqual(bubble.markdown?.shownText, "Another")
+        update(transcript, [item(nil)])
+        XCTAssertNil(try self.bubble(transcript, 0).markdown)
+        XCTAssertEqual(try self.bubble(transcript, 0).box, try self.bubble(transcript, 0).picture?.widget)
+    }
+
+    // MARK: - Files
+
+    private func file(_ status: FileTransferStatus = .completed, progress: Double? = nil, name: String = "map.pdf", caption: String? = nil,
+                      kind: ChatFile.Kind = .file, seconds: Int? = nil) -> ChatItem {
+        .file(ChatFile(id: "f", role: .remote, senderID: "ann", name: name, sizeBytes: 5000, kind: kind, durationSeconds: seconds,
+                       transferStatus: status, progress: progress, caption: caption))
+    }
+
+    func testAFileAndItsTransfer() throws {
+        let transcript = show([file(.transferring, progress: 0.25)])
+        var (canceled, resent): ([String], [String]) = ([], [])
+        transcript.onCancel = { canceled.append($0) }
+        transcript.onResend = { resent.append($0) }
+        let card = try XCTUnwrap(bubble(transcript, 0).file)
+        XCTAssertEqual(text(card.name), "map.pdf")
+        XCTAssertEqual(text(card.detail), "5 KB \u{00B7} 25%")
+        let button = try XCTUnwrap(card.cancel)
+        click(button)
+        XCTAssertEqual(canceled, ["f"])
+
+        update(transcript, [file(.transferring, progress: 0.5)])
+        XCTAssertTrue(try bubble(transcript, 0).file === card)
+        XCTAssertEqual(card.cancel, button, "the button stays, and the keyboard with it")
+        XCTAssertEqual(gtk_progress_bar_get_fraction(OpaquePointer(try XCTUnwrap(card.progress))), 0.5)
+
+        gtk_widget_grab_focus(button)
+        update(transcript, [file(.failed)])
+        XCTAssertNil(card.cancel)
+        XCTAssertTrue(transcript.hasFocus)
+        click(try XCTUnwrap(card.retry))
+        XCTAssertEqual(resent, ["f"])
+
+        update(transcript, [file()])
+        XCTAssertNil(card.retry)
+        XCTAssertNil(card.progress)
+        XCTAssertEqual(text(card.detail), "5 KB")
+    }
+
+    func testTheCaptionOfAFileComesAndGoes() throws {
+        let transcript = show([file(caption: "The *way* there")])
+        let bubble = try bubble(transcript, 0)
+        XCTAssertEqual(bubble.markdown?.shownText, "The *way* there")
+        update(transcript, [file()])
+        XCTAssertTrue(try self.bubble(transcript, 0) === bubble)
+        XCTAssertNil(bubble.markdown)
+        XCTAssertEqual(gtk_widget_get_last_child(bubble.box), bubble.file?.widget)
+    }
+
+    func testAFilesNameCannotHideWhatItIs() throws {
+        let transcript = show([file(name: "photo\u{202E}gnp.exe"), message("1", long, from: "ann")])
+        let card = try XCTUnwrap(bubble(transcript, 0).file)
+        XCTAssertEqual(text(card.name), "photo<U+202E>gnp.exe")
+        update(transcript, [file(name: String(repeating: "long ", count: 60) + ".pdf")])
+        pump()
+        let row = transcript.rows[0].widget
+        let place = try frame(bubble(transcript, 0).box, in: row)
+        XCTAssertLessThanOrEqual(place.right - place.left, Double(gtk_widget_get_width(row)) * 0.751)
+    }
+
+    func testAVoiceMessage() throws {
+        let transcript = show([file(name: "3f2a.m4a", kind: .voice, seconds: 65)])
+        let card = try XCTUnwrap(bubble(transcript, 0).file)
+        XCTAssertEqual(text(card.name), "Voice message")
+        XCTAssertEqual(text(card.detail), "1:05")
+        update(transcript, [file(name: "3f2a.m4a", kind: .voice)])
+        XCTAssertEqual(gtk_widget_get_visible(card.detail), 0)
+    }
+
     // MARK: - Rows
 
     func testAgentsWorkIsNotShownAndNoticesAreInTheMiddle() {
