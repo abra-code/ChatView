@@ -15,7 +15,6 @@
 // it has returned, but no longer than `longestWait`.
 
 import Dispatch
-import Foundation
 
 @MainActor
 final class ChatCommandSender {
