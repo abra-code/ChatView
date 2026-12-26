@@ -35,6 +35,9 @@ final class ChatGtkComposer {
         /// The answer waits for a permission: no message goes out, but Stop works.
         var isAsking = false
 
+        /// The field takes no text.
+        var isPaused: Bool { isOff || isAsking }
+
         init() {}
 
         @MainActor
@@ -388,6 +391,17 @@ final class ChatGtkComposer {
         updateSend()
     }
 
+    /// Puts a text of the view's in the field, in place of the user's.
+    func replaceText(_ text: String) {
+        guard !live.isPaused else {
+            return
+        }
+        store.draft = text
+        setText(text)
+        updateSend()
+        gtk_widget_grab_focus(field)
+    }
+
     private func setText(_ text: String) {
         state.draft = text
         guard self.text != text else {
@@ -421,7 +435,7 @@ final class ChatGtkComposer {
             }
         }
 
-        let isPaused = new.isOff || new.isAsking
+        let isPaused = new.isPaused
         let hadFocus = [field, sendButton, stopButton, attachButton].contains { gtk_widget_is_focus($0) != 0 }
         if isPaused, hadFocus, gtk_widget_is_focus(stopButton) == 0 || new.isOff || !new.isAnswering {
             // Before GTK takes it from a widget that gets disabled and gives it to the next one.

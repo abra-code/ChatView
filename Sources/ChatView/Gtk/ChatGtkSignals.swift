@@ -107,6 +107,24 @@ enum ChatGtkSignals {
         }, GConnectFlags(rawValue: 0))
     }
 
+    /// Runs `run` at each "activate" of an action that has a string for its parameter.
+    static func onActivate(_ action: UnsafeMutableRawPointer, _ run: @escaping @MainActor (String) -> Void) {
+        let trampoline: @convention(c) (gpointer?, OpaquePointer?, gpointer?) -> Void = { _, parameter, data in
+            guard let parameter, let data else {
+                return
+            }
+            let handler = Unmanaged<TextHandler>.fromOpaque(data).takeUnretainedValue()
+            let string = String(cString: g_variant_get_string(parameter, nil))
+            MainActor.assumeIsolated { handler.run(string) }
+        }
+        g_signal_connect_data(action, "activate", unsafeBitCast(trampoline, to: GCallback.self),
+                              Unmanaged.passRetained(TextHandler(run)).toOpaque(), { data, _ in
+            if let data {
+                Unmanaged<TextHandler>.fromOpaque(data).release()
+            }
+        }, GConnectFlags(rawValue: 0))
+    }
+
     /// Runs `run` at a GtkGestureClick's "pressed" or "released", which have a count and a place.
     static func onClick(_ gesture: UnsafeMutableRawPointer, _ signal: String, _ run: @escaping @MainActor () -> Void) {
         let trampoline: @convention(c) (gpointer?, gint, gdouble, gdouble, gpointer?) -> Void = { _, _, _, _, data in

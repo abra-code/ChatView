@@ -27,7 +27,14 @@ enum ChatGtkStyle {
     static let plan = "chatview-plan"
     static let planPending = "chatview-plan-pending"
     static let planDone = "chatview-plan-done"
+    static let commands = "chatview-commands"
+    static let commandName = "chatview-command-name"
+    static let moreCommands = "chatview-commands-more"
     static let composer = "chatview-composer"
+    static let statusLine = "chatview-status-line"
+    static let contextDot = "chatview-context"
+    static let contextSynced = "chatview-context-synced"
+    static let contextPending = "chatview-context-pending"
     static let field = "chatview-field"
 
     /// The class of a tint token (the SwiftUI view's ChatTint has the same tokens). An unknown one is "secondary".
@@ -101,6 +108,16 @@ enum ChatGtkStyle {
             .\(plan) { padding: 6px 12px; border-bottom: 1px solid alpha(currentColor, 0.12); }
             .\(planPending) { min-width: 10px; min-height: 10px; margin: 2px; border: 1px solid \(quiet); border-radius: 50%; }
             .\(planDone) { color: \(quiet); text-decoration: line-through; }
+            .\(commands) { border-top: 1px solid alpha(currentColor, 0.12); }
+            .\(commands) button { padding: 5px 12px; min-height: 0; border-radius: 0; }
+            .\(commandName) { font-family: monospace; font-weight: 500; }
+            .\(commands) button .\(secondary) { font-size: 82%; font-weight: normal; }
+            .\(moreCommands) { padding: 3px 12px 5px 12px; }
+            .\(statusLine) { padding: 4px 12px; border-top: 1px solid alpha(currentColor, 0.12); }
+            .\(statusLine) menubutton > button { padding: 0 4px; margin: 0 -4px; min-height: 20px; font-weight: normal; }
+            .\(contextDot) { min-width: 7px; min-height: 7px; border-radius: 50%; background-color: \(quiet); }
+            .\(contextSynced) { background-color: \(tints["green"]!); }
+            .\(contextPending) { background-color: \(tints["orange"]!); }
             .\(composer) { padding: 6px 12px 12px 12px; }
             .\(field) { background-color: alpha(currentColor, 0.1); border-radius: 6px;
                 outline: 0 solid transparent; outline-offset: 2px; }

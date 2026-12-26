@@ -4,9 +4,10 @@
 // keeps the object as long as the widget is in use. It takes the space it is given and scrolls inside it.
 //
 // It shows the transcript (messages, thoughts, tool calls, notices and errors, and one quiet line for each item of another
-// kind). Over it is the plan of an agent, while there is one. Under it is the question of an agent that waits for a
-// permission, and the composer, unless the configuration says readOnly. A conversation with alignment "dual" is drawn as
-// "single".
+// kind). Over it is the plan of an agent, while there is one. Under it are the question of an agent that waits for a
+// permission, the slash commands that a draft may become, and the composer, unless the configuration says readOnly. The
+// last line has the options of the session, the use of its context, and the state of that. A conversation with alignment
+// "dual" is drawn as "single".
 //
 // The session starts when the widget first shows in a window and stops when it leaves the window. A hidden page of a
 // stack keeps it.
@@ -40,6 +41,7 @@ public final class ChatGtkView {
                 composer.configuration = configuration
                 if isObserving {
                     mark(.composer)
+                    mark(.commands)
                 }
             }
             if configuration.alignment != oldValue.alignment {
@@ -70,6 +72,10 @@ public final class ChatGtkView {
     private var callCoverage = ToolCallCoverage()
     /// None in a viewer (readOnly).
     let composer: ChatGtkComposer?
+    /// Over the composer.
+    let commands = ChatGtkCommandMenu()
+    /// The last line of the view.
+    let status = ChatGtkStatusLine()
 
     private let logger: any ChatLogger
 
@@ -80,6 +86,8 @@ public final class ChatGtkView {
         case waiting
         case permission
         case plan
+        case commands
+        case status
     }
 
     /// How long nothing has come of an answer before the transcript says so, in milliseconds. Most begin sooner, and a
@@ -110,6 +118,9 @@ public final class ChatGtkView {
         g_object_ref_sink(UnsafeMutableRawPointer(widget))
         gtk_box_append(column.cast(to: GtkBox.self), transcript.widget)
         if let composer {
+            commands.onChoose = { [weak composer] in composer?.replaceText(SlashCommandMenu.draft($0)) }
+            commands.parkFocus = { [weak self] in self?.parkFocus() }
+            gtk_box_append(column.cast(to: GtkBox.self), commands.widget)
             gtk_box_append(column.cast(to: GtkBox.self), composer.widget)
             composer.parkFocus = { [weak transcript] in transcript?.takeFocus() }
             composer.isFocusParked = { [weak transcript] in transcript?.hasFocus ?? false }
@@ -119,12 +130,16 @@ public final class ChatGtkView {
             }
             gtk_widget_add_controller(column, keys)
         }
+        status.onChoose = { [store] in store.setConfigOption($0, value: $1) }
+        status.parkFocus = { [weak self] in self?.parkFocus() }
+        gtk_box_append(column.cast(to: GtkBox.self), status.widget)
         transcript.onViewChanged = { [weak self] in
             if let self, permission != nil {
                 mark(.permission)
             }
             if let self {
                 plan?.limit = planLimit
+                commands.list.limit = commandLimit
             }
         }
         transcript.onFollowingChanged = { [store] following in
@@ -179,7 +194,7 @@ public final class ChatGtkView {
         }
         isObserving = true
         // At once, so the first frame has the rows.
-        marked = [.items, .generation, .composer, .waiting, .permission, .plan]
+        marked = [.items, .generation, .composer, .waiting, .permission, .plan, .commands, .status]
         update()
     }
 
@@ -232,6 +247,16 @@ public final class ChatGtkView {
         if parts.contains(.permission) {
             showPermission()
         }
+        if composer != nil, parts.contains(.commands) {
+            commands.list.limit = commandLimit
+            commands.show(read(.commands) {
+                let now = ChatGtkComposer.State(store, configuration)
+                return now.isPaused ? [] : SlashCommandMenu.matches(draft: now.draft, commands: store.availableCommands)
+            })
+        }
+        if parts.contains(.status) {
+            status.show(read(.status) { ChatGtkStatusLine.State(store, configuration) })
+        }
         if let composer, parts.contains(.composer) {
             composer.show(read(.composer) { ChatGtkComposer.State(store, configuration) })
         }
@@ -246,6 +271,11 @@ public final class ChatGtkView {
         composer?.willParkFocus()
         transcript.takeFocus()
         mark(.composer)
+    }
+
+    /// All five and the line under them fit in most chats.
+    private var commandLimit: Int32 {
+        max(60, gtk_widget_get_height(UnsafeMutablePointer<GtkWidget>(widget)) * 2 / 5)
     }
 
     // MARK: - The plan
