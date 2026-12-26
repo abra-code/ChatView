@@ -254,7 +254,7 @@ enum ChatTimestamp {
     }
 }
 
-enum ChatTranscriptLayout {
+@_spi(ChatViewHost) public enum ChatTranscriptLayout {
 
     /// One transcript item reduced to just what layout needs.
     struct Input: Equatable {
@@ -275,13 +275,13 @@ enum ChatTranscriptLayout {
     }
 
     /// Per-item placement derived from the sequence.
-    struct Info: Equatable {
+    public struct Info: Equatable {
         /// First item of its run (its sender label renders above it).
-        var isFirstInRun: Bool
+        public var isFirstInRun: Bool
         /// Last item of its run (its timestamp / delivery caption and avatar render at it).
-        var isLastInRun: Bool
+        public var isLastInRun: Bool
         /// A day-separator caption renders immediately before this item (the calendar day advanced).
-        var startsNewDay: Bool
+        public var startsNewDay: Bool
     }
 
     /// Default run window: consecutive same-sender items within this many seconds group.

@@ -8,7 +8,7 @@
 // The v1 store suites (ChatRouterTests, ChatTranscriptSeamTests) are untouched and stay green.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class P3Logger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

@@ -15,7 +15,7 @@
 
 import XCTest
 import AppKit
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 final class ChatTranscriptScrollerTests: XCTestCase {

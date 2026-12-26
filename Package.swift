@@ -16,12 +16,16 @@
 
 // On Linux and Windows the ChatView module holds everything but the SwiftUI view: the model, the configuration,
 // the store, the search and the two scripted transports, over FoundationEssentials only. On Linux it has a GTK 4 view
-// too (Gtk/: ChatGtkView). On Windows a host draws them.
+// too (Gtk/: ChatGtkView). On Windows a host draws them, with the interface marked @_spi(ChatViewHost). It is for such a
+// view only, and changes without notice.
 // The ChatViewOpenAI and ChatViewACP products are on both too, the second with acp-remote only. On Linux they use
 // libsoup 3: building them needs its development package, and https and wss need glib-networking when they run. The core
 // needs neither. On Windows they use WinHTTP, a part of the system.
 
 import PackageDescription
+
+// What a view outside this package uses: @_spi(ChatViewHost).
+let hostTests: Target = .testTarget(name: "ChatViewHostTests", dependencies: ["ChatView"], path: "Tests/HostTests")
 
 #if os(Linux) || os(Windows)
 let openAITests: Target = .testTarget(
@@ -71,8 +75,9 @@ let transportTargets: [Target] = [
 ]
 #else
 let viewTargets: [Target] = []
-let viewDependencies: [Target.Dependency] = []
-let viewPackages: [Package.Dependency] = []
+// How the changes of a file are worked out, for the permission card. The host draws them.
+let viewDependencies: [Target.Dependency] = [.product(name: "DiffView", package: "DiffView")]
+let viewPackages: [Package.Dependency] = [.package(url: "https://github.com/abra-code/DiffView", from: "0.3.2")]
 let otherPlatformsView = ["Gtk"]   // the Linux view and its tests
 let transportProducts: [Product] = [
     .library(name: "ChatViewACP", targets: ["ChatViewACP"]),
@@ -125,6 +130,7 @@ let package = Package(
                 "ChatTranscriptScrollerTests.swift",
             ] + otherPlatformsView
         ),
+        hostTests,
     ] + viewTargets + transportTargets
 )
 #else
@@ -199,6 +205,7 @@ let package = Package(
         .target(name: "ACPBridgeCore", dependencies: ["ChatView", "ChatViewACP"], path: "Sources/ACPBridge"),
         .executableTarget(name: "chatview-acp-bridge", dependencies: ["ACPBridgeCore"], path: "Sources/ACPBridgeCLI"),
         .testTarget(name: "ChatViewTests", dependencies: ["ChatView"], path: "Tests/ChatViewTests", exclude: ["Gtk"]),
+        hostTests,
         // The demo screen is the REFERENCE host implementation of the checkpoint contract, and
         // a non-atomic host is the one failure the design cannot close in code. A
         // reference that is only checked by eye is not a reference, so its persistence is tested.

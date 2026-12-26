@@ -15,8 +15,8 @@ import Combine
 /// Apple platforms.
 public typealias ChatObservation = AnyCancellable
 #else
-typealias ObservableObject = ChatObservableObject
-typealias Published = ChatPublished
+@_spi(ChatViewHost) public typealias ObservableObject = ChatObservableObject
+@_spi(ChatViewHost) public typealias Published = ChatPublished
 
 /// An observation of a host channel; it ends when cancelled or released (AnyCancellable on Apple platforms).
 public final class ChatObservation {
@@ -63,28 +63,28 @@ extension ChatObservation: Hashable {
 
 /// The stand-in for ObservableObject. Built on every platform, so its tests run on a Mac too; the store
 /// conforms to it only where there is no Combine.
-protocol ChatObservableObject: AnyObject, Observable {}
+@_spi(ChatViewHost) public protocol ChatObservableObject: AnyObject, Observable {}
 
 /// The stand-in for @Published: a read is tracked by Swift Observation and a write is reported to it.
 /// Like @Published, the report comes before the new value is stored, so an observer that reads the
 /// property right then still sees the old one.
 @propertyWrapper
-struct ChatPublished<Value> {
+@_spi(ChatViewHost) public struct ChatPublished<Value> {
     private var value: Value
     private let registrar = ObservationRegistrar()
 
-    init(wrappedValue: Value) {
+    public init(wrappedValue: Value) {
         value = wrappedValue
     }
 
     @available(*, unavailable, message: "@ChatPublished works only in a class that is a ChatObservableObject")
-    var wrappedValue: Value {
+    public var wrappedValue: Value {
         get { fatalError("unavailable") }
         set { fatalError("unavailable") }
     }
 
     // Reaching the owner takes this underscored form of the subscript; it is how @Published works too.
-    static subscript<Owner: ChatObservableObject>(
+    public static subscript<Owner: ChatObservableObject>(
         _enclosingInstance owner: Owner,
         wrapped wrapped: ReferenceWritableKeyPath<Owner, Value>,
         storage storage: ReferenceWritableKeyPath<Owner, ChatPublished<Value>>

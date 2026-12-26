@@ -6,7 +6,7 @@
 
 import XCTest
 import RichText
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private func textRange(_ location: Int, length: Int) -> ChatTextRange {
     #if os(Linux) || os(Windows)

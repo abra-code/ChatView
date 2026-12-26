@@ -9,7 +9,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import Combine
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 private final class PagingSource: ChatContentSource {

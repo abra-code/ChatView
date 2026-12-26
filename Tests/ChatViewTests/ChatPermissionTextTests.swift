@@ -2,7 +2,7 @@
 
 import RichText
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatPermissionTextTests: XCTestCase {
     func testCharactersWithoutALookAreShownByTheirNumber() {

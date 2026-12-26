@@ -5,7 +5,7 @@
 // day-separator placement between calendar days. Deterministic (a fixed UTC calendar).
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatTimestampTests: XCTestCase {
 

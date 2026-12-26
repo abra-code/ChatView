@@ -16,10 +16,10 @@ import RichText
 
 // MARK: - Characters without a look of their own
 
-enum ChatVisibleText {
+@_spi(ChatViewHost) public enum ChatVisibleText {
     /// A text in which the reader sees every character, with "<U+202E>" for one that has no look of its own. A command or
     /// a path could look like another one with them, and the user is asked whether it may run.
-    static func visible(_ text: String) -> String {
+    public static func visible(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: isUnseen) else {
             return text
         }
@@ -47,7 +47,7 @@ enum ChatVisibleText {
     }
 
     /// The document of a call's Markdown, where "&#x202E;" has become a character by now.
-    static func document(markdown: String) -> RichTextDocument {
+    public static func document(markdown: String) -> RichTextDocument {
         RichTextDocument(blocks: RichTextMarkdownParser.parse(visible(markdown)).map(visible))
     }
 
@@ -392,22 +392,22 @@ struct ChatMarkdownWords {
 // MARK: - The call that is asked about
 
 /// How much of a call its card shows. One that is asked about is shown at length; more would only make the view slow.
-struct ToolDetailLimits: Equatable {
-    var text: Int
-    var diffLines: Int
+@_spi(ChatViewHost) public struct ToolDetailLimits: Equatable, Sendable {
+    public var text: Int
+    public var diffLines: Int
 
-    static let preview = ToolDetailLimits(text: ToolDetailText.cap, diffLines: 300)
-    static let asked = ToolDetailLimits(text: 100_000, diffLines: 2_000)
+    public static let preview = ToolDetailLimits(text: ToolDetailText.cap, diffLines: 300)
+    public static let asked = ToolDetailLimits(text: 100_000, diffLines: 2_000)
 }
 
 extension ToolCallModel {
     /// Whether the card has more than a title to show.
-    func hasDetail(showsDiff: Bool) -> Bool {
+    @_spi(ChatViewHost) public func hasDetail(showsDiff: Bool) -> Bool {
         !contentText.isEmpty || (showsDiff && diff != nil) || rawInput != nil || rawOutput != nil
     }
 
     /// Whether the open card of a call that is asked about leaves out nothing of what the call is going to do.
-    func isShownWhole(showsDiff: Bool) -> Bool {
+    @_spi(ChatViewHost) public func isShownWhole(showsDiff: Bool) -> Bool {
         let limits = ToolDetailLimits.asked
         let body = ToolDetailText.body(of: self)
         guard [body, rawInput ?? ""].allSatisfy({ ToolDetailText.capped($0, limit: limits.text) == $0 }) else {
@@ -436,10 +436,12 @@ extension ToolCallModel {
 
 /// `isShownWhole` of the last call it was asked for: it reads the Markdown and works out the diff, and the view asks with
 /// each change of anything.
-final class ToolCallCoverage {
+@_spi(ChatViewHost) public final class ToolCallCoverage {
     private var last: (call: ToolCallModel, showsDiff: Bool, isWhole: Bool)?
 
-    func isWhole(_ call: ToolCallModel, showsDiff: Bool) -> Bool {
+    public init() {}
+
+    public func isWhole(_ call: ToolCallModel, showsDiff: Bool) -> Bool {
         var call = call
         if call.rawOutput != call.contentText {
             call.rawOutput = nil   // does not count, and it can stream
@@ -457,7 +459,7 @@ final class ToolCallCoverage {
 
 extension PermissionRequest.Option.Kind {
     /// What the option does. Its name may say something else.
-    var effect: String {
+    @_spi(ChatViewHost) public var effect: String {
         switch self {
         case .allowOnce:    return "Allows it this time"
         case .allowAlways:  return "Allows it always"
@@ -467,10 +469,10 @@ extension PermissionRequest.Option.Kind {
     }
 }
 
-enum ChatPermissionText {
+@_spi(ChatViewHost) public enum ChatPermissionText {
     /// The names of the options as they are shown: with what an option does where the name is nothing one can see, and
     /// also where two read the same.
-    static func labels(of options: [PermissionRequest.Option]) -> [String] {
+    public static func labels(of options: [PermissionRequest.Option]) -> [String] {
         let names = options.map { option in
             let name = ChatVisibleText.visible(option.name)
             return look(of: name).isEmpty ? option.kind.effect : name
@@ -486,18 +488,24 @@ enum ChatPermissionText {
     }
 
     /// What there is to see of the call: nil without one, or when it has nothing but a title.
-    struct Call: Equatable {
-        var isOpen: Bool
-        var isWhole: Bool
-        var isInView: Bool
+    public struct Call: Equatable {
+        public var isOpen: Bool
+        public var isWhole: Bool
+        public var isInView: Bool
 
-        var canBeShown: Bool {
+        public init(isOpen: Bool, isWhole: Bool, isInView: Bool) {
+            self.isOpen = isOpen
+            self.isWhole = isWhole
+            self.isInView = isInView
+        }
+
+        public var canBeShown: Bool {
             !isOpen || !isInView
         }
     }
 
     /// What the card says about what is not to be seen. Empty when all is.
-    static func notice(isQuestionCut: Bool, areOptionsCut: Bool, call: Call?) -> String {
+    public static func notice(isQuestionCut: Bool, areOptionsCut: Bool, call: Call?) -> String {
         var says: [String] = []
         if isQuestionCut {
             says.append("The question is longer than what is in view.")

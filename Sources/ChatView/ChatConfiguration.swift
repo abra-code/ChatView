@@ -320,7 +320,7 @@ public struct ChatConfiguration {
 
 extension ChatConfiguration.RemoteImages {
     /// The RichText policy that implements this setting.
-    var richText: RichTextRemoteImages {
+    @_spi(ChatViewHost) public var richText: RichTextRemoteImages {
         switch self {
         case .automatic: return .automatic
         case .onClick: return .onClick

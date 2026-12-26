@@ -11,17 +11,17 @@ import Foundation
 
 /// One transcript item reduced to what a dual row renders: the resolved sender identity, the
 /// parsed timestamp, self-authorship, and the run/day placement from ChatTranscriptLayout.
-struct DualRowContext: Identifiable, Equatable {
-    let id: String
-    let item: ChatItem
-    let info: ChatTranscriptLayout.Info
-    let isSelf: Bool
-    let senderName: String?
-    let avatarURL: String?
-    let timestamp: Date?
+@_spi(ChatViewHost) public struct DualRowContext: Identifiable, Equatable {
+    public let id: String
+    public let item: ChatItem
+    public let info: ChatTranscriptLayout.Info
+    public let isSelf: Bool
+    public let senderName: String?
+    public let avatarURL: String?
+    public let timestamp: Date?
 
     /// The row of each item, in their order.
-    static func rows(_ items: [ChatItem], _ senders: ChatSenders) -> [DualRowContext] {
+    public static func rows(_ items: [ChatItem], _ senders: ChatSenders) -> [DualRowContext] {
         let sent = items.map(Sent.init)
         let inputs = zip(items, sent).map { item, sent in
             // system / error / member / call / thought / toolCall: never grouped; unique key.
@@ -72,7 +72,7 @@ struct DualRowContext: Identifiable, Equatable {
 }
 
 extension ChatItem {
-    var reactions: [Reaction] {
+    @_spi(ChatViewHost) public var reactions: [Reaction] {
         switch self {
         case .message(let message): message.reactions ?? []
         case .image(let image): image.reactions ?? []
@@ -83,21 +83,21 @@ extension ChatItem {
 }
 
 /// Who the senders are: what an item says of itself comes first, then the roster, then the role's label.
-struct ChatSenders {
+@_spi(ChatViewHost) public struct ChatSenders {
     /// Show a sender-name label above the first message of a run when role labels are on, or when the
     /// conversation has more than one non-self participant (a group).
-    let showsNames: Bool
+    public let showsNames: Bool
     private let roster: [String: Participant]
     private let labels: (ChatRole) -> String
 
-    init(_ participants: [Participant], _ configuration: ChatConfiguration) {
+    public init(_ participants: [Participant], _ configuration: ChatConfiguration) {
         roster = Dictionary(participants.map { ($0.id, $0) }) { first, _ in first }
         labels = { configuration.style(for: $0).label }
         showsNames = configuration.showRoleLabels || participants.count { $0.isSelf != true } > 1
     }
 
     /// Self is role `.local`, or a sender marked isSelf in the roster (the user on another device).
-    func isSelf(role: ChatRole, senderID: String?) -> Bool {
+    public func isSelf(role: ChatRole, senderID: String?) -> Bool {
         role == .local || senderID.flatMap { roster[$0] }?.isSelf == true
     }
 
@@ -105,7 +105,7 @@ struct ChatSenders {
         isSelf(role: role, senderID: senderID) ? "self" : senderID ?? role.rawValue
     }
 
-    func name(role: ChatRole, senderID: String?, explicit: String?) -> String? {
+    public func name(role: ChatRole, senderID: String?, explicit: String?) -> String? {
         if let explicit, !explicit.isEmpty {
             return explicit
         }
@@ -126,13 +126,13 @@ struct ChatSenders {
 
 /// What the next message answers, for the banner over the composer: the message's text, or the caption or the name of a picture
 /// or a file.
-struct ChatReplyTarget: Equatable, Identifiable {
-    let id: String
-    let excerpt: String
-    let sender: String?
+@_spi(ChatViewHost) public struct ChatReplyTarget: Equatable, Identifiable {
+    public let id: String
+    public let excerpt: String
+    public let sender: String?
 
     /// None for an item that cannot be answered.
-    init?(_ item: ChatItem, _ senders: ChatSenders) {
+    public init?(_ item: ChatItem, _ senders: ChatSenders) {
         id = item.id
         switch item {
         case .message(let message) where message.deleted != true:
@@ -149,7 +149,7 @@ struct ChatReplyTarget: Equatable, Identifiable {
         }
     }
 
-    var title: String { sender.map { "Replying to \($0)" } ?? "Replying" }
+    public var title: String { sender.map { "Replying to \($0)" } ?? "Replying" }
 
     private static func excerpt(_ text: String) -> String {
         let oneLine = text.replacingScalar("\n", with: " ").trimmingWhitespaceAndNewlines()
@@ -158,13 +158,13 @@ struct ChatReplyTarget: Equatable, Identifiable {
 }
 
 /// The words and signs around a bubble.
-enum ChatDualText {
+@_spi(ChatViewHost) public enum ChatDualText {
     /// The reactions that the menu of a message offers, in this order: thumbs up, heart, tears of joy, open mouth, crying,
     /// folded hands.
-    static let quickReactions = ["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"]
+    public static let quickReactions = ["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"]
 
     /// Under the last message of a run: the time, and that it was edited.
-    static func time(_ timestamp: Date?, isEdited: Bool, showsTime: Bool) -> String? {
+    public static func time(_ timestamp: Date?, isEdited: Bool, showsTime: Bool) -> String? {
         guard showsTime, let timestamp else {
             // An edited message with no timestamp still shows the edited badge.
             return isEdited ? "(edited)" : nil
@@ -173,7 +173,7 @@ enum ChatDualText {
     }
 
     /// `action` is what the user does on the platform: "tap" or "click".
-    static func delivery(_ status: MessageStatus, action: String = "tap") -> String {
+    public static func delivery(_ status: MessageStatus, action: String = "tap") -> String {
         switch status {
         case .sending:   "Sending\u{2026}"
         case .sent:      "Sent"
@@ -183,14 +183,14 @@ enum ChatDualText {
         }
     }
 
-    static let deleted = "Message deleted"
+    public static let deleted = "Message deleted"
 
-    static func transferFailed(action: String = "tap") -> String {
+    public static func transferFailed(action: String = "tap") -> String {
         "Transfer failed \u{2013} \(action) to retry"
     }
 
     /// Under the name of a file: its size, or the length of a voice message, and how far the transfer is.
-    static func fileDetail(_ file: ChatFile) -> String {
+    public static func fileDetail(_ file: ChatFile) -> String {
         var parts: [String] = []
         if file.kind == .voice {
             if let seconds = file.durationSeconds {
@@ -209,7 +209,7 @@ enum ChatDualText {
     }
 
     /// The part of a file that is there, 0...1. A transport can say any number.
-    static func transferred(_ file: ChatFile) -> Double {
+    public static func transferred(_ file: ChatFile) -> Double {
         guard let progress = file.progress, progress > 0 else {
             return 0
         }
@@ -217,7 +217,7 @@ enum ChatDualText {
     }
 
     /// "999 bytes", "12 KB", "1.3 MB", "2.25 GB".
-    static func fileSize(_ bytes: Int) -> String {
+    public static func fileSize(_ bytes: Int) -> String {
         #if canImport(Darwin)
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
@@ -252,7 +252,7 @@ enum ChatDualText {
         return "\(bytes) bytes"
     }
 
-    static func typing(_ names: [String?]) -> String? {
+    public static func typing(_ names: [String?]) -> String? {
         let known = names.compactMap { $0 }.filter { !$0.isEmpty }
         switch known.count {
         case 0:  return nil
@@ -263,13 +263,13 @@ enum ChatDualText {
     }
 
     /// In the place of an avatar.
-    static func initials(_ name: String?) -> String {
+    public static func initials(_ name: String?) -> String {
         let letters = (name ?? "").split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()
         return letters.isEmpty ? "?" : letters.uppercased()
     }
 
     /// The tint token of the disc behind the initials: always the same one for a name.
-    static func discTint(_ name: String?) -> String {
+    public static func discTint(_ name: String?) -> String {
         let tints = ["blue", "green", "orange", "purple", "pink", "teal", "indigo", "red"]
         var hash = 5381
         for byte in (name ?? "").utf8 {

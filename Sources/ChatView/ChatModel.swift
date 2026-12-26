@@ -1162,7 +1162,7 @@ enum ChatItemExcerpt {
 
 extension ChatItem {
     /// The time of the item, for the kinds that have one.
-    var timestamp: String? {
+    @_spi(ChatViewHost) public var timestamp: String? {
         switch self {
         case .message(let message): message.timestamp
         case .thought(let thought): thought.timestamp

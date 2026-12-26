@@ -10,7 +10,7 @@
 // so each test uses a protocol name unique to it to avoid cross-test pollution.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class RegistryTestLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

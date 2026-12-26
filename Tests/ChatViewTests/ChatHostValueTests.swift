@@ -4,7 +4,7 @@
 // Apple platforms, run here on plain Swift values and compared with Foundation.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class WarningLogger: ChatLogger, @unchecked Sendable {
     private let lock = NSLock()

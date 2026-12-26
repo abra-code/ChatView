@@ -9,7 +9,7 @@
 // condense - full fidelity, no error, just a slower turn nobody attributes to a bug.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 /// Records what each prime was asked to do. The condense argument is the whole point: a transport
 /// that only counted primes could not tell a re-prime carrying the new choice from one carrying

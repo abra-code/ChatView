@@ -3,7 +3,7 @@
 // Dates in the transcript: DateFormatter's on Apple platforms, and what is written where no host gives any.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatDateTests: XCTestCase {
 

@@ -7,7 +7,7 @@
 
 import XCTest
 import SwiftUI
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 final class ChatDualSnapshotTests: XCTestCase {

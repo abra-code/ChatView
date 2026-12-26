@@ -5,7 +5,7 @@
 
 import Foundation
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 private final class PeopleSource: ChatContentSource {

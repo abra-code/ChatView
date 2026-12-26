@@ -8,7 +8,7 @@ import FoundationEssentials
 import Glibc
 import RichText
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 private var displayOpened: Bool?

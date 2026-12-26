@@ -23,7 +23,7 @@
 // decoder is written against that README, not against this file. Keep the two in lockstep.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 // MARK: - Shared support
 

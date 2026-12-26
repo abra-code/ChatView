@@ -10,7 +10,7 @@
 // (isConfigured == false, no transport); readOnly never builds a transport.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class InjectionTestLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

@@ -7,7 +7,7 @@ import CChatViewGtk
 import FoundationEssentials
 import RichText
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private struct SilentLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

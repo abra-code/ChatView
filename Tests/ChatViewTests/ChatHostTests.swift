@@ -1,7 +1,7 @@
 // Tests/ChatViewTests/ChatHostTests.swift
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatHostTests: XCTestCase {
     func testClassification() {

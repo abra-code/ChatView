@@ -7,7 +7,7 @@
 // verified visually in the demo apps), so these tests cover only ActionUIChat's own transport logic.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatReplyContentTests: XCTestCase {
 

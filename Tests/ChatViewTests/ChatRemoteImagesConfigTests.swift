@@ -8,7 +8,7 @@
 
 import XCTest
 import RichText
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class RemoteImagesLogger: ChatLogger, @unchecked Sendable {
     private let lock = NSLock()

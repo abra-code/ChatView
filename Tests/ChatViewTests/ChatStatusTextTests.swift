@@ -3,7 +3,7 @@
 // The words of the plan's caption and of the status line.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatStatusTextTests: XCTestCase {
     private func usage(_ used: Int, of size: Int? = nil, cost: Double? = nil, _ currency: String? = nil) -> String {

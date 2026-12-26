@@ -11,7 +11,7 @@
 // to the bottom reports distance 0.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 final class ChatScrollPinTests: XCTestCase {

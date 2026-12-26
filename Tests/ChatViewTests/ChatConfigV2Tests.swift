@@ -7,7 +7,7 @@
 // attachActionID mapping and validate() handling are covered in the ActionUIChat add-on.)
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class ConfigV2Logger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

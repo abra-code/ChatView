@@ -8,7 +8,7 @@
 // is idle at stepMs 0 once the scripted beats have run).
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class EventSink: @unchecked Sendable {
     private let lock = NSLock()

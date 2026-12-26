@@ -7,7 +7,7 @@
 // rather than the edge one.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class SessionEventTests: XCTestCase {
 

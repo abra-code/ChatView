@@ -16,7 +16,7 @@
 
 import XCTest
 @testable import ChatViewACP
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class PrimingTestLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

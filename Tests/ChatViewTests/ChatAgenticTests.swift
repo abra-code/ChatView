@@ -9,7 +9,7 @@
 // contract the ACP transport (next change) maps onto.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class TestLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

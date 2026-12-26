@@ -5,7 +5,7 @@
 
 import Foundation
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 /// What reached a transport, in order: a command as its text or name.
 private final class CommandLog: @unchecked Sendable {

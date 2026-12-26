@@ -6,7 +6,7 @@
 // appending a live turn, and the readOnly / properties.content config parsing.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 private final class HistoryTestLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}

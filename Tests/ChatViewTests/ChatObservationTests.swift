@@ -9,7 +9,7 @@ import XCTest
 #if canImport(Combine)
 import Combine
 #endif
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 final class ChatObservationTests: XCTestCase {

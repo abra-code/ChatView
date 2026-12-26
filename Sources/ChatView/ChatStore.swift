@@ -127,41 +127,41 @@ enum ChatPrimeDirective: Equatable {
 /// behind the status bar's context indicator (an online/offline-style cue) and the deferred
 /// prime decision at send time. Optimistic by construction: a transport that cannot prime
 /// (no capability) logs a warning instead of failing, so the indicator reflects intent.
-enum ChatContextState: Equatable {
+@_spi(ChatViewHost) public enum ChatContextState: Equatable {
     case synced    // the agent remembers the conversation shown
     case pending   // the conversation shown reaches the agent with the next message
     case fresh     // intentionally empty context behind a displayed transcript ("prime": false)
 }
 
 @MainActor
-final class ChatStore: ObservableObject {
+@_spi(ChatViewHost) public final class ChatStore: ObservableObject {
 
-    @Published private(set) var items: [ChatItem] = [] {
+    @Published public private(set) var items: [ChatItem] = [] {
         didSet { refreshFindIfNeeded(previous: oldValue) }
     }
-    @Published private(set) var transcriptGeneration = 0   // bumped when the transcript is replaced wholesale (a conversation loaded in place), so the view can reset scroll/pin state for the new conversation
-    @Published private(set) var isStreaming = false       // a reply turn is in flight
-    @Published private(set) var awaitingReply = false      // a prompt was submitted but no reply event has arrived yet - the "connecting / thinking" gap before the first token. The view shows a spinner while awaitingReply && !isStreaming (isStreaming only flips true on the first streamed event, not at submit).
-    @Published private(set) var isConfigured = false      // a viable transport has been built from states["config"]; the composer gates on this
-    @Published private(set) var pendingPermissions: [PermissionRequest] = []   // FIFO; the card shows the head
+    @Published public private(set) var transcriptGeneration = 0   // bumped when the transcript is replaced wholesale (a conversation loaded in place), so the view can reset scroll/pin state for the new conversation
+    @Published public private(set) var isStreaming = false       // a reply turn is in flight
+    @Published public private(set) var awaitingReply = false      // a prompt was submitted but no reply event has arrived yet - the "connecting / thinking" gap before the first token. The view shows a spinner while awaitingReply && !isStreaming (isStreaming only flips true on the first streamed event, not at submit).
+    @Published public private(set) var isConfigured = false      // a viable transport has been built from states["config"]; the composer gates on this
+    @Published public private(set) var pendingPermissions: [PermissionRequest] = []   // FIFO; the card shows the head
     /// The calls that were asked about. Their cards stay long: what is read does not get shorter with the answer.
-    private(set) var askedToolCalls: Set<String> = []
-    @Published private(set) var plan: [PlanEntry] = []    // the agent's current plan (whole-list replace)
-    @Published private(set) var usage: UsageInfo?         // latest token/cost status, when the agent reports it
-    @Published private(set) var configOptions: [SessionConfigOption] = []   // model/mode/... advertised at session start
+    public private(set) var askedToolCalls: Set<String> = []
+    @Published public private(set) var plan: [PlanEntry] = []    // the agent's current plan (whole-list replace)
+    @Published public private(set) var usage: UsageInfo?         // latest token/cost status, when the agent reports it
+    @Published public private(set) var configOptions: [SessionConfigOption] = []   // model/mode/... advertised at session start
     @Published private(set) var sessionInfo: AgentSessionInfo?              // identity/capabilities of the live agent session (nil until one is established)
-    @Published private(set) var availableCommands: [SlashCommand] = []      // the agent's slash commands (composer menu)
-    @Published private(set) var contextState: ChatContextState = .synced    // does the agent context match the display (status-bar indicator)
-    @Published var draft: String = ""                     // composer text
+    @Published public private(set) var availableCommands: [SlashCommand] = []      // the agent's slash commands (composer menu)
+    @Published public private(set) var contextState: ChatContextState = .synced    // does the agent context match the display (status-bar indicator)
+    @Published public var draft: String = ""                     // composer text
 
     // Person-to-person (v2) surfaces the view observes.
-    @Published private(set) var participants: [Participant] = []             // group roster (sender-name / avatar resolution)
-    @Published private(set) var typingParticipants: [TypingParticipant] = [] // who is currently typing (drives the typing row)
+    @Published public private(set) var participants: [Participant] = []             // group roster (sender-name / avatar resolution)
+    @Published public private(set) var typingParticipants: [TypingParticipant] = [] // who is currently typing (drives the typing row)
     @Published private(set) var hasEarlier: Bool = true                      // false once a history page reports no more
-    @Published private(set) var isLoadingEarlier: Bool = false               // a history page is in flight
+    @Published public private(set) var isLoadingEarlier: Bool = false               // a history page is in flight
     // Transcript find: the bar's state (query, hits, cursor). Recomputed when the query changes and
     // when the FINALIZED text of the transcript changes - never per streaming delta.
-    @Published private(set) var find = ChatFindState()
+    @Published public private(set) var find = ChatFindState()
     private let findTextCache = ChatSearchTextCache()
     private var lastAppliedSearchQuery: String?
     private var lastRejectedSearchValue: String?
@@ -170,14 +170,14 @@ final class ChatStore: ObservableObject {
 
     /// A participant currently shown in the typing indicator. `id` is the sender key (senderID, or a
     /// stable fallback for a rosterless 1:1 chat); `name` labels the row when known.
-    struct TypingParticipant: Identifiable, Equatable {
-        let id: String
-        let name: String?
+    public struct TypingParticipant: Identifiable, Equatable {
+        public let id: String
+        public let name: String?
     }
 
     private(set) var title: String?                       // app-owned session label, passed through the transcript
 
-    let config: ChatConfiguration
+    public let config: ChatConfiguration
     let logger: any ChatLogger
 
     // The host's event sink: outbound host-facing notifications (send / stop / attach /
@@ -352,6 +352,12 @@ final class ChatStore: ObservableObject {
         self.hostEvents = hostEvents
     }
 
+    /// For a view outside this package.
+    public convenience init(configuration: ChatConfiguration, logger: any ChatLogger, contentSource: (any ChatContentSource)?,
+                            hostEvents: ChatHostEventSink?) {
+        self.init(config: configuration, logger: logger, contentSource: contentSource, hostEvents: hostEvents)
+    }
+
     /// The active transport's advertised P2P capabilities (none before the transport is built).
     /// Every v2 affordance is gated on this AND the document's `features` config.
     private var capabilities: ChatTransportCapabilities {
@@ -361,13 +367,13 @@ final class ChatStore: ObservableObject {
     /// The composer may accept input only when the transport is not connection-gated, or is connected.
     /// A v1 / agent transport (reportsConnectionState == false) is always ready, so its composer is
     /// never connection-gated.
-    var isConnectionReady: Bool {
+    public var isConnectionReady: Bool {
         !capabilities.reportsConnectionState || connectionState == .connected
     }
 
     /// A one-line banner string when a reporting transport is not yet connected; nil otherwise (so a
     /// v1 / agent transport, or a connected one, shows no banner).
-    var connectionBannerText: String? {
+    public var connectionBannerText: String? {
         guard capabilities.reportsConnectionState, connectionState != .connected else {
             return nil
         }
@@ -384,7 +390,7 @@ final class ChatStore: ObservableObject {
     /// builds the transport and drains its event stream. Called from the view's `.onAppear`; safe to
     /// call again after `.onDisappear` (which tears the transport / subscription down but preserves the
     /// transcript): the pre-populated load runs only the first time, and the transport is rebuilt.
-    func start() {
+    public func start() {
         // One-time pre-populated load. A document `properties.content` (a preview / testing convenience,
         // NOT the production path) seeds the transcript before any transport runs.
         if !didLoadInitial {
@@ -724,7 +730,7 @@ final class ChatStore: ObservableObject {
     }
 
     /// Submits the current composer draft, if non-empty. `replyTo` (set by the reply flow) quotes a message.
-    func submitDraft(replyTo: String? = nil) {
+    public func submitDraft(replyTo: String? = nil) {
         let text = draft.trimmingWhitespaceAndNewlines()
         guard !text.isEmpty else { return }
         draft = ""
@@ -846,7 +852,7 @@ final class ChatStore: ObservableObject {
 
     /// Requests cancellation of the in-flight turn. The waiting permission requests go at once, as no option may
     /// allow something in a turn that the user has ended. The transport ends them on its side (see ChatCommand.cancel).
-    func stop() {
+    public func stop() {
         let generation = transportGeneration
         pendingPermissions.removeAll()
         emit(.stop)
@@ -858,7 +864,7 @@ final class ChatStore: ObservableObject {
     /// Deliberately NOT optimistic: the display updates when the transport confirms
     /// (.configOptionsChanged, or the agent's own current_mode_update), so a failed
     /// change never needs a revert.
-    func setConfigOption(_ optionID: String, value: String) {
+    public func setConfigOption(_ optionID: String, value: String) {
         commands?.send(.setConfigOption(optionID: optionID, value: value))
     }
 
@@ -866,7 +872,7 @@ final class ChatStore: ObservableObject {
     /// option IDs, or nil for a dismissal (the cancelled outcome). Dequeues the
     /// request and forwards the response to the transport, which unblocks (or
     /// abandons) the gated tool call.
-    func respondToPermission(_ requestID: String, optionID: String?) {
+    public func respondToPermission(_ requestID: String, optionID: String?) {
         pendingPermissions.removeAll { $0.id == requestID }
         commands?.send(.permissionResponse(requestID: requestID, optionID: optionID))
     }
@@ -876,15 +882,15 @@ final class ChatStore: ObservableObject {
     // An affordance shows only when the document enables the feature AND the transport backs it. The
     // command helpers below re-check the same gate defensively. `canAttach` is host-action-gated
     // (attach is a host concern, not a transport capability).
-    var canReact: Bool { config.features.reactions && capabilities.reactions }
-    var canEditMessages: Bool { config.features.editing && capabilities.editing }
-    var canDeleteMessages: Bool { config.features.deletion && capabilities.deletion }
-    var canReply: Bool { config.features.replies && capabilities.replies }
-    var canAttach: Bool { config.attachEnabled }
+    public var canReact: Bool { config.features.reactions && capabilities.reactions }
+    public var canEditMessages: Bool { config.features.editing && capabilities.editing }
+    public var canDeleteMessages: Bool { config.features.deletion && capabilities.deletion }
+    public var canReply: Bool { config.features.replies && capabilities.replies }
+    public var canAttach: Bool { config.attachEnabled }
 
     /// Emits the attach host event (the composer paperclip). The host mediates the picker
     /// and hands the file to its transport out of band. No-op when the host did not enable attach.
-    func triggerAttach() {
+    public func triggerAttach() {
         emit(.attach)
     }
 
@@ -896,7 +902,7 @@ final class ChatStore: ObservableObject {
 
     /// Toggles the local user's reaction with `emoji` on a message or a file / voice item. The add /
     /// remove direction is derived from the item's current reaction set (remove when already `mine`, else add).
-    func toggleReaction(itemID: String, emoji: String) {
+    public func toggleReaction(itemID: String, emoji: String) {
         guard config.features.reactions, capabilities.reactions else {
             return
         }
@@ -906,7 +912,7 @@ final class ChatStore: ObservableObject {
     }
 
     /// Edits an own message. Not optimistic: the transport confirms with `.messageEdited`.
-    func editMessage(itemID: String, newText: String) {
+    public func editMessage(itemID: String, newText: String) {
         guard config.features.editing, capabilities.editing else {
             return
         }
@@ -918,7 +924,7 @@ final class ChatStore: ObservableObject {
     }
 
     /// Deletes an own message. Not optimistic: the transport confirms with `.messageDeleted`.
-    func deleteMessage(itemID: String) {
+    public func deleteMessage(itemID: String) {
         guard config.features.deletion, capabilities.deletion else {
             return
         }
@@ -928,7 +934,7 @@ final class ChatStore: ObservableObject {
     /// Retries a `failed` message OR a `failed` file / voice transfer (the "tap to retry" affordance).
     /// Not feature-gated - resend is intrinsic to sending; it only reaches a P2P transport that produced
     /// the failed state. Both reuse the one `.resendMessage(itemID:)` command (no separate file case).
-    func resendMessage(itemID: String) {
+    public func resendMessage(itemID: String) {
         guard transport != nil else { return }   // the chat is closed: nobody would send it
         let itemID = currentID(itemID)
         let transcript = transcriptGeneration
@@ -957,7 +963,7 @@ final class ChatStore: ObservableObject {
     }
 
     /// Cancels an in-flight file / voice transfer.
-    func cancelFileTransfer(itemID: String) {
+    public func cancelFileTransfer(itemID: String) {
         guard capabilities.fileTransfer else {
             return
         }
@@ -968,7 +974,7 @@ final class ChatStore: ObservableObject {
 
     /// The view reports whether the reader is near the top. The previous page is requested then, or as
     /// soon as there is a connection.
-    func setNearTop(_ isNearTop: Bool) {
+    public func setNearTop(_ isNearTop: Bool) {
         self.isNearTop = isNearTop
         loadEarlierIfNearTop()
     }
@@ -985,20 +991,20 @@ final class ChatStore: ObservableObject {
     }
 
     /// The view reports whether the transcript is pinned to the bottom (drives read receipts).
-    func setPinnedToBottom(_ pinned: Bool) {
+    public func setPinnedToBottom(_ pinned: Bool) {
         pinnedToBottom = pinned
         maybeScheduleReadMark()
     }
 
     /// The view reports whether the scene is active / foreground (drives read receipts).
-    func setSceneActive(_ active: Bool) {
+    public func setSceneActive(_ active: Bool) {
         sceneActive = active
         maybeScheduleReadMark()
     }
 
     /// Composer text activity: emit an outgoing typing signal, throttled to at most one per
     /// `typingThrottle` seconds. Called on each keystroke by the view when the draft is non-empty.
-    func notifyComposerActivity() {
+    public func notifyComposerActivity() {
         guard capabilities.typing else {
             return
         }
@@ -1012,7 +1018,7 @@ final class ChatStore: ObservableObject {
     }
 
     /// Ends the outgoing typing state (on send, clear, or blur). A no-op when not currently typing.
-    func stopTypingSignal() {
+    public func stopTypingSignal() {
         guard capabilities.typing, isTypingActive else {
             return
         }
@@ -1023,7 +1029,7 @@ final class ChatStore: ObservableObject {
 
     /// Finishes the transport (ending its event stream so the drain task completes)
     /// and tears down. Called from the view's `.onDisappear`; idempotent.
-    func teardown() {
+    public func teardown() {
         isTearingDown = true
         transportGeneration += 1
         eventTask?.cancel()
@@ -2206,7 +2212,7 @@ final class ChatStore: ObservableObject {
 
     /// What an item is called now, for what was begun under its first id: a menu, a question, a reply, an edit. An id
     /// that is in use again means the item that has it.
-    func currentID(_ id: String) -> String {
+    public func currentID(_ id: String) -> String {
         anyItemIndex(id) == nil ? confirmedIDs[id] ?? id : id
     }
 
@@ -2528,25 +2534,25 @@ private struct MessageIDConfirmation: Encodable {
 /// The transcript find bar's state. The store owns and recomputes it; the view renders it and hands
 /// each row the ranges that belong to it. `hits` are in transcript order, so next / previous walk the
 /// conversation top to bottom regardless of which item a hit is in.
-struct ChatFindState: Equatable {
-    var query: String = ""
-    var options: RichTextSearchOptions = .default
-    var scope: ChatSearchScope = .default
+@_spi(ChatViewHost) public struct ChatFindState: Equatable {
+    public internal(set) var query: String = ""
+    public internal(set) var options: RichTextSearchOptions = .default
+    public internal(set) var scope: ChatSearchScope = .default
     /// Whether the bar is shown. Independent of `query`: a host-injected query with the bar disabled
     /// highlights without presenting.
-    var isPresented = false
+    public internal(set) var isPresented = false
     /// Bumped by every `presentFind(focus: true)`, so a repeat Cmd-F while the bar is open still puts
     /// focus back in its field (a Bool that is already true would publish nothing). The bar records the
     /// request it honored in `focusHonored`, so a bar re-created later does not honor it twice.
-    var focusRequests = 0
-    var focusHonored = 0
-    var hits: [ChatSearchHit] = []
+    public internal(set) var focusRequests = 0
+    public internal(set) var focusHonored = 0
+    public internal(set) var hits: [ChatSearchHit] = []
     /// Index into `hits` of the hit the reader is on; nil when there are none.
-    var currentIndex: Int?
+    public internal(set) var currentIndex: Int?
     /// Hit indices grouped by item, for the rows.
-    var hitIndicesByItem: [String: [Int]] = [:]
+    public internal(set) var hitIndicesByItem: [String: [Int]] = [:]
 
-    var current: ChatSearchHit? {
+    public var current: ChatSearchHit? {
         guard let currentIndex, hits.indices.contains(currentIndex) else {
             return nil
         }
@@ -2555,7 +2561,7 @@ struct ChatFindState: Equatable {
 
     /// "3 of 12", "No matches", or "" for an empty (or blank) query; "Invalid expression" for a regular
     /// expression that does not compile, which is not the same as the conversation lacking it.
-    var summary: String {
+    public var summary: String {
         if query.trimmingWhitespaceAndNewlines().isEmpty {
             return ""
         }
@@ -2570,7 +2576,7 @@ struct ChatFindState: Equatable {
 
     /// The ranges to paint in one field of one item, and which of them is the current hit (an index
     /// into the returned ranges, not into `hits`). nil when the item has no hit in that field.
-    func ranges(for itemID: String, field: ChatSearchField) -> (ranges: [ChatTextRange], current: Int?)? {
+    public func ranges(for itemID: String, field: ChatSearchField) -> (ranges: [ChatTextRange], current: Int?)? {
         guard let indices = hitIndicesByItem[itemID] else {
             return nil
         }
@@ -2624,7 +2630,7 @@ extension ChatStore {
     /// Set the query. With `debounce` > 0 (the bar, per keystroke) the query is published at once so
     /// the field stays responsive, and the search itself runs once typing pauses; a host's channel
     /// and the tests pass 0 and get the hits immediately.
-    func setFindQuery(_ query: String, debounce: TimeInterval = 0) {
+    public func setFindQuery(_ query: String, debounce: TimeInterval = 0) {
         guard find.query != query else {
             return
         }
@@ -2639,7 +2645,7 @@ extension ChatStore {
         }
     }
 
-    func setFindOptions(_ options: RichTextSearchOptions) {
+    public func setFindOptions(_ options: RichTextSearchOptions) {
         guard find.options != options else {
             return
         }
@@ -2647,7 +2653,7 @@ extension ChatStore {
         recomputeFind()
     }
 
-    func setFindScope(_ scope: ChatSearchScope) {
+    public func setFindScope(_ scope: ChatSearchScope) {
         guard find.scope != scope else {
             return
         }
@@ -2655,18 +2661,18 @@ extension ChatStore {
         recomputeFind()
     }
 
-    func findNext() {
+    public func findNext() {
         find.step(by: 1)
     }
 
-    func findPrevious() {
+    public func findPrevious() {
         find.step(by: -1)
     }
 
     /// Show the bar. With `focus` (the reader's Cmd-F) its field takes focus, again if the bar is
     /// already open; without it (a host's search channel) the bar appears and focus stays where the
     /// reader is typing - in the host's own search field, which is what drove this.
-    func presentFind(focus: Bool = true) {
+    public func presentFind(focus: Bool = true) {
         find.isPresented = true
         if focus {
             find.focusRequests += 1
@@ -2674,12 +2680,12 @@ extension ChatStore {
     }
 
     /// The bar took the focus `focusRequests` asked for.
-    func markFindFocusHonored() {
+    public func markFindFocusHonored() {
         find.focusHonored = find.focusRequests
     }
 
     /// Hide the bar and clear the query, so nothing stays painted.
-    func dismissFind() {
+    public func dismissFind() {
         find.isPresented = false
         setFindQuery("")
     }

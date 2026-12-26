@@ -6,7 +6,7 @@
 #if canImport(AVFoundation)
 import XCTest
 import AsyncImageCache
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 @MainActor
 final class ChatLocalFileTests: XCTestCase {

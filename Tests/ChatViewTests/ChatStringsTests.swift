@@ -4,7 +4,7 @@
 // on String takes "e" + U+0301 and U+00E9 as equal.
 
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatStringsTests: XCTestCase {
 

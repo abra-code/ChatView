@@ -8,7 +8,7 @@ import FoundationEssentials
 import Foundation
 #endif
 import XCTest
-@testable import ChatView
+@_spi(ChatViewHost) @testable import ChatView
 
 final class ChatDualRowTests: XCTestCase {
     private struct SilentLogger: ChatLogger {
