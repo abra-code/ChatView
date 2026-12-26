@@ -22,6 +22,10 @@ final class ChatGtkThoughtCard {
     private var thought: ChatMessage
     /// While it is unfolded.
     private(set) var markdown: ChatGtkMarkdown?
+    /// What a search has found in it, folded or not.
+    var found: ChatGtkFound? {
+        didSet { markdown?.found = found }
+    }
 
     init(_ thought: ChatMessage, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
         self.thought = thought
@@ -31,6 +35,7 @@ final class ChatGtkThoughtCard {
             gtk_widget_add_css_class(box, ChatGtkStyle.thought)
             if let self {
                 let markdown = ChatGtkMarkdown(in: box.cast(to: GtkBox.self), look: look, allowsLink: allowsLink)
+                markdown.found = found
                 markdown.show(self.thought)
                 self.markdown = markdown
             }
@@ -70,7 +75,7 @@ final class ChatGtkToolCard {
     private var call: ToolCallModel
     private let header: UnsafeMutablePointer<GtkWidget>
     private let icon: UnsafeMutablePointer<GtkWidget>
-    private let title: UnsafeMutablePointer<GtkWidget>
+    let title: UnsafeMutablePointer<GtkWidget>
     private var status: UnsafeMutablePointer<GtkWidget>?
     private var shownStatus: ToolCallModel.Status?
     private var hasOpenedForRequest = false
@@ -78,6 +83,15 @@ final class ChatGtkToolCard {
     private var wasOpen = false
     private var isOpening = false
     private let pace = ChatGtkPace()
+
+    /// What a search has found in its texts, folded or not.
+    var found: [ChatSearchField: ChatGtkFound] = [:] {
+        didSet {
+            if found != oldValue {
+                mark()
+            }
+        }
+    }
 
     struct Request: Equatable {
         /// One is or was about it. It shows its title in full and its details at length.
@@ -161,8 +175,10 @@ final class ChatGtkToolCard {
         gtk_label_set_ellipsize(OpaquePointer(title), request.isAtLength ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END)
         gtk_label_set_lines(OpaquePointer(title), request.isAtLength ? -1 : look.compactToolCalls ? 1 : 2)
         // GtkLabel counts the lines of each paragraph by itself, so a title of many lines would get them all.
-        let line = name.split(whereSeparator: \.isNewline).joined(separator: " ")
+        // A space for each of them, so that what is found stays in its place.
+        let line = String(String.UnicodeScalarView(name.unicodeScalars.map { Character($0).isNewline ? " " : $0 }))
         gtk_label_set_text(OpaquePointer(title), request.isAtLength ? name : line)
+        ChatGtkFoundLabel(label: title).mark(found[.title])
         showStatus(new.status)
 
         let hasDetail = new.hasDetail(showsDiff: look.showsDiffs)
@@ -378,6 +394,28 @@ final class ChatGtkToolCard {
             shown.append(made)
         }
         removeParts(from: parts.count)
+        mark()
+    }
+
+    // MARK: - Find
+
+    /// The details that a search looks at, by their field.
+    var texts: [(field: ChatSearchField, view: RichTextGtkView)] {
+        shown.compactMap { part in
+            let field: ChatSearchField? = switch part.part {
+            case .markdown: .body
+            case .changes: nil
+            case .code(let title, _): title == "Input" ? .input : .output
+            }
+            return field.flatMap { field in part.text.map { (field, $0) } }
+        }
+    }
+
+    private func mark() {
+        ChatGtkFoundLabel(label: title).mark(found[.title])
+        for (field, view) in texts {
+            view.mark(found[field])
+        }
     }
 
     private func removeParts(from index: Int) {

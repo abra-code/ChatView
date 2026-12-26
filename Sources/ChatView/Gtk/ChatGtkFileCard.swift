@@ -24,6 +24,16 @@ final class ChatGtkFileCard {
     private let icon: Widget
     private var transfer: Widget?
     private var shownStatus: FileTransferStatus?
+    /// What a search has found in the file's name.
+    var found: ChatGtkFound? {
+        didSet {
+            if found != oldValue {
+                mark()
+            }
+        }
+    }
+    /// The name is shown as it is, so the places in it are right.
+    private var showsName = false
 
     init() {
         widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4)!
@@ -53,6 +63,8 @@ final class ChatGtkFileCard {
         gtk_image_set_from_icon_name(OpaquePointer(icon), isVoice ? "audio-input-microphone-symbolic" : "text-x-generic-symbolic")
         // A voice message is a recording. The name of its file says nothing.
         gtk_label_set_text(OpaquePointer(name), isVoice ? "Voice message" : ChatVisibleText.visible(file.name))
+        showsName = !isVoice && ChatVisibleText.visible(file.name) == file.name
+        mark()
         gtk_widget_set_tooltip_text(name, isVoice ? nil : ChatVisibleText.visible(file.name))
         let text = ChatDualText.fileDetail(file)
         gtk_label_set_text(OpaquePointer(detail), text)
@@ -65,6 +77,10 @@ final class ChatGtkFileCard {
         if let progress {
             gtk_progress_bar_set_fraction(OpaquePointer(progress), ChatDualText.transferred(file))
         }
+    }
+
+    private func mark() {
+        ChatGtkFoundLabel(label: name).mark(showsName ? found : nil)
     }
 
     private func showTransfer(_ status: FileTransferStatus) {

@@ -57,6 +57,14 @@ final class ChatGtkRow {
 
     let widget: Widget
     private(set) var entry: ChatGtkEntry
+    /// What a search has found in its texts.
+    var found: [ChatSearchField: ChatGtkFound] = [:] {
+        didSet {
+            if found != oldValue {
+                mark()
+            }
+        }
+    }
     var item: ChatItem { entry.item }
     /// Around the item in a chat between people.
     let placed: ChatGtkPlacedRow?
@@ -82,6 +90,11 @@ final class ChatGtkRow {
 
     var toolCard: ChatGtkToolCard? {
         if case .tool(let card) = content { card } else { nil }
+    }
+
+    /// The text of a row that is a caption.
+    var label: Widget? {
+        if case .caption(let label) = content { label } else { nil }
     }
 
     var picture: ChatGtkPicture? {
@@ -197,6 +210,7 @@ final class ChatGtkRow {
                 return false
             }
             gtk_label_set_text(OpaquePointer(label), text)
+            markCaption(label, new)
         }
         if let place = entry.place {
             placed?.show(place)
@@ -204,6 +218,66 @@ final class ChatGtkRow {
         self.entry = entry
         return true
     }
+
+    // MARK: - Find
+
+    private func mark() {
+        switch content {
+        case .message(let card): card.markdown.found = found[.body]
+        case .thought(let card): card.found = found[.body]
+        case .tool(let card): card.found = found
+        case .picture: break
+        case .bubble(let bubble):
+            bubble.found = found[.body]
+            bubble.file?.found = found[.fileName]
+        case .caption(let label): markCaption(label, item)
+        }
+    }
+
+    private func markCaption(_ label: Widget, _ item: ChatItem) {
+        let place = Self.foundLabel(label, item)
+        place.label.mark(found[place.field])
+    }
+
+    private static func foundLabel(_ label: Widget, _ item: ChatItem) -> (label: ChatGtkFoundLabel, field: ChatSearchField) {
+        if case .file = item {
+            return (ChatGtkFoundLabel(label: label, offset: fileTitle.unicodeScalars.count), .fileName)
+        }
+        return (ChatGtkFoundLabel(label: label), .caption)
+    }
+
+    /// Unfolds the part that has the match the reader is on.
+    func openFound(in field: ChatSearchField) {
+        switch content {
+        case .thought(let card): card.disclosure.isOpen = true
+        case .tool(let card) where field != .title: card.open()
+        default: break
+        }
+    }
+
+    /// Where the match is that the reader is on. The top of the row, when its text is not drawn.
+    func place(of field: ChatSearchField) -> ChatGtkFoundPlace {
+        guard let range = found[field]?.currentRange else {
+            return ChatGtkFoundPlace(widget: widget, top: 0, height: 1)
+        }
+        let text: RichTextGtkView? = switch content {
+        case .message(let card): card.body
+        case .thought(let card): card.markdown?.body
+        case .tool(let card): card.texts.first { $0.field == field }?.view
+        case .bubble(let bubble): field == .body ? bubble.markdown?.body : nil
+        case .picture, .caption: nil
+        }
+        if let text {
+            return text.place(of: range)
+        }
+        switch content {
+        case .tool(let card) where field == .title: return ChatGtkFoundLabel(label: card.title).place(of: range)
+        case .caption(let label): return Self.foundLabel(label, item).label.place(of: range)
+        default: return ChatGtkFoundPlace(widget: widget, top: 0, height: 1)
+        }
+    }
+
+    private static let fileTitle = "File: "
 
     /// The text of a row that is a caption. None for one that has a card.
     static func caption(_ item: ChatItem) -> String? {
@@ -219,7 +293,7 @@ final class ChatGtkRow {
         case .callEvent(let event):
             return CallEventText.caption(event)
         case .file(let file):
-            return "File: \(file.name)"
+            return fileTitle + file.name
         }
     }
 }
@@ -277,7 +351,7 @@ struct ChatGtkRoleCard {
 final class ChatGtkMessageCard {
     let widget: UnsafeMutablePointer<GtkWidget>
     private let role: ChatRole
-    private let markdown: ChatGtkMarkdown
+    let markdown: ChatGtkMarkdown
 
     /// The Markdown, once there is some.
     var body: RichTextGtkView? { markdown.body }

@@ -39,6 +39,7 @@ public final class ChatGtkView {
                 mark(.earlier)
                 mark(.typing)
                 mark(.plan)
+                mark(.find)
             }
             if let composer {
                 composer.configuration = configuration
@@ -65,6 +66,9 @@ public final class ChatGtkView {
 
     let store: ChatStore
     let transcript: ChatGtkTranscript
+    /// The first line of the view, while the user searches.
+    let findBar: ChatGtkFindBar
+    private var shownHit: ChatSearchHit?
     /// Over the transcript, while there is a plan.
     private(set) var plan: ChatGtkPlanPanel?
     /// The oldest permission request that waits, between the transcript and the composer.
@@ -94,6 +98,7 @@ public final class ChatGtkView {
         case plan
         case commands
         case status
+        case find
     }
 
     /// How long nothing has come of an answer before the transcript says so, in milliseconds. Most begin sooner, and a
@@ -120,10 +125,12 @@ public final class ChatGtkView {
         self.logger = logger
         transcript = ChatGtkTranscript(look: ChatGtkRowLook(configuration))
         menu = ChatGtkItemMenu(over: transcript.widget)
+        findBar = ChatGtkFindBar(store: store)
         composer = configuration.readOnly ? nil : ChatGtkComposer(store: store, configuration: configuration)
         let column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         widget = OpaquePointer(column)
         g_object_ref_sink(UnsafeMutableRawPointer(widget))
+        gtk_box_append(column.cast(to: GtkBox.self), findBar.widget)
         gtk_box_append(column.cast(to: GtkBox.self), transcript.widget)
         if let composer {
             commands.onChoose = { [weak composer] in composer?.replaceText(SlashCommandMenu.draft($0)) }
@@ -132,12 +139,12 @@ public final class ChatGtkView {
             gtk_box_append(column.cast(to: GtkBox.self), composer.widget)
             composer.parkFocus = { [weak transcript] in transcript?.takeFocus() }
             composer.isFocusParked = { [weak transcript] in transcript?.hasFocus ?? false }
-            let keys = gtk_event_controller_key_new()!
-            ChatGtkSignals.onKey(UnsafeMutableRawPointer(keys)) { [weak composer] key, _ in
-                key == guint(GDK_KEY_Escape) && composer?.escapePressed() == true
-            }
-            gtk_widget_add_controller(column, keys)
         }
+        let keys = gtk_event_controller_key_new()!
+        ChatGtkSignals.onKey(UnsafeMutableRawPointer(keys)) { [weak self] key, _ in
+            key == guint(GDK_KEY_Escape) && self?.escapePressed() == true
+        }
+        gtk_widget_add_controller(column, keys)
         status.onChoose = { [store] in store.setConfigOption($0, value: $1) }
         status.parkFocus = { [weak self] in self?.parkFocus() }
         gtk_box_append(column.cast(to: GtkBox.self), status.widget)
@@ -164,6 +171,7 @@ public final class ChatGtkView {
             transcript?.showItem(store.currentID(id))
         }
         connectMenu()
+        connectFind(column)
         transcript.onFollowingChanged = { [store] following in
             store.setPinnedToBottom(following)
         }
@@ -209,7 +217,7 @@ public final class ChatGtkView {
         }
         isObserving = true
         // At once, so the first frame has the rows.
-        marked = [.items, .earlier, .typing, .generation, .composer, .waiting, .permission, .plan, .commands, .status]
+        marked = [.items, .earlier, .typing, .generation, .composer, .waiting, .permission, .plan, .commands, .status, .find]
         update()
     }
 
@@ -250,6 +258,7 @@ public final class ChatGtkView {
         // The generation first: a new conversation is followed from its first layout on.
         if parts.contains(.generation) {
             _ = read(.generation) { store.transcriptGeneration }
+            shownHit = nil
             transcript.follow()
         }
         if parts.contains(.items) {
@@ -260,6 +269,10 @@ public final class ChatGtkView {
             })
             menu.update()
             checkTask()
+        }
+        // After the rows, which it marks.
+        if parts.contains(.find) {
+            showFind(read(.find) { store.find })
         }
         if parts.contains(.earlier) {
             transcript.isLoadingEarlier = read(.earlier) { configuration.alignment == .dual && store.isLoadingEarlier }
@@ -431,6 +444,49 @@ public final class ChatGtkView {
         max(60, gtk_widget_get_height(UnsafeMutablePointer<GtkWidget>(widget)) * 2 / 5)
     }
 
+    // MARK: - Find
+
+    /// Escape ends what the composer does first, and then the search.
+    func escapePressed() -> Bool {
+        if composer?.escapePressed() == true {
+            return true
+        }
+        guard store.find.isPresented else {
+            return false
+        }
+        store.dismissFind()
+        return true
+    }
+
+    private func showFind(_ find: ChatFindState) {
+        findBar.show(find, hasScopes: configuration.alignment != .dual)
+        transcript.find = find
+        if find.current != shownHit {
+            shownHit = find.current
+            transcript.showFound()
+        }
+    }
+
+    /// While the keyboard is anywhere in the view.
+    private func connectFind(_ column: UnsafeMutablePointer<GtkWidget>) {
+        findBar.parkFocus = { [weak self] in self?.parkFocus() }
+        let shortcuts = gtk_shortcut_controller_new()!
+        // A key that would do nothing goes on to the window.
+        func add(_ keys: String, whenClosed: Bool = false, _ action: @escaping @MainActor (ChatStore) -> Void) {
+            ChatGtkSignals.addShortcut(keys, to: shortcuts) { [weak self] in
+                guard let self, configuration.showFindBar, whenClosed || store.find.isPresented else {
+                    return false
+                }
+                action(store)
+                return true
+            }
+        }
+        add("<Control>f", whenClosed: true) { $0.presentFind() }
+        add("<Control>g") { $0.findNext() }
+        add("<Shift><Control>g") { $0.findPrevious() }
+        gtk_widget_add_controller(column, shortcuts)
+    }
+
     // MARK: - The plan
 
     /// A quarter of the view: a permission card can take two fifths.
@@ -453,7 +509,7 @@ public final class ChatGtkView {
         let panel = plan ?? ChatGtkPlanPanel(isOpen: configuration.surfaces.plan != .collapsed, limit: planLimit)
         panel.show(entries)
         if plan == nil {
-            gtk_box_prepend(UnsafeMutablePointer<GtkBox>(widget), panel.widget)
+            gtk_box_insert_child_after(UnsafeMutablePointer<GtkBox>(widget), panel.widget, findBar.widget)
             plan = panel
         }
     }

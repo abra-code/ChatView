@@ -98,12 +98,12 @@ final class ChatGtkPlanPanelTests: XCTestCase {
         send(steps(.completed, .inProgress, .pending), to: view)
         XCTAssertEqual(texts(view), ["Plan (1/3)", "Step 0", "Step 1", "Step 2"])
         let plan = try XCTUnwrap(view.plan)
-        XCTAssertEqual(children(Widget(view.widget)).prefix(2), [plan.widget, view.transcript.widget])
+        XCTAssertEqual(children(Widget(view.widget)).prefix(3), [view.findBar.widget, plan.widget, view.transcript.widget])
         XCTAssertGreaterThan(gtk_widget_get_height(plan.widget), 60, "all of its steps have room")
         XCTAssertFalse(try XCTUnwrap(plan.list).isCut)
         send([], to: view)
         XCTAssertNil(view.plan)
-        XCTAssertEqual(children(Widget(view.widget)).first, view.transcript.widget)
+        XCTAssertEqual(children(Widget(view.widget)).prefix(2), [view.findBar.widget, view.transcript.widget])
     }
 
     func testEachStateHasItsSign() throws {

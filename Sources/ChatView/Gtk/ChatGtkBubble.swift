@@ -124,6 +124,11 @@ final class ChatGtkBubble {
     /// Gets the id of a message that is quoted.
     var onOpenQuote: @MainActor (String) -> Void = { _ in }
 
+    /// What a search has found in the text.
+    var found: ChatGtkFound? {
+        didSet { markdown?.found = found }
+    }
+
     private(set) var reactions: ChatGtkReactions?
     private(set) var quote: ChatGtkQuote?
 
@@ -339,6 +344,7 @@ final class ChatGtkBubble {
             return markdown
         }
         let made = ChatGtkMarkdown(in: textBox.cast(to: GtkBox.self), look: look, allowsLink: allowsLink)
+        made.found = found
         markdown = made
         return made
     }

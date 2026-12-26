@@ -74,6 +74,11 @@ final class ChatGtkTranscript {
 
     private(set) var rows: [ChatGtkRow] = []
 
+    /// The search whose matches are marked.
+    var find = ChatFindState() {
+        didSet { mark() }
+    }
+
     /// The style sheet's, around the column.
     private static let padding = 12.0
 
@@ -192,6 +197,16 @@ final class ChatGtkTranscript {
         var isOver: Bool { g_get_monotonic_time() - start > 1_000_000 }
     }
     private var kept: Kept?
+    private var isMarked = false
+
+    /// A match that is brought into view, until the layout of its row has settled or the reader scrolls. The time begins when
+    /// there is a layout.
+    private struct Sought {
+        let row: ChatGtkRow
+        let field: ChatSearchField
+        var start: gint64?
+    }
+    private var sought: Sought?
 
     /// Coming this near to the end, going down, starts the following again.
     private static let nearEnd = 24.0
@@ -444,6 +459,7 @@ final class ChatGtkTranscript {
             remove(row)
         }
         rows.replaceSubrange(start..<oldEnd, with: shown)
+        mark(shown)
     }
 
     func setRequests(_ new: [String: ChatGtkToolCard.Request]) {
@@ -467,6 +483,9 @@ final class ChatGtkTranscript {
         }
         if kept?.row === row {
             kept = nil
+        }
+        if sought?.row === row {
+            sought = nil
         }
         gtk_box_remove(column, row.widget)
     }
@@ -529,6 +548,73 @@ final class ChatGtkTranscript {
         // Else the next message would take the reader back to the end.
         setFollowing(end - lastValue <= Self.nearEnd)
         return true
+    }
+
+    // MARK: - Find
+
+    /// All rows for a new search, or only `changed` ones: the others are marked for this search already. A streamed piece
+    /// changes one row, and 2,000 rows with many matches cost milliseconds.
+    private func mark(_ changed: [ChatGtkRow]? = nil) {
+        guard !find.hits.isEmpty || isMarked else {
+            return
+        }
+        if changed == nil {
+            isMarked = !find.hits.isEmpty
+        }
+        for row in changed ?? rows {
+            row.found = find.found(in: row.item.id)
+        }
+    }
+
+    /// Unfolds what has the match the reader is on, and brings the match into view.
+    func showFound() {
+        guard let hit = find.current, let row = rows.first(where: { $0.item.id == hit.itemID }) else {
+            sought = nil
+            return
+        }
+        row.openFound(in: hit.field)
+        (unfolding, kept) = (nil, nil)
+        sought = Sought(row: row, field: hit.field)
+        // Now, and again with each layout of what has unfolded.
+        placeSought()
+    }
+
+    /// A match in view stays where it is, and else it comes to the middle.
+    private func placeSought() {
+        guard let now = sought else {
+            return
+        }
+        let time = g_get_monotonic_time()
+        guard now.start.map({ time - $0 < 1_000_000 }) ?? true else {
+            sought = nil
+            return
+        }
+        let place = now.row.place(of: now.field)
+        var from = graphene_point_t(x: 0, y: Float(place.top))
+        var to = graphene_point_t()
+        let page = gtk_adjustment_get_page_size(adjustment)
+        guard page > 0, gtk_widget_get_height(place.widget) > 0,
+              gtk_widget_compute_point(place.widget, gtk_widget_get_parent(now.row.widget), &from, &to) != 0 else {
+            return
+        }
+        sought?.start = now.start ?? time
+        let top = Double(to.y) + Self.padding
+        let value = gtk_adjustment_get_value(adjustment)
+        let end = max(0, gtk_adjustment_get_upper(adjustment) - page)
+        var new = value
+        if top < value + Self.padding || top + place.height > value + page - Self.padding {
+            new = min(max(0, top - max(0, page - place.height) / 2), end)
+        }
+        // Else the next message would take the reader back to the end. A match that stays in sight changes nothing later, when
+        // an answer grows.
+        if now.start == nil || new != value {
+            setFollowing(end - new <= Self.nearEnd)
+        }
+        lastValue = new
+        if new != value {
+            gtk_adjustment_set_value(adjustment, new)
+            mustPlaceRows = true
+        }
     }
 
     // MARK: - Following the end
@@ -614,6 +700,7 @@ final class ChatGtkTranscript {
         if let unfolding {
             placeUnfolding(unfolding)
         }
+        placeSought()
         if isFollowing {
             kept = nil
             goToEnd()
@@ -665,6 +752,7 @@ final class ChatGtkTranscript {
         if moved != 0 {
             unfolding = nil
             kept = nil
+            sought = nil
         }
         if moved < 0 {
             setFollowing(false)

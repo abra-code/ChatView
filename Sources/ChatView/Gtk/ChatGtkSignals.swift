@@ -66,6 +66,11 @@ private let releaseWithClosure: @convention(c) (gpointer?, UnsafeMutablePointer<
     }
 }
 
+private final class ShortcutHandler {
+    let run: @MainActor () -> Bool
+    init(_ run: @escaping @MainActor () -> Bool) { self.run = run }
+}
+
 @MainActor
 enum ChatGtkSignals {
     /// Runs `run` at each `signal` of `object`, one that has no arguments, until the object goes or the handler with the
@@ -175,6 +180,23 @@ enum ChatGtkSignals {
                 Unmanaged<KeyHandler>.fromOpaque(data).release()
             }
         }, GConnectFlags(rawValue: 0))
+    }
+
+    /// Runs `run` when the user presses `keys`, such as "<Control>f". It says whether they were used.
+    static func addShortcut(_ keys: String, to controller: OpaquePointer, _ run: @escaping @MainActor () -> Bool) {
+        let trampoline: @convention(c) (UnsafeMutablePointer<GtkWidget>?, OpaquePointer?, gpointer?) -> gboolean = { _, _, data in
+            guard let data else {
+                return 0
+            }
+            let handler = Unmanaged<ShortcutHandler>.fromOpaque(data).takeUnretainedValue()
+            return MainActor.assumeIsolated { handler.run() } ? 1 : 0
+        }
+        let action = gtk_callback_action_new(trampoline, Unmanaged.passRetained(ShortcutHandler(run)).toOpaque(), { data in
+            if let data {
+                Unmanaged<ShortcutHandler>.fromOpaque(data).release()
+            }
+        })
+        gtk_shortcut_controller_add_shortcut(controller, gtk_shortcut_new(gtk_shortcut_trigger_parse_string(keys), action))
     }
 
     /// Runs `run` once, on a later turn of the main loop.

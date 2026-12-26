@@ -21,6 +21,14 @@ final class ChatGtkMarkdown {
     /// Stands for a text of which nothing has come yet, so its place has a height.
     private var ellipsis: UnsafeMutablePointer<GtkWidget>?
     private(set) var shownText: String?
+    /// What a search has found in it.
+    var found: ChatGtkFound? {
+        didSet {
+            if found != oldValue {
+                body?.mark(found)
+            }
+        }
+    }
     private let pace = ChatGtkPace()
 
     /// Puts what it shows into `box`.
@@ -93,10 +101,12 @@ final class ChatGtkMarkdown {
         let document = RichTextDocument(markdown: markdown)
         if let body {
             body.showInChat(document)
+            body.mark(found)
             return
         }
         let made = RichTextGtkView.inChat(document, pictures: pictures, allowsLink: allowsLink)
         gtk_box_append(box, UnsafeMutablePointer<GtkWidget>(made.widget))
+        made.mark(found)
         body = made
     }
 }
