@@ -13,18 +13,6 @@ import RichText
 
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
 
-@MainActor
-private func label(_ text: String, classes: [String]) -> Widget {
-    let label = gtk_label_new(text)!
-    gtk_label_set_xalign(OpaquePointer(label), 0)
-    gtk_label_set_wrap(OpaquePointer(label), 1)
-    gtk_label_set_wrap_mode(OpaquePointer(label), PANGO_WRAP_WORD_CHAR)
-    for name in classes {
-        gtk_widget_add_css_class(label, name)
-    }
-    return label
-}
-
 /// A thought: "Thinking" or "Thoughts" over its Markdown, which is quieter than an answer.
 @MainActor
 final class ChatGtkThoughtCard {
@@ -37,7 +25,7 @@ final class ChatGtkThoughtCard {
 
     init(_ thought: ChatMessage, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
         self.thought = thought
-        title = label("", classes: [ChatGtkStyle.caption, ChatGtkStyle.secondary])
+        title = ChatGtkStyle.label("", classes: [ChatGtkStyle.caption, ChatGtkStyle.secondary])
         disclosure = ChatGtkDisclosure(header: title) { [weak self] in
             let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
             gtk_widget_add_css_class(box, ChatGtkStyle.thought)
@@ -154,7 +142,7 @@ final class ChatGtkToolCard {
         icon = gtk_image_new()!
         icon.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
         gtk_widget_add_css_class(icon, ChatGtkStyle.secondary)
-        title = label("", classes: look.compactToolCalls ? [ChatGtkStyle.caption, ChatGtkStyle.secondary]
+        title = ChatGtkStyle.label("", classes: look.compactToolCalls ? [ChatGtkStyle.caption, ChatGtkStyle.secondary]
                                                          : [ChatGtkStyle.toolTitle])
         gtk_widget_set_hexpand(title, 1)
         if !look.compactToolCalls {
@@ -300,8 +288,15 @@ final class ChatGtkToolCard {
         if let status {
             gtk_box_remove(header.cast(to: GtkBox.self), status)
         }
+        let made = Self.sign(new)
+        gtk_box_append(header.cast(to: GtkBox.self), made)
+        status = made
+    }
+
+    /// The picture of a state, which says its name.
+    static func sign(_ status: ToolCallModel.Status) -> UnsafeMutablePointer<GtkWidget> {
         let made: UnsafeMutablePointer<GtkWidget>
-        switch new {
+        switch status {
         case .pending:
             made = gtk_image_new_from_icon_name("document-open-recent-symbolic")!   // a clock
             gtk_widget_add_css_class(made, ChatGtkStyle.secondary)
@@ -315,12 +310,11 @@ final class ChatGtkToolCard {
             made = gtk_image_new_from_icon_name("dialog-error-symbolic")!
             gtk_widget_add_css_class(made, ChatGtkStyle.error)
         }
-        made.setAccessibleLabel(Self.text(new))
-        gtk_box_append(header.cast(to: GtkBox.self), made)
-        status = made
+        made.setAccessibleLabel(text(status))
+        return made
     }
 
-    private static func text(_ status: ToolCallModel.Status) -> String {
+    static func text(_ status: ToolCallModel.Status) -> String {
         switch status {
         case .pending: "Waiting"
         case .inProgress: "Running"
@@ -405,13 +399,13 @@ final class ChatGtkToolCard {
             return ShownPart(part: part, widget: UnsafeMutablePointer<GtkWidget>(text.widget), text: text)
         case .changes(let path, let old, let new, let lines):
             let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)!
-            gtk_box_append(box.cast(to: GtkBox.self), label(path, classes: caption + [ChatGtkStyle.code]))
+            gtk_box_append(box.cast(to: GtkBox.self), ChatGtkStyle.label(path, classes: caption + [ChatGtkStyle.code]))
             let changes = DiffGtkView(oldText: old, newText: new, maxRenderedLines: lines)
             gtk_box_append(box.cast(to: GtkBox.self), UnsafeMutablePointer<GtkWidget>(changes.widget))
             return ShownPart(part: part, widget: box, changes: changes)
         case .code(let title, _):
             let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)!
-            gtk_box_append(box.cast(to: GtkBox.self), label(title, classes: caption))
+            gtk_box_append(box.cast(to: GtkBox.self), ChatGtkStyle.label(title, classes: caption))
             // No space below the block: that is the box's.
             let theme = RichTextTheme(blockSpacing: 2, syntaxHighlighting: false)
             let text = RichTextGtkView.inChat(part.document!, theme: theme, pictures: look.pictures, allowsLink: allowsLink)

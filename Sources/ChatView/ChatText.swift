@@ -258,4 +258,17 @@ enum SlashCommandMenu {
         let prefix = token.lowercased()
         return commands.filter { $0.name.lowercased().hasPrefix(prefix) }
     }
+
+    /// A menu, not a browser: only the top few matches show (typing narrows them).
+    static let visibleLimit = 5
+
+    /// What the menu says when there are more matches than it shows.
+    static func more(_ count: Int) -> String? {
+        count > visibleLimit ? "\(count - visibleLimit) more\u{2026} keep typing to narrow" : nil
+    }
+
+    /// The draft that choosing a command makes: it is sent as ordinary text, and its arguments follow.
+    static func draft(_ command: SlashCommand) -> String {
+        "/\(command.name) "
+    }
 }

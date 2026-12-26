@@ -75,13 +75,13 @@ final class ChatGtkPermissionCard {
         icon.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
         gtk_widget_set_valign(icon, GTK_ALIGN_START)
         gtk_box_append(line.cast(to: GtkBox.self), icon)
-        title = Self.label(classes: [ChatGtkStyle.toolTitle])
+        title = ChatGtkStyle.label("", classes: [ChatGtkStyle.toolTitle])
         gtk_widget_set_hexpand(title, 1)
         gtk_box_append(line.cast(to: GtkBox.self), title)
         question = ChatGtkBoundedHeight(line, name: "Question")
 
         let notice = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
-        noticeLabel = Self.label(classes: [ChatGtkStyle.caption, ChatGtkStyle.secondary])
+        noticeLabel = ChatGtkStyle.label("", classes: [ChatGtkStyle.caption, ChatGtkStyle.secondary])
         // In one line where there is room.
         gtk_label_set_natural_wrap_mode(OpaquePointer(noticeLabel), GTK_NATURAL_WRAP_NONE)
         gtk_box_append(notice.cast(to: GtkBox.self), noticeLabel)
@@ -138,17 +138,6 @@ final class ChatGtkPermissionCard {
     static let iconName = "changes-prevent-symbolic"   // a lock
     private let flow: Widget
 
-    private static func label(classes: [String]) -> Widget {
-        let label = gtk_label_new(nil)!
-        gtk_label_set_xalign(OpaquePointer(label), 0)
-        gtk_label_set_wrap(OpaquePointer(label), 1)
-        gtk_label_set_wrap_mode(OpaquePointer(label), PANGO_WRAP_WORD_CHAR)
-        for name in classes {
-            gtk_widget_add_css_class(label, name)
-        }
-        return label
-    }
-
     // MARK: - What it shows
 
     /// Takes what is asked now, for the same request. A change starts the wait anew.
@@ -178,7 +167,7 @@ final class ChatGtkPermissionCard {
         gtk_flow_box_remove_all(OpaquePointer(flow))
         gtk_flow_box_set_max_children_per_line(OpaquePointer(flow), guint(choices.count))
         options = choices.map { choice in
-            let label = Self.label(classes: [])
+            let label = ChatGtkStyle.label("", classes: [])
             gtk_label_set_text(OpaquePointer(label), choice.name)
             let button = gtk_button_new()!
             gtk_button_set_child(button.cast(to: GtkButton.self), label)
@@ -297,6 +286,8 @@ final class ChatGtkBoundedHeight {
     init(_ content: UnsafeMutablePointer<GtkWidget>, name: String) {
         self.content = content
         widget = gtk_scrolled_window_new()!
+        // An idle measures it, and its parent can be gone by then.
+        g_object_ref_sink(UnsafeMutableRawPointer(widget))
         // A scroll bar that may show would make it at least as high as itself.
         gtk_scrolled_window_set_policy(OpaquePointer(widget), GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL)
         gtk_scrolled_window_set_child(OpaquePointer(widget), content)
@@ -306,6 +297,10 @@ final class ChatGtkBoundedHeight {
                 self?.refresh()
             }
         }
+    }
+
+    isolated deinit {
+        g_object_unref(UnsafeMutableRawPointer(widget))
     }
 
     /// Takes the height of the content anew. The bounds change in the middle of a layout, which cannot begin another.

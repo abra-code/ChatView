@@ -142,7 +142,7 @@ public struct ChatView: View {
                 if !commandMatches.isEmpty {
                     Divider()
                     SlashCommandMenuView(matches: commandMatches) { command in
-                        store.draft = "/\(command.name) "
+                        store.draft = SlashCommandMenu.draft(command)
                     }
                 }
                 Divider()
@@ -1300,12 +1300,9 @@ private struct SlashCommandMenuView: View {
     let matches: [SlashCommand]
     let select: (SlashCommand) -> Void
 
-    /// A menu, not a browser: only the top few matches show (typing narrows them).
-    private static let visibleLimit = 5
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(matches.prefix(Self.visibleLimit)) { command in
+            ForEach(matches.prefix(SlashCommandMenu.visibleLimit)) { command in
                 Button {
                     select(command)
                 } label: {
@@ -1325,8 +1322,8 @@ private struct SlashCommandMenuView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
             }
-            if matches.count > Self.visibleLimit {
-                Text("\(matches.count - Self.visibleLimit) more\u{2026} keep typing to narrow")
+            if let more = SlashCommandMenu.more(matches.count) {
+                Text(more)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
@@ -1498,16 +1495,12 @@ private struct PlanPanel: View {
             .padding(.top, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Label("Plan (\(completedCount)/\(entries.count))", systemImage: "checklist")
+            Label(ChatStatusText.plan(entries), systemImage: "checklist")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-    }
-
-    private var completedCount: Int {
-        entries.filter { $0.status == .completed }.count
     }
 
     @ViewBuilder
@@ -1560,7 +1553,7 @@ private struct SessionStatusBar: View {
                             }
                         }
                     } label: {
-                        Text("\(option.name): \(option.currentChoiceName ?? option.currentValue)")
+                        Text(ChatStatusText.option(option))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -1568,14 +1561,14 @@ private struct SessionStatusBar: View {
                     .buttonStyle(.borderless)
                     .fixedSize()
                 } else {
-                    Text("\(option.name): \(option.currentChoiceName ?? option.currentValue)")
+                    Text(ChatStatusText.option(option))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
             Spacer()
             if let usage {
-                Text(usageText(usage))
+                Text(ChatStatusText.usage(usage))
                     .monospacedDigit()
                     .lineLimit(1)
             }
@@ -1598,10 +1591,10 @@ private struct SessionStatusBar: View {
             Circle()
                 .fill(indicatorColor(state))
                 .frame(width: 7, height: 7)
-            Text(indicatorLabel(state))
+            Text(ChatStatusText.context(state))
                 .lineLimit(1)
         }
-        .help(indicatorHelp(state))
+        .help(ChatStatusText.contextHelp(state))
         .accessibilityElement(children: .combine)
     }
 
@@ -1611,47 +1604,6 @@ private struct SessionStatusBar: View {
         case .pending: return .orange
         case .fresh:   return .secondary
         }
-    }
-
-    private func indicatorLabel(_ state: ChatContextState) -> String {
-        switch state {
-        case .synced:  return "Context loaded"
-        case .pending: return "Context on next message"
-        case .fresh:   return "Fresh context"
-        }
-    }
-
-    private func indicatorHelp(_ state: ChatContextState) -> String {
-        switch state {
-        case .synced:  return "The model remembers the conversation shown."
-        case .pending: return "The conversation shown will load into the model with your next message."
-        case .fresh:   return "The transcript is shown for reference; the model starts with a fresh context."
-        }
-    }
-
-    private func usageText(_ usage: UsageInfo) -> String {
-        var parts: [String] = []
-        if let size = usage.size, size > 0 {
-            parts.append("\(Self.compact(usage.used)) / \(Self.compact(size)) tokens")
-        } else {
-            parts.append("\(Self.compact(usage.used)) tokens")
-        }
-        if let amount = usage.costAmount, amount > 0 {
-            let currency = usage.costCurrency ?? ""
-            if currency == "USD" {
-                parts.append(String(format: "$%.4f", amount))
-            } else {
-                parts.append(String(format: "%.4f %@", amount, currency))
-            }
-        }
-        return parts.joined(separator: " \u{00B7} ")
-    }
-
-    private static func compact(_ value: Int) -> String {
-        if value >= 1000 {
-            return String(format: "%.1fk", Double(value) / 1000)
-        }
-        return "\(value)"
     }
 }
 

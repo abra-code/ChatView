@@ -4,8 +4,9 @@
 // keeps the object as long as the widget is in use. It takes the space it is given and scrolls inside it.
 //
 // It shows the transcript (messages, thoughts, tool calls, notices and errors, and one quiet line for each item of another
-// kind), the question of an agent that waits for a permission, and the composer, unless the configuration says readOnly. A
-// conversation with alignment "dual" is drawn as "single".
+// kind). Over it is the plan of an agent, while there is one. Under it is the question of an agent that waits for a
+// permission, and the composer, unless the configuration says readOnly. A conversation with alignment "dual" is drawn as
+// "single".
 //
 // The session starts when the widget first shows in a window and stops when it leaves the window. A hidden page of a
 // stack keeps it.
@@ -32,6 +33,9 @@ public final class ChatGtkView {
     public var configuration: ChatConfiguration {
         didSet {
             transcript.look = ChatGtkRowLook(configuration)
+            if isObserving {
+                mark(.plan)
+            }
             if let composer {
                 composer.configuration = configuration
                 if isObserving {
@@ -59,7 +63,9 @@ public final class ChatGtkView {
 
     let store: ChatStore
     let transcript: ChatGtkTranscript
-    /// The oldest permission request that waits, between the two.
+    /// Over the transcript, while there is a plan.
+    private(set) var plan: ChatGtkPlanPanel?
+    /// The oldest permission request that waits, between the transcript and the composer.
     private(set) var permission: ChatGtkPermissionCard?
     private var callCoverage = ToolCallCoverage()
     /// None in a viewer (readOnly).
@@ -73,6 +79,7 @@ public final class ChatGtkView {
         case composer
         case waiting
         case permission
+        case plan
     }
 
     /// How long nothing has come of an answer before the transcript says so, in milliseconds. Most begin sooner, and a
@@ -115,6 +122,9 @@ public final class ChatGtkView {
         transcript.onViewChanged = { [weak self] in
             if let self, permission != nil {
                 mark(.permission)
+            }
+            if let self {
+                plan?.limit = planLimit
             }
         }
         transcript.onFollowingChanged = { [store] following in
@@ -169,7 +179,7 @@ public final class ChatGtkView {
         }
         isObserving = true
         // At once, so the first frame has the rows.
-        marked = [.items, .generation, .composer, .waiting, .permission]
+        marked = [.items, .generation, .composer, .waiting, .permission, .plan]
         update()
     }
 
@@ -215,7 +225,10 @@ public final class ChatGtkView {
         if parts.contains(.items) {
             transcript.show(read(.items) { store.items })
         }
-        // Before the composer, which gives the keyboard back.
+        // These before the composer, which gives the keyboard back.
+        if parts.contains(.plan) {
+            showPlan(read(.plan) { store.plan })
+        }
         if parts.contains(.permission) {
             showPermission()
         }
@@ -224,6 +237,41 @@ public final class ChatGtkView {
         }
         if parts.contains(.waiting) {
             showWaiting(read(.waiting) { store.awaitingReply && !store.isStreaming })
+        }
+    }
+
+    /// Takes the keyboard from a part that goes. GTK would give it to the next widget it finds. The composer gets it when it
+    /// can take text.
+    private func parkFocus() {
+        composer?.willParkFocus()
+        transcript.takeFocus()
+        mark(.composer)
+    }
+
+    // MARK: - The plan
+
+    /// A quarter of the view: a permission card can take two fifths.
+    private var planLimit: Int32 {
+        max(60, gtk_widget_get_height(UnsafeMutablePointer<GtkWidget>(widget)) / 4)
+    }
+
+    private func showPlan(_ entries: [PlanEntry]) {
+        guard !entries.isEmpty, configuration.surfaces.plan != .hidden else {
+            guard let plan else {
+                return
+            }
+            if plan.hasFocus {
+                parkFocus()
+            }
+            gtk_box_remove(UnsafeMutablePointer<GtkBox>(widget), plan.widget)
+            self.plan = nil
+            return
+        }
+        let panel = plan ?? ChatGtkPlanPanel(isOpen: configuration.surfaces.plan != .collapsed, limit: planLimit)
+        panel.show(entries)
+        if plan == nil {
+            gtk_box_prepend(UnsafeMutablePointer<GtkBox>(widget), panel.widget)
+            plan = panel
         }
     }
 
@@ -292,12 +340,7 @@ public final class ChatGtkView {
             }
             store.respondToPermission(asked.request.id, optionID: option)
         }
-        card.parkFocus = { [weak self] in
-            if let self {
-                composer?.willParkFocus()
-                transcript.takeFocus()
-            }
-        }
+        card.parkFocus = { [weak self] in self?.parkFocus() }
         gtk_box_insert_child_after(UnsafeMutablePointer<GtkBox>(widget), card.widget, transcript.widget)
         permission = card
     }

@@ -24,6 +24,9 @@ enum ChatGtkStyle {
     static let emptyPicture = "chatview-picture-empty"
     static let pictureNote = "chatview-picture-note"
     static let permission = "chatview-permission"
+    static let plan = "chatview-plan"
+    static let planPending = "chatview-plan-pending"
+    static let planDone = "chatview-plan-done"
     static let composer = "chatview-composer"
     static let field = "chatview-field"
 
@@ -52,6 +55,18 @@ enum ChatGtkStyle {
         "gray": "var(--actionui-gray, #8e8e93)",
         "grey": "var(--actionui-gray, #8e8e93)",
     ]
+
+    /// A text of the view that wraps.
+    static func label(_ text: String, classes: [String]) -> UnsafeMutablePointer<GtkWidget> {
+        let label = gtk_label_new(text)!
+        gtk_label_set_xalign(OpaquePointer(label), 0)
+        gtk_label_set_wrap(OpaquePointer(label), 1)
+        gtk_label_set_wrap_mode(OpaquePointer(label), PANGO_WRAP_WORD_CHAR)
+        for name in classes {
+            gtk_widget_add_css_class(label, name)
+        }
+        return label
+    }
 
     private static var isInstalled = false
 
@@ -83,6 +98,9 @@ enum ChatGtkStyle {
             .\(permission) { padding: 12px; border-top: 1px solid alpha(currentColor, 0.12);
                 background-color: alpha(currentColor, 0.05); }
             .\(permission) flowboxchild { padding: 0; }
+            .\(plan) { padding: 6px 12px; border-bottom: 1px solid alpha(currentColor, 0.12); }
+            .\(planPending) { min-width: 10px; min-height: 10px; margin: 2px; border: 1px solid \(quiet); border-radius: 50%; }
+            .\(planDone) { color: \(quiet); text-decoration: line-through; }
             .\(composer) { padding: 6px 12px 12px 12px; }
             .\(field) { background-color: alpha(currentColor, 0.1); border-radius: 6px;
                 outline: 0 solid transparent; outline-offset: 2px; }
