@@ -19,6 +19,10 @@ enum ChatGtkStyle {
     static let tool = "chatview-tool"
     static let toolTitle = "chatview-tool-title"
     static let code = "chatview-code"
+    static let picture = "chatview-picture"
+    /// A picture's place while there is no picture.
+    static let emptyPicture = "chatview-picture-empty"
+    static let pictureNote = "chatview-picture-note"
     static let permission = "chatview-permission"
     static let composer = "chatview-composer"
     static let field = "chatview-field"
@@ -68,6 +72,10 @@ enum ChatGtkStyle {
             .\(code) { font-family: monospace; }
             .\(thought) { opacity: 0.75; }
             .\(transcript) textview, .\(transcript) textview > text { background: none; }
+            .\(picture), .\(picture) + button { border-radius: 10px; }
+            .\(emptyPicture) { background-color: alpha(currentColor, 0.12); }
+            .\(picture) + button { padding: 0; font-weight: normal; }
+            .\(pictureNote) { padding: 12px; }
             .\(caption) { font-size: 82%; }
             .\(secondary) { color: \(quiet); }
             .\(error) { color: var(--error-color, color-mix(in srgb, #e01b24 50%, currentColor)); }

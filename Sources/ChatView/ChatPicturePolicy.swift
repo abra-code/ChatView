@@ -8,6 +8,9 @@ import FoundationEssentials
 import Foundation
 #endif
 import RichText
+#if canImport(AsyncImageCache)
+import AsyncImageCache
+#endif
 
 /// Every picture follows the configuration's `remoteImages`, also one from a local file: the other side of the
 /// conversation wrote its address. The host can refuse single files besides. Without `allowsLocalImage` it refuses none.
@@ -28,3 +31,18 @@ struct ChatPicturePolicy: Equatable {
         left.remoteImages == right.remoteImages
     }
 }
+
+#if canImport(AsyncImageCache)
+extension ChatPicturePolicy {
+    /// Whether the picture shows without a click: it may load, or it is in the cache, which sends nothing. A local file
+    /// under `.never` does not show from the cache either, as in RichText.
+    @MainActor
+    func showsAtOnce(_ url: URL) -> Bool {
+        switch mode(for: url) {
+        case .automatic: true
+        case .never where RichTextURLPolicy.isLocalImage(url): false
+        case .onClick, .never: ImageStore.shared.cachedOriginalBytes(for: url) != nil
+        }
+    }
+}
+#endif

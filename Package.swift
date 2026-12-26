@@ -30,10 +30,13 @@ let viewTargets: [Target] = [.systemLibrary(name: "CChatViewGtk", pkgConfig: "gt
 let viewDependencies: [Target.Dependency] = [
     "CChatViewGtk",
     .product(name: "DiffView", package: "DiffView"),
+    .product(name: "AsyncImageCache", package: "AsyncImageCache"),
 ]
 let viewPackages: [Package.Dependency] = [
     // The changes of a file in a tool card. It has had a GTK view since 0.2.0.
     .package(url: "https://github.com/abra-code/DiffView", from: "0.3.2"),
+    // The pictures that are messages of their own. RichText requires this version too.
+    .package(url: "https://github.com/abra-code/AsyncImageCache", from: "0.2.8"),
 ]
 let otherPlatformsView: [String] = []
 let transportProducts: [Product] = [

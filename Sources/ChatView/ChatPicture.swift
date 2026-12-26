@@ -23,19 +23,6 @@ extension RichText {
     }
 }
 
-extension ChatPicturePolicy {
-    /// Whether the picture shows without a click: it may load, or it is in the cache, which sends nothing. A local file
-    /// under `.never` does not show from the cache either, as in RichText.
-    @MainActor
-    func showsAtOnce(_ url: URL) -> Bool {
-        switch mode(for: url) {
-        case .automatic: true
-        case .never where RichTextURLPolicy.isLocalImage(url): false
-        case .onClick, .never: ImageStore.shared.cachedOriginalBytes(for: url) != nil
-        }
-    }
-}
-
 struct ChatPicture: View {
     let image: ChatImage
     let cornerRadius: CGFloat

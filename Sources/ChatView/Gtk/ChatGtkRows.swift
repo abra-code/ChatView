@@ -2,7 +2,8 @@
 //
 // The transcript's rows. A message is a tinted card with its role above it, its Markdown drawn by RichText in one text
 // view that can be selected. A thought and a tool call are folded under a line of their own (ChatGtkToolCard.swift). A
-// notice is a centered caption, an error a red one with an icon. Every other kind is a caption that says what it is.
+// notice is a centered caption, an error a red one with an icon. A picture is under its role (ChatGtkPicture.swift). Every
+// other kind is a caption that says what it is.
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -51,6 +52,7 @@ final class ChatGtkRow {
         case message(ChatGtkMessageCard)
         case thought(ChatGtkThoughtCard)
         case tool(ChatGtkToolCard)
+        case picture(ChatGtkPictureRow)
         case caption(UnsafeMutablePointer<GtkWidget>)   // its label
     }
     private let content: Content
@@ -66,6 +68,10 @@ final class ChatGtkRow {
 
     var toolCard: ChatGtkToolCard? {
         if case .tool(let card) = content { card } else { nil }
+    }
+
+    var picture: ChatGtkPicture? {
+        if case .picture(let row) = content { row.picture } else { nil }
     }
 
     /// Told when a folded part of it unfolds, before the layout that makes the row higher.
@@ -93,6 +99,11 @@ final class ChatGtkRow {
             let card = ChatGtkToolCard(call, look: look, allowsLink: allowsLink)
             widget = card.widget
             content = .tool(card)
+            return
+        case .image(let image):
+            let row = ChatGtkPictureRow(image, look: look)
+            widget = row.widget
+            content = .picture(row)
             return
         default:
             break
@@ -135,6 +146,10 @@ final class ChatGtkRow {
                 return false
             }
             card.update(call)
+        case .picture(let row):
+            guard case .image(let image) = new, row.update(image) else {
+                return false
+            }
         case .caption(let label):
             // An error has an icon beside its label.
             guard let text = Self.caption(new), new.isError == item.isError else {
@@ -149,7 +164,7 @@ final class ChatGtkRow {
     /// The text of a row that is a caption. None for one that has a card.
     static func caption(_ item: ChatItem) -> String? {
         switch item {
-        case .message, .thought, .toolCall:
+        case .message, .thought, .toolCall, .image:
             return nil
         case .system(_, let text), .error(_, let text):
             return text
@@ -159,8 +174,6 @@ final class ChatGtkRow {
             return MemberEventText.caption(event)
         case .callEvent(let event):
             return CallEventText.caption(event)
-        case .image(let image):
-            return "Image: \(ChatItemExcerpt.image(image) { $0 })"
         case .file(let file):
             return "File: \(file.name)"
         }
@@ -173,8 +186,9 @@ struct ChatGtkRoleCard {
     let widget: UnsafeMutablePointer<GtkWidget>
     let card: UnsafeMutablePointer<GtkBox>
 
-    init(_ role: ChatRole, look: ChatGtkRowLook) {
-        widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)!
+    /// The role alone, with nothing under it yet.
+    static func column(_ role: ChatRole, look: ChatGtkRowLook) -> UnsafeMutablePointer<GtkWidget> {
+        let widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)!
         widget.setRole(GTK_ACCESSIBLE_ROLE_ARTICLE)
         let label = look.labels[role] ?? ""
         if look.showsRoleLabels, !label.isEmpty {
@@ -190,6 +204,11 @@ struct ChatGtkRoleCard {
             // Who speaks, also where no label is shown.
             widget.setAccessibleLabel(label)
         }
+        return widget
+    }
+
+    init(_ role: ChatRole, look: ChatGtkRowLook) {
+        widget = Self.column(role, look: look)
         let cardWidget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         card = cardWidget.cast(to: GtkBox.self)
         gtk_widget_add_css_class(cardWidget, ChatGtkStyle.card)
