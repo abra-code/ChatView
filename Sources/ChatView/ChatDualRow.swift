@@ -124,8 +124,45 @@ struct ChatSenders {
     }
 }
 
+/// What the next message answers, for the banner over the composer: the message's text, or the caption or the name of a picture
+/// or a file.
+struct ChatReplyTarget: Equatable, Identifiable {
+    let id: String
+    let excerpt: String
+    let sender: String?
+
+    /// None for an item that cannot be answered.
+    init?(_ item: ChatItem, _ senders: ChatSenders) {
+        id = item.id
+        switch item {
+        case .message(let message) where message.deleted != true:
+            excerpt = Self.excerpt(message.text)
+            sender = senders.name(role: message.role, senderID: message.senderID, explicit: message.senderName)
+        case .file(let file):
+            excerpt = ChatItemExcerpt.file(file, excerpt: Self.excerpt)
+            sender = senders.name(role: file.role, senderID: file.senderID, explicit: file.senderName)
+        case .image(let picture):
+            excerpt = ChatItemExcerpt.image(picture, excerpt: Self.excerpt)
+            sender = senders.name(role: picture.role, senderID: picture.senderID, explicit: picture.senderName)
+        default:
+            return nil
+        }
+    }
+
+    var title: String { sender.map { "Replying to \($0)" } ?? "Replying" }
+
+    private static func excerpt(_ text: String) -> String {
+        let oneLine = text.replacingScalar("\n", with: " ").trimmingWhitespaceAndNewlines()
+        return oneLine.count > 120 ? String(oneLine.prefix(120)) + "\u{2026}" : oneLine
+    }
+}
+
 /// The words and signs around a bubble.
 enum ChatDualText {
+    /// The reactions that the menu of a message offers, in this order: thumbs up, heart, tears of joy, open mouth, crying,
+    /// folded hands.
+    static let quickReactions = ["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"]
+
     /// Under the last message of a run: the time, and that it was edited.
     static func time(_ timestamp: Date?, isEdited: Bool, showsTime: Bool) -> String? {
         guard showsTime, let timestamp else {

@@ -12,8 +12,12 @@
 //
 // A click on Send ends a composition and sends its text too.
 //
+// In a chat between people the text can be for something else than a new message: an answer to one, or another text for one. A
+// bar over the field says so. While a message is edited the draft from before is kept, and it comes back at the end.
+//
 // Escape stops the answer, as it stops loading in GNOME's applications (Control and a period opens the emoji chooser
-// in a GtkTextView). Without an answer it is left to the window, which may close a dialog with it.
+// in a GtkTextView). Without an answer it ends a reply or an edit, and else it is left to the window, which may close a
+// dialog with it.
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -50,6 +54,13 @@ final class ChatGtkComposer {
         }
     }
 
+    /// What the text is for, when it is not for a new message.
+    enum Task: Equatable {
+        case reply(ChatReplyTarget)
+        /// The id of the message.
+        case edit(String)
+    }
+
     enum ReturnKey {
         case send
         case newLine
@@ -64,6 +75,7 @@ final class ChatGtkComposer {
     let stopButton: Widget
     let attachButton: Widget
     let connectionLine: Widget
+    let bar = ChatGtkComposerBar()
     let placeholder: Widget
     private let scrolled: Widget
     /// As high as a line, and never seen. It tells when the font changes, for which a widget has no signal.
@@ -96,6 +108,9 @@ final class ChatGtkComposer {
     /// The keyboard was in the composer when it was disabled, and comes back.
     private var expectsFocus = false
     private var lastEscape: gint64?
+    private(set) var task: Task?
+    /// What the user was writing when the edit began.
+    private var draftBefore: String?
 
     /// The field's inner margins, an entry's in libadwaita.
     private static let inset = (horizontal: Int32(9), vertical: Int32(8))
@@ -174,7 +189,9 @@ final class ChatGtkComposer {
         widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)!
         gtk_widget_add_css_class(widget, ChatGtkStyle.composer)
         gtk_box_append(widget.cast(to: GtkBox.self), connectionLine)
+        gtk_box_append(widget.cast(to: GtkBox.self), bar.widget)
         gtk_box_append(widget.cast(to: GtkBox.self), entry)
+        bar.onCancel = { [weak self] in self?.endTask() }
 
         connect()
         applyConfiguration()
@@ -294,12 +311,17 @@ final class ChatGtkComposer {
         // A held key comes again and again, also after the answer has stopped, and must not close the window then.
         let isHeld = lastEscape.map { time - $0 < 600_000 } ?? false
         let now = live
-        guard isHeld || (now.isAnswering && !now.isOff) else {
+        let stops = now.isAnswering && !now.isOff
+        guard isHeld || stops || task != nil else {
             return false
         }
         lastEscape = time
         if !isHeld {
-            store.stop()
+            if stops {
+                store.stop()
+            } else {
+                endTask()
+            }
         }
         return true
     }
@@ -385,10 +407,86 @@ final class ChatGtkComposer {
         guard !now.isOff, !now.isAsking else {
             return
         }
-        store.submitDraft()
+        guard !text.trimmingWhitespaceAndNewlines().isEmpty else {
+            return
+        }
+        switch task {
+        case .edit(let id):
+            let new = text
+            endTask()
+            store.stopTypingSignal()
+            // The same text again would only be marked as edited.
+            if new.trimmingWhitespaceAndNewlines() != textNow(of: id)?.trimmingWhitespaceAndNewlines() {
+                store.editMessage(itemID: id, newText: new)
+            }
+        case .reply(let target):
+            setTask(nil)
+            store.submitDraft(replyTo: target.id)
+        case nil:
+            store.submitDraft()
+        }
         // At once, before the next key.
         setText(store.draft)
         updateSend()
+    }
+
+    // MARK: - Replying and editing
+
+    /// The next message answers this one.
+    func reply(to target: ChatReplyTarget) {
+        endTask()
+        setTask(.reply(target))
+        takeFocus()
+    }
+
+    /// The field gets the text of a message, and Send changes the message.
+    func edit(_ message: ChatMessage) {
+        endTask()
+        draftBefore = store.draft
+        setTask(.edit(message.id))
+        store.draft = message.text
+        setText(message.text)
+        updateSend()
+        takeFocus()
+    }
+
+    private func textNow(of id: String) -> String? {
+        let id = store.currentID(id)
+        guard case .message(let message) = store.items.last(where: { $0.id == id }) else {
+            return nil
+        }
+        return message.text
+    }
+
+    /// The user goes on with the text from before an edit. That of a reply stays, now as one of a new message.
+    func endTask() {
+        setTask(nil)
+        if let draftBefore {
+            self.draftBefore = nil
+            store.draft = draftBefore
+            setText(draftBefore)
+            updateSend()
+        }
+    }
+
+    private func setTask(_ new: Task?) {
+        if new == nil, gtk_widget_is_focus(bar.cancel) != 0 {
+            gtk_widget_grab_focus(field)
+        }
+        task = new
+        bar.show(new)
+        if new != nil, gtk_widget_get_mapped(widget) != 0 {
+            gtk_accessible_announce(OpaquePointer(bar.title), String(cString: gtk_label_get_text(OpaquePointer(bar.title))),
+                                    GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM)
+        }
+    }
+
+    private func takeFocus() {
+        guard !live.isPaused else {
+            return
+        }
+        gtk_widget_grab_focus(field)
+        gtk_text_view_scroll_mark_onscreen(field.cast(to: GtkTextView.self), gtk_text_buffer_get_insert(buffer))
     }
 
     /// Puts a text of the view's in the field, in place of the user's.
@@ -436,7 +534,7 @@ final class ChatGtkComposer {
         }
 
         let isPaused = new.isPaused
-        let hadFocus = [field, sendButton, stopButton, attachButton].contains { gtk_widget_is_focus($0) != 0 }
+        let hadFocus = [field, sendButton, stopButton, attachButton, bar.cancel].contains { gtk_widget_is_focus($0) != 0 }
         if isPaused, hadFocus, gtk_widget_is_focus(stopButton) == 0 || new.isOff || !new.isAnswering {
             // Before GTK takes it from a widget that gets disabled and gives it to the next one.
             expectsFocus = true

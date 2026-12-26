@@ -54,7 +54,7 @@ public struct ChatView: View {
 
     // Person-to-person (v2) interaction state (dual alignment only). Reply / edit put a banner above
     // the composer; delete confirms; a tapped reply quote scrolls to and briefly highlights the original.
-    @State private var replyTarget: ReplyTarget?
+    @State private var replyTarget: ChatReplyTarget?
     @State private var editTargetID: String?
     @State private var deleteTarget: ChatMessage?
     @State private var highlightedItemID: String?
@@ -73,12 +73,6 @@ public struct ChatView: View {
     // Find: the hit index the last in-row alignment served, so each hit is re-aligned at most once.
     @State private var findAlignedIndex: Int?
     @StateObject private var audio = ChatAudioController()
-
-    private struct ReplyTarget: Identifiable {
-        let id: String
-        let excerpt: String
-        let sender: String?
-    }
 
     private var allowsLocalImage: (@MainActor (URL) -> Bool)?
     private var allowsLocalAudio: (@MainActor (URL) -> Bool)?
@@ -682,21 +676,7 @@ public struct ChatView: View {
     /// item's name in that order (`ChatItemExcerpt`), attributed to the resolved sender.
     private func beginReply(_ itemID: String) {
         let itemID = store.currentID(itemID)   // the menu may have been open since before the id changed
-        guard let item = store.items.first(where: { $0.id == itemID }) else {
-            return
-        }
-        let target: ReplyTarget
-        switch item {
-        case .message(let message):
-            target = ReplyTarget(id: message.id, excerpt: replyExcerpt(message.text),
-                                 sender: senders.name(role: message.role, senderID: message.senderID, explicit: message.senderName))
-        case .file(let file):
-            target = ReplyTarget(id: file.id, excerpt: ChatItemExcerpt.file(file, excerpt: replyExcerpt),
-                                 sender: senders.name(role: file.role, senderID: file.senderID, explicit: file.senderName))
-        case .image(let photo):
-            target = ReplyTarget(id: photo.id, excerpt: ChatItemExcerpt.image(photo, excerpt: replyExcerpt),
-                                 sender: senders.name(role: photo.role, senderID: photo.senderID, explicit: photo.senderName))
-        default:
+        guard let item = store.items.first(where: { $0.id == itemID }), let target = ChatReplyTarget(item, senders) else {
             return
         }
         editTargetID = nil
@@ -762,11 +742,6 @@ public struct ChatView: View {
                 highlightedItemID = nil
             }
         }
-    }
-
-    private func replyExcerpt(_ text: String) -> String {
-        let oneLine = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return oneLine.count > 120 ? String(oneLine.prefix(120)) + "\u{2026}" : oneLine
     }
 
     private var senders: ChatSenders {
@@ -852,7 +827,7 @@ public struct ChatView: View {
     @ViewBuilder
     private var composerBanner: some View {
         if let reply = replyTarget {
-            banner(icon: "arrowshape.turn.up.left", title: reply.sender.map { "Replying to \($0)" } ?? "Replying",
+            banner(icon: "arrowshape.turn.up.left", title: reply.title,
                    detail: reply.excerpt) {
                 replyTarget = nil
             }

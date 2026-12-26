@@ -68,6 +68,9 @@ final class ChatGtkTranscript {
     var onReact: @MainActor (String, String) -> Void = { _, _ in }
     /// Gets the id of a message that is quoted, for `showItem`.
     var onOpenQuote: @MainActor (String) -> Void = { _ in }
+    /// Told of a right click and the like on what somebody has sent: its id, and where the menu is to point, in the
+    /// coordinates of `widget`. That is a point for a click, and else all of it. Says whether there is a menu.
+    var onMenu: @MainActor (String, GdkRectangle, Bool) -> Bool = { _, _, _ in false }
 
     private(set) var rows: [ChatGtkRow] = []
 
@@ -249,10 +252,91 @@ final class ChatGtkTranscript {
             }
         }
         gtk_widget_add_controller(scrolled, click)
+        openMenus()
         ChatGtkSignals.on(UnsafeMutableRawPointer(jumpButton), "clicked") { [weak self] in
             self?.follow()
         }
         space()
+    }
+
+    // MARK: - Menus
+
+    /// Ahead of a text, which has a menu of its own.
+    private func openMenus() {
+        let click = gtk_gesture_click_new()!
+        gtk_gesture_single_set_button(click, guint(GDK_BUTTON_SECONDARY))
+        let press = gtk_gesture_long_press_new()!
+        gtk_gesture_single_set_touch_only(press, 1)
+        for gesture in [click, press] {
+            gtk_event_controller_set_propagation_phase(gesture, GTK_PHASE_CAPTURE)
+            let isClick = gesture == click
+            let open: @MainActor () -> Void = { [weak self] in
+                var (x, y) = (0.0, 0.0)
+                // A finger has a sequence of its own. The pointer has none.
+                gtk_gesture_get_point(gesture, gtk_gesture_get_last_updated_sequence(gesture), &x, &y)
+                if self?.openMenu(atX: x, y, isPoint: isClick) == true {
+                    gtk_gesture_set_state(gesture, GTK_EVENT_SEQUENCE_CLAIMED)
+                }
+            }
+            if isClick {
+                ChatGtkSignals.onClick(UnsafeMutableRawPointer(gesture), "pressed", open)
+            } else {
+                ChatGtkSignals.onLongPress(UnsafeMutableRawPointer(gesture), open)
+            }
+            gtk_widget_add_controller(scrolled, gesture)
+        }
+        let keys = gtk_event_controller_key_new()!
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
+        ChatGtkSignals.onKey(UnsafeMutableRawPointer(keys)) { [weak self] key, modifiers in
+            let isShifted = modifiers.rawValue & GDK_SHIFT_MASK.rawValue != 0
+            guard key == guint(GDK_KEY_Menu) || (key == guint(GDK_KEY_F10) && isShifted) else {
+                return false
+            }
+            return self?.openMenuOfFocus() ?? false
+        }
+        gtk_widget_add_controller(scrolled, keys)
+    }
+
+    /// The place is that of a finger or the pointer in `scrolled`.
+    func openMenu(atX x: Double, _ y: Double, isPoint: Bool) -> Bool {
+        guard let picked = gtk_widget_pick(scrolled, x, y, GTK_PICK_DEFAULT), let row = row(with: picked, isInBox: true) else {
+            return false
+        }
+        guard isPoint else {
+            return openMenu(of: row)
+        }
+        return onMenu(row.item.id, GdkRectangle(x: Int32(x), y: Int32(y), width: 1, height: 1), true)
+    }
+
+    func openMenuOfFocus() -> Bool {
+        guard let root = gtk_widget_get_root(scrolled), let focused = gtk_root_get_focus(root),
+              let row = row(with: focused, isInBox: false) else {
+            return false
+        }
+        return openMenu(of: row)
+    }
+
+    /// Points to the part of the bubble that is in view.
+    private func openMenu(of row: ChatGtkRow) -> Bool {
+        var bounds = graphene_rect_t()
+        guard let box = row.bubble?.box, gtk_widget_compute_bounds(box, widget, &bounds) != 0 else {
+            return false
+        }
+        let height = Double(gtk_widget_get_height(widget))
+        let top = min(max(0, Double(bounds.origin.y)), height - 1)
+        let bottom = min(max(top + 1, Double(bounds.origin.y + bounds.size.height)), height)
+        return onMenu(row.item.id, GdkRectangle(x: Int32(bounds.origin.x), y: Int32(top), width: Int32(bounds.size.width),
+                                                height: Int32(bottom - top)), false)
+    }
+
+    private func row(with part: UnsafeMutablePointer<GtkWidget>, isInBox: Bool) -> ChatGtkRow? {
+        rows.first { row in
+            guard let bubble = row.bubble else {
+                return false
+            }
+            let whole = isInBox ? bubble.box : row.widget
+            return part == whole || gtk_widget_is_ancestor(part, whole) != 0
+        }
     }
 
     /// Between the rows. In a chat between people each has its own distance.
@@ -413,6 +497,16 @@ final class ChatGtkTranscript {
         row.toolCard?.open()
         // Now, and again with each layout of what has unfolded.
         boundsChanged()
+    }
+
+    /// Puts a message on the clipboard, or the part of it that is selected.
+    func copy(_ message: ChatMessage) {
+        if let text = rows.first(where: { $0.item.id == message.id })?.bubble?.markdown?.body.map({ UnsafeMutablePointer<GtkWidget>($0.widget) }),
+           gtk_text_buffer_get_has_selection(gtk_text_view_get_buffer(text.cast(to: GtkTextView.self))) != 0 {
+            gtk_widget_activate_action_variant(text, "clipboard.copy", nil)
+        } else {
+            gdk_clipboard_set_text(gtk_widget_get_clipboard(widget), message.text)
+        }
     }
 
     /// Brings an item into view, in the middle, and marks it. Says whether there is one.

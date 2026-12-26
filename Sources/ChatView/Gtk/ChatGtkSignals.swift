@@ -134,6 +134,15 @@ enum ChatGtkSignals {
                               Unmanaged.passRetained(Handler(run)).toOpaque(), releaseWithClosure, GConnectFlags(rawValue: 0))
     }
 
+    /// The same for the "pressed" of a GtkGestureLongPress, which has a place.
+    static func onLongPress(_ gesture: UnsafeMutableRawPointer, _ run: @escaping @MainActor () -> Void) {
+        let trampoline: @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void = { _, _, _, data in
+            runHandler(data)
+        }
+        g_signal_connect_data(gesture, "pressed", unsafeBitCast(trampoline, to: GCallback.self),
+                              Unmanaged.passRetained(Handler(run)).toOpaque(), releaseWithClosure, GConnectFlags(rawValue: 0))
+    }
+
     /// The same for "state-flags-changed", with the flags there were before.
     static func onFlags(_ object: UnsafeMutableRawPointer, _ signal: String, _ run: @escaping @MainActor (GtkStateFlags) -> Void) {
         let trampoline: @convention(c) (gpointer?, GtkStateFlags, gpointer?) -> Void = { _, flags, data in

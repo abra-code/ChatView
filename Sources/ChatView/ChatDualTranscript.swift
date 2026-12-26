@@ -38,10 +38,6 @@ struct DualRowActions {
     var toggleReaction: (_ itemID: String, _ emoji: String) -> Void = { _, _ in }
     var jumpTo: (String) -> Void = { _ in }
     var cancelTransfer: (String) -> Void = { _ in }
-
-    /// The fixed quick-reaction row shown at the top of the context menu (in this order):
-    /// thumbs up, heart, tears of joy, open mouth, crying, folded hands.
-    static let quickReactions = ["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"]
 }
 
 /// Renders one dual-alignment row (dispatch by item kind). The caller places the optional day
@@ -712,7 +708,7 @@ private struct QuickReactionMenu: View {
     }
 
     private var buttons: some View {
-        ForEach(DualRowActions.quickReactions, id: \.self) { emoji in
+        ForEach(ChatDualText.quickReactions, id: \.self) { emoji in
             Button(emoji) { toggle(itemID, emoji) }
         }
     }

@@ -101,6 +101,24 @@ final class ChatDualRowTests: XCTestCase {
         XCTAssertEqual(ChatDualText.fileSize(999), "999 bytes")
     }
 
+    func testWhatAReplyIsTo() throws {
+        let configuration = ChatConfiguration(dictionary: ["appearance": ["alignment": "dual"]], logger: SilentLogger())
+        let senders = ChatSenders([Participant(id: "ann", name: "Ann Lee")], configuration)
+        func message(_ text: String, deleted: Bool? = nil, sender: String? = "ann") -> ChatItem {
+            .message(ChatMessage(id: "1", role: .remote, text: text, isStreaming: false, senderID: sender, deleted: deleted))
+        }
+        let target = try XCTUnwrap(ChatReplyTarget(message(" One\nmore "), senders))
+        XCTAssertEqual([target.id, target.excerpt, target.title], ["1", "One more", "Replying to Ann Lee"])
+        let long = try XCTUnwrap(ChatReplyTarget(message(String(repeating: "a", count: 121)), senders))
+        XCTAssertEqual(long.excerpt, String(repeating: "a", count: 120) + "\u{2026}")
+        XCTAssertNil(ChatReplyTarget(message("One", deleted: true), senders))
+        XCTAssertNil(ChatReplyTarget(.system(id: "s", text: "Ann has joined"), senders))
+        func file(_ caption: String?) -> String? {
+            ChatReplyTarget(.file(ChatFile(id: "f", role: .remote, name: "notes.txt", caption: caption)), senders)?.excerpt
+        }
+        XCTAssertEqual([file(nil), file(""), file("The list")], ["notes.txt", "notes.txt", "The list"])
+    }
+
     func testOtherWords() {
         XCTAssertEqual(ChatDualText.delivery(.failed), "Failed \u{2013} tap to retry")
         XCTAssertEqual(ChatDualText.delivery(.failed, action: "click"), "Failed \u{2013} click to retry")

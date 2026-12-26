@@ -29,10 +29,12 @@ struct ChatGtkPlace: Equatable {
     /// Under a message.
     var time: String?
     var reactions: [Reaction] = []
+    /// There is something to do with it, and no text in it that can have the keyboard.
+    var needsFocus = false
 
     /// The entries of a conversation. What agents do has no place in one between people.
     static func entries(_ items: [ChatItem], _ participants: [Participant], _ configuration: ChatConfiguration,
-                        showsReactions: Bool = false) -> [ChatGtkEntry] {
+                        showsReactions: Bool = false, hasFileMenu: Bool = false) -> [ChatGtkEntry] {
         let senders = ChatSenders(participants, configuration)
         return DualRowContext.rows(items, senders).compactMap { row in
             var time: String?
@@ -44,11 +46,17 @@ struct ChatGtkPlace: Equatable {
             default:
                 break
             }
+            let needsFocus = switch row.item {
+            case .image(let image): hasFileMenu && image.caption?.isEmpty != false
+            case .file(let file): hasFileMenu && file.caption?.isEmpty != false
+            default: false
+            }
             return ChatGtkEntry(item: row.item, place: ChatGtkPlace(
                 isSelf: row.isSelf, isFirstInRun: row.info.isFirstInRun, isLastInRun: row.info.isLastInRun,
                 day: row.info.startsNewDay ? row.timestamp.map(ChatDateFormat.daySeparator) : nil, sender: row.senderName,
                 showsSender: !row.isSelf && row.info.isFirstInRun && senders.showsNames && row.senderName?.isEmpty == false,
-                avatarURL: row.avatarURL, time: time, reactions: showsReactions ? row.item.reactions : []))
+                avatarURL: row.avatarURL, time: time, reactions: showsReactions ? row.item.reactions : [],
+                needsFocus: needsFocus))
         }
     }
 }
@@ -257,6 +265,10 @@ final class ChatGtkBubble {
             return false
         }
         showReactions(place.reactions)
+        if !place.needsFocus, gtk_widget_is_focus(box) != 0 {
+            keepFocus(from: box)
+        }
+        gtk_widget_set_focusable(box, place.needsFocus ? 1 : 0)
         showSender(place)
         showAvatar(place)
         showUnder(time: place.time, status)

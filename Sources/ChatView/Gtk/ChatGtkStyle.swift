@@ -54,6 +54,9 @@ enum ChatGtkStyle {
     static let quote = "chatview-quote"
     static let quoteSender = "chatview-quote-sender"
     static let highlighted = "chatview-highlighted"
+    static let quickReactions = "chatview-quick-reactions"
+    static let composerBar = "chatview-composer-bar"
+    static let question = "chatview-question"
     static let typing = "chatview-typing"
     static let typingDot = "chatview-typing-dot"
 
@@ -173,10 +176,15 @@ enum ChatGtkStyle {
                 font-size: 90%; font-weight: normal; color: inherit; background: \(chip(0.12)); }
             .\(reactions) button:hover { background: \(chip(0.2)); }
             .\(reactions) button.\(ownReaction) { background: \(chip(0.35, of: "var(--accent-color, #3584e4)")); }
+            .\(quickReactions) button { padding: 0; min-width: 34px; min-height: 34px; font-weight: normal; font-size: 120%; }
+            .\(quickReactions) button.\(ownReaction) { background: alpha(var(--accent-color, #3584e4), 0.35); }
+            .\(question) { padding: 30px 30px 24px 30px; min-width: 260px; }
+            .\(composerBar) { padding: 4px 4px 4px 10px; border-radius: 8px; background: alpha(currentColor, 0.08); }
             .\(quote) { padding: 1px 6px; margin: 1px 0; min-height: 0; border-radius: 3px; border-left: 3px solid alpha(var(--accent-color, #3584e4), 0.6);
                 font-size: 82%; font-weight: normal; color: \(quiet); }
+            .\(quote):dir(rtl) { border-left: none; border-right: 3px solid alpha(var(--accent-color, #3584e4), 0.6); }
             .\(quoteSender) { font-weight: 600; }
-            .\(highlighted) { outline: 2px solid var(--accent-color, #3584e4); outline-offset: -2px; border-radius: 14px; }
+            .\(highlighted) { outline: 2px solid var(--accent-color, #3584e4); outline-offset: -2px; }
             .\(typing) { padding: 9px 12px; }
             @keyframes chatview-typing { 0% { opacity: 1; } 33% { opacity: 1; } 34% { opacity: 0.3; } 100% { opacity: 0.3; } }
             .\(typingDot) { min-width: 6px; min-height: 6px; border-radius: 50%; background-color: \(quiet); opacity: 0.3;

@@ -74,6 +74,10 @@ public final class ChatGtkView {
     let composer: ChatGtkComposer?
     /// Over the composer.
     let commands = ChatGtkCommandMenu()
+    /// Of a message, a picture or a file, over the transcript.
+    let menu: ChatGtkItemMenu
+    /// Asks before a message is deleted.
+    var askToDelete: @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
     /// The last line of the view.
     let status = ChatGtkStatusLine()
 
@@ -115,6 +119,7 @@ public final class ChatGtkView {
         self.store = store
         self.logger = logger
         transcript = ChatGtkTranscript(look: ChatGtkRowLook(configuration))
+        menu = ChatGtkItemMenu(over: transcript.widget)
         composer = configuration.readOnly ? nil : ChatGtkComposer(store: store, configuration: configuration)
         let column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         widget = OpaquePointer(column)
@@ -158,6 +163,7 @@ public final class ChatGtkView {
         transcript.onOpenQuote = { [weak transcript, store] id in
             transcript?.showItem(store.currentID(id))
         }
+        connectMenu()
         transcript.onFollowingChanged = { [store] following in
             store.setPinnedToBottom(following)
         }
@@ -248,9 +254,12 @@ public final class ChatGtkView {
         }
         if parts.contains(.items) {
             transcript.show(entries: read(.items) {
-                configuration.alignment == .dual ? ChatGtkPlace.entries(store.items, store.participants, configuration, showsReactions: store.canReact)
+                configuration.alignment == .dual ? ChatGtkPlace.entries(store.items, store.participants, configuration, showsReactions: store.canReact,
+                                                                             hasFileMenu: store.canReact || canAnswer)
                     : store.items.map { ChatGtkEntry(item: $0) }
             })
+            menu.update()
+            checkTask()
         }
         if parts.contains(.earlier) {
             transcript.isLoadingEarlier = read(.earlier) { configuration.alignment == .dual && store.isLoadingEarlier }
@@ -269,6 +278,10 @@ public final class ChatGtkView {
             commands.list.limit = commandLimit
             commands.show(read(.commands) {
                 let now = ChatGtkComposer.State(store, configuration)
+                // The new text of a message is no command.
+                if case .edit = composer?.task {
+                    return []
+                }
                 return now.isPaused ? [] : SlashCommandMenu.matches(draft: now.draft, commands: store.availableCommands)
             })
         }
@@ -298,6 +311,119 @@ public final class ChatGtkView {
         composer?.willParkFocus()
         transcript.takeFocus()
         mark(.composer)
+    }
+
+    // MARK: - What the user does with a message
+
+    private func connectMenu() {
+        transcript.onMenu = { [weak self] id, place, isPoint in
+            self?.menu.show(id, at: place, isPoint: isPoint) ?? false
+        }
+        menu.entries = { [weak self] id in self?.menuEntries(id) ?? .init() }
+        menu.onReact = { [store] id, emoji in store.toggleReaction(itemID: id, emoji: emoji) }
+        menu.onChoose = { [weak self] id, choice in self?.choose(choice, id) }
+        menu.restoreFocus = { [weak self] focus in
+            guard let self else {
+                return
+            }
+            // What had the keyboard was in view, and stays where it is.
+            transcript.keepPlaceForClick()
+            if let focus, gtk_widget_grab_focus(focus) != 0 {
+                return
+            }
+            transcript.takeFocus()
+        }
+        askToDelete = { [widget] delete in
+            ChatGtkQuestion.ask("Delete this message?", action: "Delete", over: UnsafeMutablePointer<GtkWidget>(widget), onYes: delete)
+        }
+    }
+
+    /// A reply and an edit need the field.
+    private var canWrite: Bool { composer != nil && configuration.inputEnabled }
+    private var canAnswer: Bool { canWrite && store.canReply }
+
+    /// The server can have given a message another id since the menu opened.
+    private func item(_ id: String) -> ChatItem? {
+        let id = store.currentID(id)
+        return store.items.last { $0.id == id }
+    }
+
+    private func menuEntries(_ id: String) -> ChatGtkItemMenu.Entries {
+        var entries = ChatGtkItemMenu.Entries()
+        guard configuration.alignment == .dual, let item = item(id) else {
+            return entries
+        }
+        var message: ChatMessage?
+        switch item {
+        case .message(let it) where it.deleted != true: message = it
+        case .image, .file: break
+        default: return entries
+        }
+        entries.ownReactions = store.canReact ? Set(item.reactions.filter(\.mine).map(\.emoji)) : nil
+        if canAnswer {
+            entries.choices.append(.reply)
+        }
+        if let message {
+            let isOwn = ChatSenders(store.participants, configuration).isSelf(role: message.role, senderID: message.senderID)
+            if isOwn, canWrite, store.canEditMessages {
+                entries.choices.append(.edit)
+            }
+            if !message.text.isEmpty {
+                entries.choices.append(.copy)
+            }
+            if isOwn, store.canDeleteMessages {
+                entries.choices.append(.delete)
+            }
+        }
+        return entries
+    }
+
+    private func choose(_ choice: ChatGtkItemMenu.Choice, _ id: String) {
+        guard let item = item(id), menuEntries(id).choices.contains(choice) else {
+            return
+        }
+        switch choice {
+        case .reply:
+            if let target = ChatReplyTarget(item, ChatSenders(store.participants, configuration)) {
+                // After the menu has given the keyboard back to where it was.
+                ChatGtkSignals.whenIdle(priority: G_PRIORITY_DEFAULT) { [weak composer] in composer?.reply(to: target) }
+            }
+        case .edit:
+            if case .message(let message) = item {
+                ChatGtkSignals.whenIdle(priority: G_PRIORITY_DEFAULT) { [weak composer] in composer?.edit(message) }
+            }
+        case .copy:
+            if case .message(let message) = item {
+                transcript.copy(message)
+            }
+        case .delete:
+            // The question can stay open while the message is deleted, or the conversation changes.
+            askToDelete { [weak self] in
+                if let self, menuEntries(id).choices.contains(.delete) {
+                    store.deleteMessage(itemID: id)
+                }
+            }
+        }
+    }
+
+    /// The message that is answered or edited can be deleted meanwhile, and another conversation does not have it.
+    private func checkTask() {
+        guard let composer else {
+            return
+        }
+        switch composer.task {
+        case .reply(let target):
+            if canAnswer, let item = item(target.id), ChatReplyTarget(item, ChatSenders(store.participants, configuration)) != nil {
+                return
+            }
+        case .edit(let id):
+            if canWrite, store.canEditMessages, case .message(let message) = item(id), message.deleted != true {
+                return
+            }
+        case nil:
+            return
+        }
+        composer.endTask()
     }
 
     /// All five and the line under them fit in most chats.
