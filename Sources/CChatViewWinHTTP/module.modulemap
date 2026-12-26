@@ -1,0 +1,5 @@
+module CChatViewWinHTTP [system] {
+    header "CChatViewWinHTTP.h"
+    link "winhttp"
+    export *
+}

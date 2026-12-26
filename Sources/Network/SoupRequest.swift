@@ -8,24 +8,7 @@ import CChatViewSoup
 import FoundationEssentials
 import Synchronization
 
-package final class SoupRequest: SoupWork, @unchecked Sendable {
-
-    package enum End: Equatable, Sendable {
-        case complete
-        case canceled
-        /// With a sentence for people.
-        case failed(String)
-    }
-
-    /// What `start` and `read` are answered with. After an end, every answer is that end.
-    package enum Answer: Equatable, Sendable {
-        case status(Int)
-        case piece(Data)
-        case end(End)
-    }
-
-    /// Called once, on the libsoup thread or, when that has ended, on the caller's.
-    package typealias Reply = @Sendable (Answer) -> Void
+package final class SoupRequest: HTTPExchange, SoupWork, @unchecked Sendable {
 
     private let thread: SoupThread
     private let method: String
@@ -36,7 +19,7 @@ package final class SoupRequest: SoupWork, @unchecked Sendable {
 
     // Below: only on the thread.
     private var reply: Reply?
-    private var end: End?
+    private var end: HTTPEnd?
     /// A call to GIO is under way, and its callback will come.
     private var isCalling = false
     private var message: OpaquePointer?
@@ -58,17 +41,15 @@ package final class SoupRequest: SoupWork, @unchecked Sendable {
         SoupLive.add(-1)
     }
 
-    /// Sends the request, and answers with its status or its end. Called once.
     package func start(_ reply: @escaping Reply) {
         ask(reply) { $0.begin() }
     }
 
-    /// Answers with the next piece of the body or with its end. Nothing is read before it is asked for, so a slow
-    /// reader slows the server down and the answer does not pile up here. Called after the answer to the call before.
     package func read(_ reply: @escaping Reply) {
         ask(reply) { $0.readPiece() }
     }
 
+    /// The reply comes on the libsoup thread or, when that has ended, on the caller's.
     private func ask(_ reply: @escaping Reply, _ work: @escaping @Sendable (SoupRequest) -> Void) {
         let refusal = thread.run { [self] in
             if let end {
@@ -84,7 +65,6 @@ package final class SoupRequest: SoupWork, @unchecked Sendable {
         }
     }
 
-    /// Ends the request, from any thread, before `start` too. A call that waits is answered soon, with the end.
     package func cancel() {
         let isFirst = isCanceled.withLock { canceled in
             defer { canceled = true }
@@ -201,13 +181,13 @@ package final class SoupRequest: SoupWork, @unchecked Sendable {
         return false
     }
 
-    private func answer(_ answer: Answer) {
+    private func answer(_ answer: HTTPAnswer) {
         let waiting = reply
         reply = nil
         waiting?(answer)
     }
 
-    private func finish(_ end: End) {
+    private func finish(_ end: HTTPEnd) {
         guard self.end == nil else {
             return
         }

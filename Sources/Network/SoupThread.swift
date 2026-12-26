@@ -139,13 +139,10 @@ package final class SoupThread: @unchecked Sendable {
     }
 
     static func isThisMachine(_ host: String) -> Bool {
-        let name = host.lowercased()
-        // "localhost." is the same name. "127.0.0.1." is not an address: it is looked up as a name.
-        let withoutRootDot = name.hasSuffix(".") ? String(name.dropLast()) : name
-        if withoutRootDot == "localhost" || withoutRootDot.hasSuffix(".localhost") {
+        if HTTPText.isLocalName(host) {
             return true
         }
-        guard let address = g_inet_address_new_from_string(name) else {
+        guard let address = g_inet_address_new_from_string(host.lowercased()) else {
             return false
         }
         defer {

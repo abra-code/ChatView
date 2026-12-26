@@ -19,11 +19,20 @@
 // too (Gtk/: ChatGtkView). On Windows a host draws them.
 // On Linux the ChatViewOpenAI and ChatViewACP products are there too, the second with acp-remote only, and with
 // libsoup 3 for the network. Building them needs libsoup's development package, and https and wss need glib-networking
-// when they run. The core needs neither.
+// when they run. The core needs neither. On Windows there is ChatViewOpenAI, over WinHTTP, a part of the system.
 
 import PackageDescription
 
 #if os(Linux) || os(Windows)
+let openAITests: Target = .testTarget(
+    name: "ChatViewOpenAITests",
+    dependencies: ["ChatViewOpenAI", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
+    path: "Tests/OpenAITests",
+    exclude: [   // over URLSession
+        "OpenAITransportTests.swift",
+        "StubURLProtocol.swift",
+    ]
+)
 #if os(Linux)
 // GTK 4's C API, for the view. RichText needs GTK as well.
 let viewTargets: [Target] = [.systemLibrary(name: "CChatViewGtk", pkgConfig: "gtk4")]
@@ -57,23 +66,24 @@ let transportTargets: [Target] = [
         dependencies: ["ChatViewACP", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
         path: "Tests/ACPTests"
     ),
-    .testTarget(
-        name: "ChatViewOpenAITests",
-        dependencies: ["ChatViewOpenAI", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
-        path: "Tests/OpenAITests",
-        exclude: [   // over URLSession
-            "OpenAITransportTests.swift",
-            "StubURLProtocol.swift",
-        ]
-    ),
+    openAITests,
 ]
 #else
 let viewTargets: [Target] = []
 let viewDependencies: [Target.Dependency] = []
 let viewPackages: [Package.Dependency] = []
 let otherPlatformsView = ["Gtk"]   // the Linux view and its tests
-let transportProducts: [Product] = []
-let transportTargets: [Target] = []
+let transportProducts: [Product] = [
+    .library(name: "ChatViewOpenAI", targets: ["ChatViewOpenAI"]),
+]
+let transportTargets: [Target] = [
+    // WinHTTP, which is part of Windows.
+    .systemLibrary(name: "CChatViewWinHTTP", path: "Sources/CChatViewWinHTTP"),
+    .target(name: "ChatViewNetwork", dependencies: ["CChatViewWinHTTP"], path: "Sources/Network"),
+    .target(name: "ChatViewOpenAI", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/OpenAI"),
+    .target(name: "ChatViewLoopback", path: "Tests/Loopback"),
+    openAITests,
+]
 #endif
 
 let package = Package(

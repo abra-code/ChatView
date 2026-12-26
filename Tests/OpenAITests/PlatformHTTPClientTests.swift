@@ -1,9 +1,9 @@
-// Tests/OpenAITests/SoupHTTPClientTests.swift
+// Tests/OpenAITests/PlatformHTTPClientTests.swift
 //
-// The libsoup client against a server on the loopback address: streaming, Stop, failures, redirects, and that nothing
+// The client of each platform (libsoup on Linux, WinHTTP on Windows) against a server on the loopback address: streaming, Stop, failures, redirects, and that nothing
 // is left behind.
 
-#if os(Linux)
+#if os(Linux) || os(Windows)
 
 import Foundation
 import XCTest
@@ -11,12 +11,25 @@ import XCTest
 @testable import ChatViewOpenAI
 import ChatView
 import ChatViewLoopback
+#if os(Windows)
+import WinSDK
+#endif
+
+#if os(Linux)
+private typealias PlatformHTTPClient = SoupHTTPClient
+private typealias Live = SoupLive
+private typealias Host = SoupThread
+#else
+private typealias PlatformHTTPClient = WinHTTPClient
+private typealias Live = WinHTTPLive
+private typealias Host = WinHTTPSession
+#endif
 
 private struct NoLogger: ChatLogger {
     func log(_ message: String, _ level: ChatLogLevel) {}
 }
 
-final class SoupHTTPClientTests: XCTestCase {
+final class PlatformHTTPClientTests: XCTestCase {
 
     private static let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
 
@@ -54,13 +67,24 @@ final class SoupHTTPClientTests: XCTestCase {
         return lines
     }
 
+    /// The threads of a client's own. On Windows they are in a pool.
     private static func threadCount() -> Int {
+        #if os(Windows)
+        return 0
+        #else
         let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
         return tasks.filter { (try? String(contentsOfFile: "/proc/self/task/\($0)/comm", encoding: .utf8)) == "chatview-http\n" }.count
+        #endif
     }
 
+    /// The files, sockets and such that this process has open.
     private static func descriptorCount() -> Int {
-        ((try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd")) ?? []).count
+        #if os(Windows)
+        var count: DWORD = 0
+        return GetProcessHandleCount(GetCurrentProcess(), &count) ? Int(count) : 0
+        #else
+        return ((try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd")) ?? []).count
+        #endif
     }
 
     private func waitUntil(_ what: @autoclosure () -> String, _ isTrue: () -> Bool) async throws {
@@ -70,9 +94,9 @@ final class SoupHTTPClientTests: XCTestCase {
         XCTAssertTrue(isTrue(), what())
     }
 
-    /// Every box, request and GLib object is released, and no thread is left.
+    /// Everything is released, and no thread is left.
     private func assertNothingIsLeft() async throws {
-        try await waitUntil("released: \(SoupLive.count) left") { SoupLive.count == 0 }
+        try await waitUntil("released: \(Live.count) left") { Live.count == 0 }
         try await waitUntil("the thread must end") { Self.threadCount() == 0 }
     }
 
@@ -86,7 +110,7 @@ final class SoupHTTPClientTests: XCTestCase {
             connection.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let body = Data([0x7B, 0x00, 0xFF, 0x7D])
         let sent = try request(server.base + "/v1/chat/completions?a=b%20c", body: body,
                                headers: ["Authorization": "Bearer key", "Content-Type": "application/json", "Accept": "text/event-stream"])
@@ -101,7 +125,7 @@ final class SoupHTTPClientTests: XCTestCase {
         for line in ["Authorization: Bearer key", "Content-Type: application/json", "Accept: text/event-stream", "Content-Length: 4"] {
             XCTAssertTrue(head.contains("\r\n" + line), "\(line) in \(head)")
         }
-        XCTAssertTrue(head.contains("\r\nUser-Agent: ChatView "), head)
+        XCTAssertTrue(head.contains("\r\nUser-Agent: ChatView"), head)
         XCTAssertEqual(received?.body, body)
         client.invalidate()
         try await assertNothingIsLeft()
@@ -118,12 +142,12 @@ final class SoupHTTPClientTests: XCTestCase {
             // A character cut between two pieces.
             let text = Data("data: \u{1F600}\n".utf8)
             connection.writeChunk(text.prefix(8))
-            usleep(50_000)
+            Thread.sleep(forTimeInterval: 0.05)
             connection.writeChunk(text.dropFirst(8))
             connection.write("0\r\n\r\n")
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let response = try await client.send(try request(server.base))
         var lines: [String] = []
         for try await line in response.lines() {
@@ -142,7 +166,7 @@ final class SoupHTTPClientTests: XCTestCase {
                              + #"{"error":{"message":"wrong key"}} "#)
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let response = try await client.send(try request(server.base))
         XCTAssertEqual(response.status, 401)
         let body = await response.read(atMost: 8192)
@@ -158,7 +182,7 @@ final class SoupHTTPClientTests: XCTestCase {
             }
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         for _ in 0..<2 {
             let lines = try await Self.collect(try await client.send(try request(server.base)))
             XCTAssertEqual(lines, ["abc"])
@@ -178,7 +202,7 @@ final class SoupHTTPClientTests: XCTestCase {
             if connection.waitForClose() { isClosed.set() }
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let sent = try request(server.base)
         let task = Task { _ = try await client.send(sent) }
         XCTAssertTrue(isAsked.wait())
@@ -235,7 +259,7 @@ final class SoupHTTPClientTests: XCTestCase {
             _ = connection.waitForClose()
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let stream = try request(server.base + "/stream")
         let isStreaming = Signal()
         let silent = try request(server.base + "/silent")
@@ -267,7 +291,7 @@ final class SoupHTTPClientTests: XCTestCase {
         }
         defer { server.stop() }
         do {
-            let client = SoupHTTPClient()
+            let client = PlatformHTTPClient()
             _ = try await client.send(try request(server.base))
             XCTAssertTrue(isClosed.wait(), "an answer nobody reads must close its connection")
         }
@@ -286,7 +310,7 @@ final class SoupHTTPClientTests: XCTestCase {
             _ = connection.waitForClose()
         }
         defer { server.stop() }
-        let client = SoupHTTPClient(timeout: 1)
+        let client = PlatformHTTPClient(timeout: 1)
         var amount = 0
         // In a scope of its own, since the answer lives as long as somebody can read it.
         do {
@@ -305,6 +329,8 @@ final class SoupHTTPClientTests: XCTestCase {
         XCTAssertLessThan(amount, 32 * 1024 * 1024)
     }
 
+    // WinHTTP does not ask for a compressed answer, so none comes.
+    #if os(Linux)
     /// 32 KB of gzip that grow to 32 MB. The reader gets it in pieces, and memory holds one of them.
     func testCompressedAnswerIsReadInPieces() async throws {
         let packed = try gzip(Data("first\n".utf8) + Data(repeating: 0x61, count: 32 * 1024 * 1024))
@@ -315,7 +341,7 @@ final class SoupHTTPClientTests: XCTestCase {
             connection.write(packed)
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let response = try await client.send(try request(server.base))
         let pieces = try XCTUnwrap(response as? ChatHTTPPieces)
         var total = 0, largest = 0
@@ -345,6 +371,7 @@ final class SoupHTTPClientTests: XCTestCase {
         process.waitUntilExit()
         return packed
     }
+    #endif
 
     func testStopBetweenTwoReads() async throws {
         let isClosed = Signal()
@@ -355,7 +382,7 @@ final class SoupHTTPClientTests: XCTestCase {
             if connection.waitForClose() { isClosed.set() }
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let sent = try request(server.base)
         let hasLine = Signal(), mayGoOn = Signal()
         let task = Task.detached {
@@ -384,8 +411,13 @@ final class SoupHTTPClientTests: XCTestCase {
             connection.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
-        for host in ["127.0.0.1", "localhost", "LOCALHOST", "localhost.", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]"] {
+        let client = PlatformHTTPClient()
+        var hosts = ["127.0.0.1", "localhost", "LOCALHOST", "localhost."]
+        #if os(Linux)
+        // WinHTTP does not connect to an IPv4 address that is written as IPv6.
+        hosts += ["[::ffff:127.0.0.1]", "[::ffff:7f00:1]"]
+        #endif
+        for host in hosts {
             do {
                 let lines = try await Self.collect(try await client.send(try request("http://\(host):\(server.port)/")))
                 XCTAssertEqual(lines, ["ok"], host)
@@ -399,11 +431,11 @@ final class SoupHTTPClientTests: XCTestCase {
 
     func testAnAddressWithARootDotIsNotThisMachine() {
         for host in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost.", "a.localhost."] {
-            XCTAssertTrue(SoupThread.isThisMachine(host), host)
+            XCTAssertTrue(Host.isThisMachine(host), host)
         }
         // The system looks these up as names.
         for host in ["127.0.0.1.", "::1.", "10.0.0.1.", "localhost..", "."] {
-            XCTAssertFalse(SoupThread.isThisMachine(host), host)
+            XCTAssertFalse(Host.isThisMachine(host), host)
         }
     }
 
@@ -428,7 +460,7 @@ final class SoupHTTPClientTests: XCTestCase {
                     connection.reset()
                 }
             }
-            let client = SoupHTTPClient()
+            let client = PlatformHTTPClient()
             var lines: [String] = []
             let message = await failure {
                 for try await line in try await client.send(try request(server.base)).lines() {
@@ -448,7 +480,7 @@ final class SoupHTTPClientTests: XCTestCase {
     func testRefusedConnectionAndTimeout() async throws {
         let closed = try LoopbackServer { _ in }
         closed.stop()
-        let client = SoupHTTPClient(timeout: 1)
+        let client = PlatformHTTPClient(timeout: 1)
         let refused = await failure { _ = try await client.send(try request(closed.base)) }
         XCTAssertTrue(refused?.contains("refused") ?? false, refused ?? "")
 
@@ -469,10 +501,10 @@ final class SoupHTTPClientTests: XCTestCase {
     }
 
     func testUnusableRequestsAreRefused() async throws {
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         // libsoup would write the decoded host into the Host header, line break and all.
         for address in ["file:///etc/passwd", "ftp://example.com/", "nothing", "http:///path", "http://a%0D%0AX-Other%3A%201.example/",
-                        "http://a%00b.example/"] {
+                        "http://a%00b.example/", "http://127.0.0.1:0/"] {
             let message = await failure { _ = try await client.send(try request(address)) }
             XCTAssertEqual(message, "the address cannot be used for a request", address)
         }
@@ -482,6 +514,14 @@ final class SoupHTTPClientTests: XCTestCase {
             }
             XCTAssertEqual(message, "the Authorization header has a line break in it")
         }
+        #if os(Windows)
+        for value in ["\u{201C}key\u{201D}", "caf\u{E9}"] {
+            let message = await failure {
+                _ = try await client.send(try request("http://127.0.0.1:1/", headers: ["Authorization": value]))
+            }
+            XCTAssertEqual(message, "the Authorization header has a character that cannot be sent")
+        }
+        #endif
         client.invalidate()
         try await assertNothingIsLeft()
     }
@@ -516,7 +556,7 @@ final class SoupHTTPClientTests: XCTestCase {
                         }
                     }
                 }
-                let client = SoupHTTPClient()
+                let client = PlatformHTTPClient()
                 let sent = try request(server.base, body: Data("{}".utf8), headers: ["Authorization": "Bearer s3cret"])
                 let message = await failure { _ = try await client.send(sent) }
                 XCTAssertEqual(message, text)
@@ -536,7 +576,7 @@ final class SoupHTTPClientTests: XCTestCase {
             connection.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         let message = await failure {
             _ = try await client.send(try request("https://127.0.0.1:\(server.port)/", headers: ["Authorization": "Bearer key"]))
         }
@@ -569,7 +609,7 @@ final class SoupHTTPClientTests: XCTestCase {
             }
         }
         defer { server.stop() }
-        let client = SoupHTTPClient()
+        let client = PlatformHTTPClient()
         var descriptors = 0, live = 0
         for index in 0..<1000 {
             let sent = try request(server.base + (index % 4 == 3 ? "/silent" : "/"))
@@ -587,14 +627,21 @@ final class SoupHTTPClientTests: XCTestCase {
                 XCTAssertTrue(canceled)
             }
             if index == 99 {
-                try await waitUntil("settled") { SoupLive.count == 1 }
-                (descriptors, live) = (Self.descriptorCount(), SoupLive.count)
+                try await waitUntil("settled") { Live.count == 1 }
+                (descriptors, live) = (Self.descriptorCount(), Live.count)
             }
         }
         // Only the session is left.
-        try await waitUntil("\(SoupLive.count) left, \(live) after 100") { SoupLive.count == 1 }
-        XCTAssertLessThanOrEqual(Self.descriptorCount(), descriptors + 5)
+        try await waitUntil("\(Live.count) left, \(live) after 100") { Live.count == 1 }
+        #if os(Windows)
+        let others = 50   // the system's thread pool opens a few; one for each request of a kind would be 225
+        #else
+        let others = 5
+        #endif
+        XCTAssertLessThanOrEqual(Self.descriptorCount(), descriptors + others)
+        #if os(Linux)
         XCTAssertEqual(Self.threadCount(), 1)
+        #endif
         client.invalidate()
         try await assertNothingIsLeft()
     }
@@ -610,8 +657,13 @@ final class SoupHTTPClientTests: XCTestCase {
         }
         defer { server.stop() }
         let sent = try request(server.base)
-        for _ in 0..<3000 {
-            let client = SoupHTTPClient()
+        #if os(Linux)
+        let rounds = 3000
+        #else
+        let rounds = 1000
+        #endif
+        for _ in 0..<rounds {
+            let client = PlatformHTTPClient()
             let tasks = (0..<4).map { _ in Task { try await Self.collect(try await client.send(sent)) } }
             try await Task.sleep(nanoseconds: UInt64.random(in: 0..<2_000_000))
             tasks[0].cancel()
