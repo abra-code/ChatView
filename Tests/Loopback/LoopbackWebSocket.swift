@@ -3,9 +3,8 @@
 // The server's half of a WebSocket, frame by frame, so that a test can leave out or break any part of it. Written from
 // RFC 6455 and not with libsoup, which it tests.
 
-#if os(Linux)
+#if os(Linux) || os(Windows)
 
-import CChatViewSoup
 import Foundation
 
 extension LoopbackServer.Connection {
@@ -27,10 +26,7 @@ extension LoopbackServer.Connection {
         let key = head.split(separator: "\r\n").first { $0.lowercased().hasPrefix("sec-websocket-key:") }
             .map { $0.split(separator: ":", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces) } ?? ""
         let text = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        let hex = g_compute_checksum_for_string(G_CHECKSUM_SHA1, text, -1)!
-        defer { g_free(hex) }
-        let digits = Array(String(cString: hex))
-        let digest = Data(stride(from: 0, to: digits.count, by: 2).map { UInt8(String(digits[$0...$0 + 1]), radix: 16)! })
+        let digest = Data(sha1(text))
         write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
               + "Sec-WebSocket-Accept: \(digest.base64EncodedString())\r\n\r\n")
         return head

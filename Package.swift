@@ -17,9 +17,9 @@
 // On Linux and Windows the ChatView module holds everything but the SwiftUI view: the model, the configuration,
 // the store, the search and the two scripted transports, over FoundationEssentials only. On Linux it has a GTK 4 view
 // too (Gtk/: ChatGtkView). On Windows a host draws them.
-// On Linux the ChatViewOpenAI and ChatViewACP products are there too, the second with acp-remote only, and with
-// libsoup 3 for the network. Building them needs libsoup's development package, and https and wss need glib-networking
-// when they run. The core needs neither. On Windows there is ChatViewOpenAI, over WinHTTP, a part of the system.
+// The ChatViewOpenAI and ChatViewACP products are on both too, the second with acp-remote only. On Linux they use
+// libsoup 3: building them needs its development package, and https and wss need glib-networking when they run. The core
+// needs neither. On Windows they use WinHTTP, a part of the system.
 
 import PackageDescription
 
@@ -32,6 +32,11 @@ let openAITests: Target = .testTarget(
         "OpenAITransportTests.swift",
         "StubURLProtocol.swift",
     ]
+)
+let acpTests: Target = .testTarget(
+    name: "ChatViewACPTests",
+    dependencies: ["ChatViewACP", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
+    path: "Tests/ACPTests"
 )
 #if os(Linux)
 // GTK 4's C API, for the view. RichText needs GTK as well.
@@ -60,12 +65,8 @@ let transportTargets: [Target] = [
     .target(name: "ChatViewACP", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/ACP"),
     .target(name: "ChatViewOpenAI", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/OpenAI"),
     // The server for the tests of the two.
-    .target(name: "ChatViewLoopback", dependencies: ["CChatViewSoup"], path: "Tests/Loopback"),
-    .testTarget(
-        name: "ChatViewACPTests",
-        dependencies: ["ChatViewACP", "ChatViewNetwork", "ChatViewLoopback", "ChatView"],
-        path: "Tests/ACPTests"
-    ),
+    .target(name: "ChatViewLoopback", path: "Tests/Loopback"),
+    acpTests,
     openAITests,
 ]
 #else
@@ -74,6 +75,7 @@ let viewDependencies: [Target.Dependency] = []
 let viewPackages: [Package.Dependency] = []
 let otherPlatformsView = ["Gtk"]   // the Linux view and its tests
 let transportProducts: [Product] = [
+    .library(name: "ChatViewACP", targets: ["ChatViewACP"]),
     .library(name: "ChatViewOpenAI", targets: ["ChatViewOpenAI"]),
 ]
 let transportTargets: [Target] = [
@@ -81,7 +83,9 @@ let transportTargets: [Target] = [
     .systemLibrary(name: "CChatViewWinHTTP", path: "Sources/CChatViewWinHTTP"),
     .target(name: "ChatViewNetwork", dependencies: ["CChatViewWinHTTP"], path: "Sources/Network"),
     .target(name: "ChatViewOpenAI", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/OpenAI"),
+    .target(name: "ChatViewACP", dependencies: ["ChatView", "ChatViewNetwork"], path: "Sources/ACP"),
     .target(name: "ChatViewLoopback", path: "Tests/Loopback"),
+    acpTests,
     openAITests,
 ]
 #endif

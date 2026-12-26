@@ -480,10 +480,13 @@ final class PlatformHTTPClientTests: XCTestCase {
     func testRefusedConnectionAndTimeout() async throws {
         let closed = try LoopbackServer { _ in }
         closed.stop()
-        let client = PlatformHTTPClient(timeout: 1)
-        let refused = await failure { _ = try await client.send(try request(closed.base)) }
+        // Windows tries again a few times before it says so.
+        let patient = PlatformHTTPClient(timeout: 20)
+        let refused = await failure { _ = try await patient.send(try request(closed.base)) }
         XCTAssertTrue(refused?.contains("refused") ?? false, refused ?? "")
+        patient.invalidate()
 
+        let client = PlatformHTTPClient(timeout: 1)
         let silent = try LoopbackServer { connection in
             guard let asked = connection.readRequest() else { return }
             if asked.head.hasPrefix("GET /started") {

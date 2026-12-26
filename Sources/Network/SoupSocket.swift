@@ -13,18 +13,7 @@ package final class SoupSocket: SoupWork, @unchecked Sendable {
     /// Called on the libsoup thread, except that `closed` can come from the thread that calls `close`. It comes
     /// once, with a sentence for people unless the connection closed in the usual way. No other call starts after it,
     /// but one that is under way on the libsoup thread can still be running then.
-    package struct Handlers: Sendable {
-        package let opened: @Sendable () -> Void
-        package let text: @Sendable (String) -> Void
-        package let closed: @Sendable (String?) -> Void
-
-        package init(opened: @escaping @Sendable () -> Void, text: @escaping @Sendable (String) -> Void,
-                     closed: @escaping @Sendable (String?) -> Void) {
-            self.opened = opened
-            self.text = text
-            self.closed = closed
-        }
-    }
+    package typealias Handlers = SocketHandlers
 
     package struct Options: Sendable {
         /// The longest message taken from the server, in bytes. A longer one closes the connection.

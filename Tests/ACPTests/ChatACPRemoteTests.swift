@@ -372,7 +372,7 @@ private final class EventCollector: @unchecked Sendable {
             if predicate() {
                 return
             }
-            usleep(2_000)
+            Thread.sleep(forTimeInterval: 0.002)
         }
         XCTFail("timed out waiting for \(description); saw \(log)", file: file, line: line)
     }

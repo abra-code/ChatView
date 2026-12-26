@@ -24,7 +24,7 @@ final class SoupSocketFactory: ACPRemoteSocketFactory {
     }
 
     func makeSocket(url: URL, headers: [String: String], delegate: any ACPRemoteSocketDelegate) -> any ACPRemoteSocket {
-        Socket(SoupSocket(thread: thread, url: url, headers: headers, options: options, handlers: SoupSocket.Handlers(
+        Socket(SoupSocket(thread: thread, url: url, headers: headers, options: options, handlers: SocketHandlers(
             opened: { delegate.socketDidOpen() },
             text: { delegate.socketDidReceiveText($0) },
             closed: { reason in

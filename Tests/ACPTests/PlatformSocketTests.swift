@@ -1,8 +1,8 @@
-// Tests/ACPTests/SoupSocketTests.swift
+// Tests/ACPTests/PlatformSocketTests.swift
 //
-// The libsoup socket against a WebSocket server on the loopback address, alone and under the acp-remote transport.
+// The sockets of Linux (libsoup) and Windows (WinHTTP) against a WebSocket server on the loopback address, alone and under the acp-remote transport.
 
-#if os(Linux)
+#if os(Linux) || os(Windows)
 
 import Foundation
 import XCTest
@@ -10,6 +10,18 @@ import XCTest
 @testable import ChatViewNetwork
 import ChatView
 import ChatViewLoopback
+
+#if os(Linux)
+private typealias PlatformSocket = SoupSocket
+private typealias PlatformSocketFactory = SoupSocketFactory
+private typealias Host = SoupThread
+private typealias Live = SoupLive
+#else
+private typealias PlatformSocket = WinHTTPSocket
+private typealias PlatformSocketFactory = WinHTTPSocketFactory
+private typealias Host = WinHTTPSession
+private typealias Live = WinHTTPLive
+#endif
 
 private final class KeepingLogger: ChatLogger, @unchecked Sendable {
     private let lock = NSLock()
@@ -64,12 +76,14 @@ private final class Recorder: ACPRemoteSocketDelegate, @unchecked Sendable {
     }
 }
 
-final class SoupSocketTests: XCTestCase {
+final class PlatformSocketTests: XCTestCase {
 
-    private func options(ping: UInt32 = 30, pong: UInt32 = 60) -> SoupSocket.Options {
-        var options = SoupSocket.Options(maximumMessageSize: ACPBridgeProtocol.maximumMessageSize)
+    private func options(ping: UInt32 = 30, pong: UInt32 = 60) -> PlatformSocket.Options {
+        var options = PlatformSocket.Options(maximumMessageSize: ACPBridgeProtocol.maximumMessageSize)
         options.pingInterval = ping
+        #if os(Linux)
         options.pongTimeout = pong
+        #endif
         return options
     }
 
@@ -77,17 +91,22 @@ final class SoupSocketTests: XCTestCase {
         try XCTUnwrap(URL(string: "ws://127.0.0.1:\(server.port)\(rest)"))
     }
 
+    /// The threads of libsoup's. WinHTTP has none of its own to count.
     private static func threadCount() -> Int {
+        #if os(Windows)
+        return 0
+        #else
         let tasks = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/task")) ?? []
         return tasks.filter { (try? String(contentsOfFile: "/proc/self/task/\($0)/comm", encoding: .utf8)) == "chatview-http\n" }.count
+        #endif
     }
 
     /// Every box, socket and GLib object is released, and no thread is left.
     private func assertNothingIsLeft(file: StaticString = #filePath, line: UInt = #line) async throws {
-        for _ in 0..<1000 where SoupLive.count != 0 || Self.threadCount() != 0 {
+        for _ in 0..<1000 where Live.count != 0 || Self.threadCount() != 0 {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(SoupLive.count, 0, "released", file: file, line: line)
+        XCTAssertEqual(Live.count, 0, "released", file: file, line: line)
         XCTAssertEqual(Self.threadCount(), 0, "threads", file: file, line: line)
     }
 
@@ -106,7 +125,7 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         do {
             let recorder = Recorder()
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             let socket = factory.makeSocket(url: try address(server, "/acp?a=b"), headers: ["Authorization": "Bearer s3cret"], delegate: recorder)
             socket.connect()
             // Before the connection is there: they wait for it, in order.
@@ -145,7 +164,7 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         do {
             let recorder = Recorder()
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             let socket = factory.makeSocket(url: try address(server), headers: [:], delegate: recorder)
             socket.connect()
             var pongs = pong.stream.makeAsyncIterator()
@@ -172,7 +191,7 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         do {
             let recorder = Recorder()
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             let socket = factory.makeSocket(url: try address(server), headers: [:], delegate: recorder)
             socket.connect()
             for _ in 0..<500 where recorder.texts.count < 2 {
@@ -201,7 +220,7 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         do {
             let recorder = Recorder()
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             let socket = factory.makeSocket(url: try address(server), headers: [:], delegate: recorder)
             socket.connect()
             socket.sendText("x" + String(repeating: "a", count: size - 2) + "y")
@@ -230,7 +249,7 @@ final class SoupSocketTests: XCTestCase {
             } else if head.hasPrefix("GET /policy") {
                 connection.writeFrame(8, Data([0x03, 0xF0]) + Data("s3cret".utf8))
             } else if head.hasPrefix("GET /reset") {
-                usleep(50_000)
+                Thread.sleep(forTimeInterval: 0.05)
                 return connection.reset()
             } else if head.hasPrefix("GET /drop") {
                 return
@@ -239,7 +258,7 @@ final class SoupSocketTests: XCTestCase {
         }
         defer { server.stop() }
         do {
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             var closes = clientClose.stream.makeAsyncIterator()
 
             let own = Recorder()
@@ -252,7 +271,12 @@ final class SoupSocketTests: XCTestCase {
             let payload = await closes.next()
             XCTAssertEqual(payload, Data([0x03, 0xE9]), "going away")
 
-            for (path, expected) in [("/normal", nil), ("/policy", "the server closed the connection with code 1008"), ("/drop", nil)] {
+            #if os(Linux)
+            let lost: String? = nil   // libsoup does not tell it from a usual close
+            #else
+            let lost: String? = "the connection to the server was lost"
+            #endif
+            for (path, expected) in [("/normal", nil), ("/policy", "the server closed the connection with code 1008"), ("/drop", lost)] {
                 let recorder = Recorder()
                 let socket = factory.makeSocket(url: try address(server, path), headers: [:], delegate: recorder)
                 socket.connect()
@@ -267,6 +291,7 @@ final class SoupSocketTests: XCTestCase {
         try await assertNothingIsLeft()
     }
 
+    #if os(Linux)
     func testMissingPongClosesTheConnection() async throws {
         let pings = AsyncStream<Int>.makeStream()
         let server = try LoopbackServer { connection in
@@ -285,7 +310,7 @@ final class SoupSocketTests: XCTestCase {
         }
         defer { server.stop() }
         do {
-            let factory = SoupSocketFactory(options: options(ping: 1, pong: 1))
+            let factory = PlatformSocketFactory(options: options(ping: 1, pong: 1))
             let answered = Recorder(), silent = Recorder()
             let good = factory.makeSocket(url: try address(server, "/answers"), headers: [:], delegate: answered)
             good.connect()
@@ -303,24 +328,50 @@ final class SoupSocketTests: XCTestCase {
         try await assertNothingIsLeft()
     }
 
-    /// The 120 seconds of the thread are for the upgrade only.
+    #else
+    func testAQuietConnectionShowsSignsOfLife() async throws {
+        let opcodes = AsyncStream<UInt8?>.makeStream()
+        let server = try LoopbackServer { connection in
+            guard connection.acceptWebSocket() != nil else { return }
+            opcodes.continuation.yield(connection.readFrame()?.opcode)
+        }
+        defer { server.stop() }
+        do {
+            let factory = PlatformSocketFactory(options: options(ping: 15))
+            let socket = factory.makeSocket(url: try address(server), headers: [:], delegate: Recorder())
+            let start = Date()
+            socket.connect()
+            var received = opcodes.stream.makeAsyncIterator()
+            let opcode = await received.next() ?? nil
+            XCTAssertEqual(opcode, 10)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 25, "WinHTTP's own interval is 30")
+        }
+        try await assertNothingIsLeft()
+    }
+    #endif
+
+    /// The 120 seconds of its host are for the upgrade only.
     func testQuietConnectionStaysOpen() async throws {
         let server = try LoopbackServer { connection in
             guard connection.acceptWebSocket() != nil else { return }
-            sleep(3)
+            Thread.sleep(forTimeInterval: 3)
             connection.writeText("still here")
             _ = connection.waitForWebSocketClose()
         }
         defer { server.stop() }
-        let thread = SoupThread(timeout: 1)
+        let host = Host(timeout: 1)
         let gotText = Signal(), closed = Signal()
-        let socket = SoupSocket(thread: thread, url: try address(server), headers: [:], options: options(),
-                                handlers: .init(opened: {}, text: { _ in gotText.set() }, closed: { _ in closed.set() }))
+        let handlers = SocketHandlers(opened: {}, text: { _ in gotText.set() }, closed: { _ in closed.set() })
+        #if os(Linux)
+        let socket = PlatformSocket(thread: host, url: try address(server), headers: [:], options: options(), handlers: handlers)
+        #else
+        let socket = PlatformSocket(session: host, url: try address(server), headers: [:], options: options(), handlers: handlers)
+        #endif
         socket.connect()
         XCTAssertTrue(gotText.wait())
         XCTAssertFalse(closed.wait(0.1))
-        thread.end()
-        XCTAssertTrue(closed.wait(), "the end of the thread closes it")
+        host.end()
+        XCTAssertTrue(closed.wait(), "the end of its host closes it")
     }
 
     // MARK: - The upgrade
@@ -351,7 +402,7 @@ final class SoupSocketTests: XCTestCase {
             }
             do {
                 let recorder = Recorder()
-                let factory = SoupSocketFactory(options: options())
+                let factory = PlatformSocketFactory(options: options())
                 factory.makeSocket(url: try address(server), headers: ["Authorization": "Bearer s3cret"], delegate: recorder).connect()
                 XCTAssertEqual(recorder.reason(), expected)
                 XCTAssertTrue(isClosed.wait(5), "the connection must close")
@@ -372,7 +423,7 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         do {
             let recorder = Recorder()
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             let socket = factory.makeSocket(url: try address(server), headers: [:], delegate: recorder)
             socket.connect()
             socket.sendText("waits")
@@ -392,7 +443,7 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         do {
             let recorder = Recorder()
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             factory.makeSocket(url: try XCTUnwrap(URL(string: "wss://127.0.0.1:\(server.port)/acp")), headers: [:],
                                delegate: recorder).connect()
             let reason = recorder.reason()
@@ -409,7 +460,7 @@ final class SoupSocketTests: XCTestCase {
     // MARK: - Lifetimes
 
     /// Closed at any moment: while it connects, in the upgrade, as the first message arrives. Half by the socket, half
-    /// by the end of the thread. A double free in libsoup or here ends the test program.
+    /// by the end of its host. A double free in the library or here ends the test program.
     func testClosedAtAnyMomentLeavesNothing() async throws {
         let server = try LoopbackServer { connection in
             guard connection.acceptWebSocket() != nil else { return }
@@ -419,15 +470,20 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         let url = try address(server)
         var phases = [0, 0, 0]   // before the connection was open, after it, after the first message
-        for round in 0..<3000 {
+        #if os(Linux)
+        let rounds = 3000, longest: UInt64 = 800_000, enough = 100
+        #else
+        let rounds = 1000, longest: UInt64 = 4_000_000, enough = 20   // the middle phase is short here
+        #endif
+        for round in 0..<rounds {
             let recorders = (0..<3).map { _ in Recorder() }
-            var factory: SoupSocketFactory? = SoupSocketFactory(options: options())
+            var factory: PlatformSocketFactory? = PlatformSocketFactory(options: options())
             let sockets = recorders.map { factory!.makeSocket(url: url, headers: [:], delegate: $0) }
             for socket in sockets {
                 socket.connect()
                 socket.sendText("hello")
             }
-            let end = DispatchTime.now().uptimeNanoseconds + UInt64.random(in: 0..<800_000)
+            let end = DispatchTime.now().uptimeNanoseconds + UInt64.random(in: 0..<longest)
             while DispatchTime.now().uptimeNanoseconds < end {}
             if round % 2 == 0 {
                 sockets.forEach { $0.close() }
@@ -439,7 +495,7 @@ final class SoupSocketTests: XCTestCase {
             }
         }
         print("closed before it was open, after, and after a message: \(phases)")
-        XCTAssertFalse(phases.contains { $0 < 100 }, "\(phases)")
+        XCTAssertFalse(phases.contains { $0 < enough }, "\(phases)")
         try await assertNothingIsLeft()
     }
 
@@ -453,7 +509,7 @@ final class SoupSocketTests: XCTestCase {
         defer { server.stop() }
         do {
             let recorder = Recorder()
-            let factory = SoupSocketFactory(options: options())
+            let factory = PlatformSocketFactory(options: options())
             let socket = factory.makeSocket(url: try address(server), headers: [:], delegate: recorder)
             socket.connect()
             XCTAssertTrue(recorder.opened.wait())
