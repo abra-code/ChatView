@@ -81,9 +81,11 @@ final class ChatGtkBubbleTests: XCTestCase {
     }
 
     private func message(_ id: String, _ text: String, from sender: String, at time: String? = "2026-07-10T15:00:00Z",
-                         status: MessageStatus? = nil, edited: String? = nil, deleted: Bool? = nil) -> ChatItem {
+                         status: MessageStatus? = nil, edited: String? = nil, deleted: Bool? = nil, replyTo: ReplyRef? = nil,
+                         reactions: [Reaction]? = nil) -> ChatItem {
         .message(ChatMessage(id: id, role: sender == "me" ? .local : .remote, text: text, isStreaming: false,
-                             senderID: sender, timestamp: time, status: status, editedAt: edited, deleted: deleted))
+                             senderID: sender, timestamp: time, status: status, reactions: reactions,
+                             editedAt: edited, replyTo: replyTo, deleted: deleted))
     }
 
     private func show(_ items: [ChatItem], _ appearance: [String: Any] = [:], width: Int32 = 500) -> ChatGtkTranscript {
@@ -100,7 +102,7 @@ final class ChatGtkBubbleTests: XCTestCase {
     }
 
     private func update(_ transcript: ChatGtkTranscript, _ items: [ChatItem], _ appearance: [String: Any] = [:]) {
-        transcript.show(entries: ChatGtkPlace.entries(items, people, configuration(appearance)))
+        transcript.show(entries: ChatGtkPlace.entries(items, people, configuration(appearance), showsReactions: true))
     }
 
     private func bubble(_ transcript: ChatGtkTranscript, _ index: Int) throws -> ChatGtkBubble {
@@ -344,6 +346,95 @@ final class ChatGtkBubbleTests: XCTestCase {
         XCTAssertEqual(text(card.detail), "1:05")
         update(transcript, [file(name: "3f2a.m4a", kind: .voice)])
         XCTAssertEqual(gtk_widget_get_visible(card.detail), 0)
+    }
+
+    // MARK: - Reactions and quotes
+
+    func testReactionsAreAtTheCornerAboveTheBubble() throws {
+        let some = [Reaction(emoji: "\u{1F44D}", count: 2, mine: true), Reaction(emoji: "\u{1F602}", count: 1, mine: false)]
+        let words = "Some words to answer to, and some more"
+        let transcript = show([message("1", words, from: "ann", reactions: some), message("2", words, from: "me", reactions: some),
+                               message("3", "Hi", from: "ann", reactions: some), message("4", words, from: "ann")])
+        for index in 0..<3 {
+            let bubble = try bubble(transcript, index)
+            let row = transcript.rows[index].widget
+            let badge = try frame(XCTUnwrap(bubble.reactions).widget, in: row)
+            let box = try frame(bubble.box, in: row)
+            XCTAssertEqual(badge.bottom, box.top + 6, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(badge.top, 0, "in the row's own room")
+            switch index {
+            case 0: XCTAssertEqual(badge.right, box.right + 10, accuracy: 1)
+            case 1: XCTAssertEqual(badge.left, box.left - 10, accuracy: 1)
+            default: XCTAssertEqual(badge.left, box.left, accuracy: 1, "wider than the bubble")
+            }
+        }
+        XCTAssertNil(try bubble(transcript, 3).reactions)
+    }
+
+    func testAReactionIsToggledAndItsButtonStays() throws {
+        func items(_ reactions: [Reaction]) -> [ChatItem] { [message("1", "One", from: "ann", reactions: reactions)] }
+        let transcript = show(items([Reaction(emoji: "A", count: 1, mine: false), Reaction(emoji: "B", count: 3, mine: true)]))
+        var asked: [String] = []
+        transcript.onReact = { asked.append($0 + $1) }
+        let badge = try XCTUnwrap(bubble(transcript, 0).reactions)
+        XCTAssertEqual(badge.chips.map { gtk_widget_get_visible($0.count) }, [0, 1])
+        XCTAssertEqual(text(badge.chips[1].count), "3")
+        let first = badge.chips[0].button
+        click(first)
+        XCTAssertEqual(asked, ["1A"])
+        gtk_widget_grab_focus(first)
+        update(transcript, items([Reaction(emoji: "B", count: 2, mine: false), Reaction(emoji: "A", count: 2, mine: true)]))
+        XCTAssertEqual(badge.chips.map(\.emoji), ["B", "A"])
+        XCTAssertEqual(badge.chips[1].button, first)
+        XCTAssertEqual(gtk_widget_get_next_sibling(badge.chips[0].button), first)
+        XCTAssertNotEqual(gtk_widget_is_focus(first), 0)
+        update(transcript, items([Reaction(emoji: "B", count: 2, mine: false)]))
+        XCTAssertTrue(transcript.hasFocus)
+        update(transcript, items([]))
+        XCTAssertNil(try bubble(transcript, 0).reactions)
+    }
+
+    func testManyReactionsTakeMoreLines() throws {
+        let many = (0..<30).map { Reaction(emoji: "e\($0)", count: 2, mine: false) }
+        let transcript = show([message("1", "Hi", from: "ann", reactions: many)])
+        let bubble = try bubble(transcript, 0)
+        let row = transcript.rows[0].widget
+        let badge = try frame(XCTUnwrap(bubble.reactions).widget, in: row)
+        XCTAssertGreaterThan(badge.bottom - badge.top, 60)
+        XCTAssertGreaterThanOrEqual(badge.top, 0)
+        XCTAssertLessThanOrEqual(badge.right, Double(gtk_widget_get_width(row)))
+    }
+
+    func testAQuoteLeadsToItsMessage() throws {
+        let quote = ReplyRef(itemID: "new3", excerpt: "Message 3", senderName: "Ann Lee")
+        let transcript = show(many("new") + [message("r", "Yes", from: "me", replyTo: quote)])
+        var opened: [String] = []
+        transcript.onOpenQuote = { [weak transcript] id in
+            opened.append(id)
+            transcript?.showItem(id)
+        }
+        let last = try XCTUnwrap(transcript.rows.last?.bubble)
+        XCTAssertEqual(gtk_widget_get_first_child(last.box), last.quote?.widget)
+        click(try XCTUnwrap(last.quote?.widget))
+        pump()
+        XCTAssertEqual(opened, ["new3"])
+        XCTAssertFalse(transcript.isFollowing)
+        let page = gtk_adjustment_get_page_size(transcript.adjustment)
+        let shown = try top(transcript, "new3")
+        XCTAssertTrue((0...page - 20).contains(shown), "\(shown)")
+        let box = try bubble(transcript, 3).box
+        XCTAssertNotEqual(gtk_widget_has_css_class(box, ChatGtkStyle.highlighted), 0)
+        pump(1100)
+        XCTAssertEqual(gtk_widget_has_css_class(box, ChatGtkStyle.highlighted), 0)
+
+        // What is in view stays where it is.
+        let place = gtk_adjustment_get_value(transcript.adjustment)
+        XCTAssertTrue(transcript.showItem("new3"))
+        XCTAssertEqual(gtk_adjustment_get_value(transcript.adjustment), place)
+        XCTAssertFalse(transcript.showItem("gone"))
+
+        update(transcript, [message("r", "Yes", from: "me", deleted: true, replyTo: quote)])
+        XCTAssertNil(transcript.rows[0].bubble?.quote)
     }
 
     // MARK: - Typing and earlier messages

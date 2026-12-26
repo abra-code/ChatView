@@ -152,6 +152,12 @@ public final class ChatGtkView {
         transcript.onCancel = { [store] id in
             store.cancelFileTransfer(itemID: id)
         }
+        transcript.onReact = { [store] id, emoji in
+            store.toggleReaction(itemID: id, emoji: emoji)
+        }
+        transcript.onOpenQuote = { [weak transcript, store] id in
+            transcript?.showItem(store.currentID(id))
+        }
         transcript.onFollowingChanged = { [store] following in
             store.setPinnedToBottom(following)
         }
@@ -242,7 +248,7 @@ public final class ChatGtkView {
         }
         if parts.contains(.items) {
             transcript.show(entries: read(.items) {
-                configuration.alignment == .dual ? ChatGtkPlace.entries(store.items, store.participants, configuration)
+                configuration.alignment == .dual ? ChatGtkPlace.entries(store.items, store.participants, configuration, showsReactions: store.canReact)
                     : store.items.map { ChatGtkEntry(item: $0) }
             })
         }

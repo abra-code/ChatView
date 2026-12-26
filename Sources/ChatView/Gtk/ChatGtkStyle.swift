@@ -49,6 +49,11 @@ enum ChatGtkStyle {
     static let file = "chatview-file"
     static let cancel = "chatview-cancel"
     static let loading = "chatview-loading"
+    static let reactions = "chatview-reactions"
+    static let ownReaction = "chatview-own-reaction"
+    static let quote = "chatview-quote"
+    static let quoteSender = "chatview-quote-sender"
+    static let highlighted = "chatview-highlighted"
     static let typing = "chatview-typing"
     static let typingDot = "chatview-typing-dot"
 
@@ -61,6 +66,11 @@ enum ChatGtkStyle {
     /// The class of the disc behind initials.
     static func disc(_ token: String) -> String {
         "chatview-disc-" + token
+    }
+
+    /// The ground of a reaction. It lies over a bubble and over the window, so nothing may shine through.
+    private static func chip(_ part: Double, of color: String = "currentColor") -> String {
+        "color-mix(in srgb, \(color) \(Int(part * 100))%, var(--window-bg-color, @theme_bg_color))"
     }
 
     private static let quiet = "alpha(currentColor, 0.55)"
@@ -159,6 +169,14 @@ enum ChatGtkStyle {
             .\(cancel) { min-width: 20px; min-height: 20px; padding: 0; }
             .\(deleted) { font-style: italic; }
             .\(loading) { padding: 6px 0; }
+            .\(reactions) button { padding: 1px 7px; min-width: 0; min-height: 22px; border: none; border-radius: 99px; box-shadow: none;
+                font-size: 90%; font-weight: normal; color: inherit; background: \(chip(0.12)); }
+            .\(reactions) button:hover { background: \(chip(0.2)); }
+            .\(reactions) button.\(ownReaction) { background: \(chip(0.35, of: "var(--accent-color, #3584e4)")); }
+            .\(quote) { padding: 1px 6px; margin: 1px 0; min-height: 0; border-radius: 3px; border-left: 3px solid alpha(var(--accent-color, #3584e4), 0.6);
+                font-size: 82%; font-weight: normal; color: \(quiet); }
+            .\(quoteSender) { font-weight: 600; }
+            .\(highlighted) { outline: 2px solid var(--accent-color, #3584e4); outline-offset: -2px; border-radius: 14px; }
             .\(typing) { padding: 9px 12px; }
             @keyframes chatview-typing { 0% { opacity: 1; } 33% { opacity: 1; } 34% { opacity: 0.3; } 100% { opacity: 0.3; } }
             .\(typingDot) { min-width: 6px; min-height: 6px; border-radius: 50%; background-color: \(quiet); opacity: 0.3;

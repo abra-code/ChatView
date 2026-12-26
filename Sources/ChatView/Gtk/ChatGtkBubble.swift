@@ -28,9 +28,11 @@ struct ChatGtkPlace: Equatable {
     var avatarURL: String?
     /// Under a message.
     var time: String?
+    var reactions: [Reaction] = []
 
     /// The entries of a conversation. What agents do has no place in one between people.
-    static func entries(_ items: [ChatItem], _ participants: [Participant], _ configuration: ChatConfiguration) -> [ChatGtkEntry] {
+    static func entries(_ items: [ChatItem], _ participants: [Participant], _ configuration: ChatConfiguration,
+                        showsReactions: Bool = false) -> [ChatGtkEntry] {
         let senders = ChatSenders(participants, configuration)
         return DualRowContext.rows(items, senders).compactMap { row in
             var time: String?
@@ -46,7 +48,7 @@ struct ChatGtkPlace: Equatable {
                 isSelf: row.isSelf, isFirstInRun: row.info.isFirstInRun, isLastInRun: row.info.isLastInRun,
                 day: row.info.startsNewDay ? row.timestamp.map(ChatDateFormat.daySeparator) : nil, sender: row.senderName,
                 showsSender: !row.isSelf && row.info.isFirstInRun && senders.showsNames && row.senderName?.isEmpty == false,
-                avatarURL: row.avatarURL, time: time))
+                avatarURL: row.avatarURL, time: time, reactions: showsReactions ? row.item.reactions : []))
         }
     }
 }
@@ -109,6 +111,13 @@ final class ChatGtkBubble {
     var onResend: @MainActor (String) -> Void = { _ in }
     /// Gets the id of a file whose transfer is to end.
     var onCancel: @MainActor (String) -> Void = { _ in }
+    /// Gets the id of what a reaction is for, and the emoji.
+    var onReact: @MainActor (String, String) -> Void = { _, _ in }
+    /// Gets the id of a message that is quoted.
+    var onOpenQuote: @MainActor (String) -> Void = { _ in }
+
+    private(set) var reactions: ChatGtkReactions?
+    private(set) var quote: ChatGtkQuote?
 
     private let look: ChatGtkRowLook
     private let allowsLink: @MainActor (URL) -> Bool
@@ -122,12 +131,16 @@ final class ChatGtkBubble {
     private var deleted: Widget?
     private var id = ""
     private var shownStatus: MessageStatus?
+    private var highlights = 0
 
     static let avatarSize: Int32 = 28
     /// From the edge of the row to a bubble beside an avatar.
     static let gutter = avatarSize + 6
     /// What a bubble leaves free at the other side, however narrow the row is.
     static let otherSide: Int32 = 46
+    /// How much of the reactions is over the bubble, and how far they reach out at its side.
+    static let badgeOverlap: Int32 = 6
+    static let badgeOutset: Int32 = 10
 
     init(_ item: ChatItem, place: ChatGtkPlace, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
         self.look = look
@@ -243,6 +256,7 @@ final class ChatGtkBubble {
         default:
             return false
         }
+        showReactions(place.reactions)
         showSender(place)
         showAvatar(place)
         showUnder(time: place.time, status)
@@ -254,6 +268,7 @@ final class ChatGtkBubble {
     private func show(_ message: ChatMessage) {
         guard message.deleted != true else {
             removeText()
+            showQuote(nil)
             if deleted == nil {
                 let label = ChatGtkStyle.label(ChatDualText.deleted, classes: [ChatGtkStyle.secondary, ChatGtkStyle.deleted])
                 gtk_box_append(box.cast(to: GtkBox.self), label)
@@ -265,7 +280,38 @@ final class ChatGtkBubble {
             gtk_box_remove(box.cast(to: GtkBox.self), deleted)
             self.deleted = nil
         }
+        showQuote(message.replyTo)
         text().show(message)
+    }
+
+    private func showQuote(_ reply: ReplyRef?) {
+        guard quote?.reply != reply else {
+            return
+        }
+        if let quote {
+            keepFocus(from: quote.widget)
+            gtk_box_remove(box.cast(to: GtkBox.self), quote.widget)
+        }
+        quote = reply.map { reply in
+            let made = ChatGtkQuote(reply) { [weak self] in self?.onOpenQuote($0) }
+            gtk_box_prepend(box.cast(to: GtkBox.self), made.widget)
+            return made
+        }
+    }
+
+    /// Marks it for a second, for a reader who has come to it from a quote.
+    func highlight() {
+        gtk_widget_add_css_class(box, ChatGtkStyle.highlighted)
+        highlights += 1
+        _ = ChatGtkSignals.after(milliseconds: 1000) { [weak self] in
+            guard let self else {
+                return
+            }
+            highlights -= 1
+            if highlights == 0 {
+                gtk_widget_remove_css_class(box, ChatGtkStyle.highlighted)
+            }
+        }
     }
 
     private func showCaption(_ caption: String?) {
@@ -297,6 +343,31 @@ final class ChatGtkBubble {
     // MARK: - Around it
 
     private var indent: Int32 { avatarRoom == nil ? 0 : Self.gutter }
+
+    private func showReactions(_ new: [Reaction]) {
+        if new.isEmpty {
+            if let reactions {
+                keepFocus(from: reactions.widget)
+                gtk_box_remove(line.cast(to: GtkBox.self), reactions.widget)
+                self.reactions = nil
+            }
+            return
+        }
+        let badge = reactions ?? {
+            let made = ChatGtkReactions()
+            made.onToggle = { [weak self] emoji in
+                if let self {
+                    onReact(id, emoji)
+                }
+            }
+            made.keepFocus = { [weak self] in self?.keepFocus(from: $0) }
+            // The last one is drawn over the bubble.
+            gtk_box_append(line.cast(to: GtkBox.self), made.widget)
+            reactions = made
+            return made
+        }()
+        badge.show(new)
+    }
 
     private func showSender(_ place: ChatGtkPlace) {
         widget.setAccessibleLabel(place.sender ?? "")
@@ -490,7 +561,8 @@ final class ChatGtkAvatar {
 }
 
 /// Places a bubble at its side of the row, as wide as its content and no wider than three quarters of the row, and the avatar
-/// before it, at the lower edge. The avatar's room, when there is one, is the first child.
+/// before it, at the lower edge. The avatar's room, when there is one, is the first child. The reactions, when there are some, are
+/// the last, at the upper corner that is nearer to the middle.
 @MainActor
 private enum ChatGtkBubbleLayout {
     static func make() -> UnsafeMutablePointer<GtkLayoutManager> {
@@ -508,12 +580,18 @@ private enum ChatGtkBubbleLayout {
 
     private typealias Widget = UnsafeMutablePointer<GtkWidget>
 
-    private static func parts(_ widget: Widget) -> (avatar: Widget?, bubble: Widget, gutter: Int32) {
-        let first = gtk_widget_get_first_child(widget)!
-        guard let second = gtk_widget_get_next_sibling(first) else {
-            return (nil, first, 0)
+    private static func parts(_ widget: Widget) -> (avatar: Widget?, bubble: Widget, badge: Widget?, gutter: Int32) {
+        var children: [Widget] = []
+        var child = gtk_widget_get_first_child(widget)
+        while let current = child {
+            children.append(current)
+            child = gtk_widget_get_next_sibling(current)
         }
-        return (first, second, ChatGtkBubble.gutter)
+        var badge: Widget?
+        if let last = children.last, gtk_widget_has_css_class(last, ChatGtkStyle.reactions) != 0 {
+            badge = children.removeLast()
+        }
+        return children.count == 1 ? (nil, children[0], badge, 0) : (children[0], children[1], badge, ChatGtkBubble.gutter)
     }
 
     private static func size(_ child: Widget, _ orientation: GtkOrientation, _ other: Int32) -> (minimum: Int32, natural: Int32) {
@@ -523,33 +601,59 @@ private enum ChatGtkBubbleLayout {
         return (minimum, natural)
     }
 
+    /// The most room for a bubble.
+    private static func room(gutter: Int32, in width: Int32) -> Int32 {
+        min(max(120, width * 3 / 4), width - gutter - ChatGtkBubble.otherSide)
+    }
+
     private static func bubbleWidth(_ bubble: Widget, gutter: Int32, in width: Int32) -> Int32 {
         let own = size(bubble, GTK_ORIENTATION_HORIZONTAL, -1)
-        var most = min(max(120, width * 3 / 4), width - gutter - ChatGtkBubble.otherSide)
+        var most = room(gutter: gutter, in: width)
         if gtk_widget_has_css_class(bubble, ChatGtkStyle.captioned) != 0 {
             most = min(most, Int32(ChatGtkPicture.maxWidth))   // a caption is no wider than a picture
         }
         return max(own.minimum, min(own.natural, most))
     }
 
+    /// The size of the reactions, and how far they are above the bubble. The rest of them covers its corner.
+    private static func badgeSize(_ badge: Widget?, gutter: Int32, in width: Int32) -> (width: Int32, height: Int32, rise: Int32) {
+        guard let badge else {
+            return (0, 0, 0)
+        }
+        let own = size(badge, GTK_ORIENTATION_HORIZONTAL, -1)
+        let badgeWidth = width < 0 ? own.natural : max(own.minimum, min(own.natural, room(gutter: gutter, in: width)))
+        let height = size(badge, GTK_ORIENTATION_VERTICAL, badgeWidth).natural
+        return (badgeWidth, height, max(0, height - ChatGtkBubble.badgeOverlap))
+    }
+
     private static func measure(_ widget: Widget, _ orientation: GtkOrientation, _ width: Int32) -> (minimum: Int32, natural: Int32) {
-        let (avatar, bubble, gutter) = parts(widget)
+        let (avatar, bubble, badge, gutter) = parts(widget)
         let own = size(bubble, GTK_ORIENTATION_HORIZONTAL, -1)
         guard orientation == GTK_ORIENTATION_VERTICAL else {
-            return (own.minimum + gutter, own.natural + gutter)
+            let badgeWidth = badge.map { size($0, GTK_ORIENTATION_HORIZONTAL, -1) } ?? (minimum: 0, natural: 0)
+            return (max(own.minimum, badgeWidth.minimum) + gutter, max(own.natural, badgeWidth.natural) + gutter)
         }
         let height = size(bubble, GTK_ORIENTATION_VERTICAL, width < 0 ? own.natural : bubbleWidth(bubble, gutter: gutter, in: width)).natural
+            + badgeSize(badge, gutter: gutter, in: width).rise
         let avatarHeight = avatar.map { size($0, GTK_ORIENTATION_VERTICAL, -1).natural } ?? 0
         return (max(height, avatarHeight), max(height, avatarHeight))
     }
 
     private static func allocate(_ widget: Widget, _ width: Int32, _ height: Int32) {
-        let (avatar, bubble, gutter) = parts(widget)
+        let (avatar, bubble, badge, gutter) = parts(widget)
         let own = bubbleWidth(bubble, gutter: gutter, in: width)
         let isOnTheRight = (gtk_widget_has_css_class(widget, ChatGtkStyle.own) != 0) != (gtk_widget_get_direction(widget) == GTK_TEXT_DIR_RTL)
         let bubbleHeight = min(height, size(bubble, GTK_ORIENTATION_VERTICAL, own).natural)
         var place = GtkAllocation(x: isOnTheRight ? width - own - gutter : gutter, y: height - bubbleHeight, width: own, height: bubbleHeight)
         gtk_widget_size_allocate(bubble, &place, -1)
+        if let badge {
+            let size = badgeSize(badge, gutter: gutter, in: width)
+            // A little outside of the bubble's inner side. Where they are wider than the bubble, they begin where it does.
+            let x = isOnTheRight ? min(place.x - ChatGtkBubble.badgeOutset, place.x + own - size.width)
+                : max(place.x + own + ChatGtkBubble.badgeOutset - size.width, place.x)
+            var spot = GtkAllocation(x: x, y: place.y - size.rise, width: size.width, height: size.height)
+            gtk_widget_size_allocate(badge, &spot, -1)
+        }
         if let avatar {
             // GTK expects to be asked before it allocates.
             _ = size(avatar, GTK_ORIENTATION_HORIZONTAL, -1)

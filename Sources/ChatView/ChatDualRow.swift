@@ -71,6 +71,17 @@ struct DualRowContext: Identifiable, Equatable {
     }
 }
 
+extension ChatItem {
+    var reactions: [Reaction] {
+        switch self {
+        case .message(let message): message.reactions ?? []
+        case .image(let image): image.reactions ?? []
+        case .file(let file): file.reactions ?? []
+        default: []
+        }
+    }
+}
+
 /// Who the senders are: what an item says of itself comes first, then the roster, then the role's label.
 struct ChatSenders {
     /// Show a sender-name label above the first message of a run when role labels are on, or when the

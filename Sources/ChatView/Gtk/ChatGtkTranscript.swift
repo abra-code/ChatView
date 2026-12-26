@@ -64,6 +64,10 @@ final class ChatGtkTranscript {
     var onResend: @MainActor (String) -> Void = { _ in }
     /// Gets the id of a file whose transfer is to end.
     var onCancel: @MainActor (String) -> Void = { _ in }
+    /// Gets the id of what a reaction is for, and the emoji.
+    var onReact: @MainActor (String, String) -> Void = { _, _ in }
+    /// Gets the id of a message that is quoted, for `showItem`.
+    var onOpenQuote: @MainActor (String) -> Void = { _ in }
 
     private(set) var rows: [ChatGtkRow] = []
 
@@ -340,6 +344,8 @@ final class ChatGtkTranscript {
                 row.toolCard?.setRequest(requests[item.id] ?? .init())
                 row.bubble?.onResend = { [weak self] id in self?.onResend(id) }
                 row.bubble?.onCancel = { [weak self] id in self?.onCancel(id) }
+                row.bubble?.onReact = { [weak self] id, emoji in self?.onReact(id, emoji) }
+                row.bubble?.onOpenQuote = { [weak self] id in self?.onOpenQuote(id) }
                 row.onOpen = { [weak self, weak row] in
                     if let self, let row {
                         keepTopInView(of: row)
@@ -407,6 +413,28 @@ final class ChatGtkTranscript {
         row.toolCard?.open()
         // Now, and again with each layout of what has unfolded.
         boundsChanged()
+    }
+
+    /// Brings an item into view, in the middle, and marks it. Says whether there is one.
+    @discardableResult
+    func showItem(_ id: String) -> Bool {
+        guard let row = rows.first(where: { $0.item.id == id }), let place = place(of: row) else {
+            return false
+        }
+        row.bubble?.highlight()
+        let page = gtk_adjustment_get_page_size(adjustment)
+        let top = place.top + Self.padding
+        let shown = gtk_adjustment_get_value(adjustment)
+        guard top < shown || top + place.height > shown + page else {
+            return true
+        }
+        let end = max(0, gtk_adjustment_get_upper(adjustment) - page)
+        (unfolding, kept) = (nil, nil)
+        lastValue = min(max(0, top - max(0, page - place.height) / 2), end)
+        gtk_adjustment_set_value(adjustment, lastValue)
+        // Else the next message would take the reader back to the end.
+        setFollowing(end - lastValue <= Self.nearEnd)
+        return true
     }
 
     // MARK: - Following the end
