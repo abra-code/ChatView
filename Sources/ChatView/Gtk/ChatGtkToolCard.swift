@@ -8,6 +8,7 @@ import FoundationEssentials
 import Foundation
 #endif
 import CChatViewGtk
+import DiffView
 import RichText
 
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
@@ -100,7 +101,7 @@ final class ChatGtkToolCard {
     /// One part of the details.
     private enum Part: Equatable {
         case markdown(String)
-        case changes(path: String)
+        case changes(path: String, old: String, new: String, lines: Int)
         case code(title: String, text: String)
 
         /// What RichText draws of it.
@@ -116,6 +117,7 @@ final class ChatGtkToolCard {
         func isLike(_ other: Part) -> Bool {
             switch (self, other) {
             case (.markdown, .markdown): true
+            case (.changes(let path, _, _, _), .changes(let otherPath, _, _, _)): path == otherPath
             case (.code(let title, _), .code(let otherTitle, _)): title == otherTitle
             default: false
             }
@@ -125,7 +127,18 @@ final class ChatGtkToolCard {
     private struct ShownPart {
         var part: Part
         let widget: UnsafeMutablePointer<GtkWidget>
-        let text: RichTextGtkView?
+        var text: RichTextGtkView?
+        var changes: DiffGtkView?
+
+        /// Shows a part that `isLike` the one it has.
+        @MainActor mutating func show(_ new: Part) {
+            part = new
+            if let document = new.document {
+                text?.showInChat(document)
+            } else if case .changes(_, let old, let new, let lines) = new {
+                changes?.show(oldText: old, newText: new, maxRenderedLines: lines)
+            }
+        }
     }
 
     /// The box of the unfolded details, and what is in it.
@@ -339,7 +352,8 @@ final class ChatGtkToolCard {
             parts.append(.markdown(ToolDetailText.capped(body, limit: limits.text)))
         }
         if look.showsDiffs, let diff = call.diff {
-            parts.append(.changes(path: ChatVisibleText.visible(diff.path)))
+            parts.append(.changes(path: ChatVisibleText.visible(diff.path), old: ChatVisibleText.visible(diff.oldText ?? ""),
+                                  new: ChatVisibleText.visible(diff.newText), lines: limits.diffLines))
         }
         for (title, text) in [("Input", call.rawInput), ("Output", call.rawOutput)] {
             if let text {
@@ -359,9 +373,8 @@ final class ChatGtkToolCard {
                 if shown[index].part == part {
                     continue
                 }
-                if shown[index].part.isLike(part), let text = shown[index].text, let document = part.document {
-                    text.showInChat(document)
-                    shown[index].part = part
+                if shown[index].part.isLike(part) {
+                    shown[index].show(part)
                     continue
                 }
                 removeParts(from: index)
@@ -390,11 +403,12 @@ final class ChatGtkToolCard {
         case .markdown:
             let text = RichTextGtkView.inChat(part.document!, pictures: look.pictures, allowsLink: allowsLink)
             return ShownPart(part: part, widget: UnsafeMutablePointer<GtkWidget>(text.widget), text: text)
-        case .changes(let path):
+        case .changes(let path, let old, let new, let lines):
             let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)!
             gtk_box_append(box.cast(to: GtkBox.self), label(path, classes: caption + [ChatGtkStyle.code]))
-            gtk_box_append(box.cast(to: GtkBox.self), label("The changes to this file are not shown here.", classes: caption))
-            return ShownPart(part: part, widget: box, text: nil)
+            let changes = DiffGtkView(oldText: old, newText: new, maxRenderedLines: lines)
+            gtk_box_append(box.cast(to: GtkBox.self), UnsafeMutablePointer<GtkWidget>(changes.widget))
+            return ShownPart(part: part, widget: box, changes: changes)
         case .code(let title, _):
             let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)!
             gtk_box_append(box.cast(to: GtkBox.self), label(title, classes: caption))

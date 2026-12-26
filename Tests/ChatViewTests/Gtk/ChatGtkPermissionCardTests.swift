@@ -368,8 +368,21 @@ final class ChatGtkPermissionCardTests: XCTestCase {
         click(try card(view).options[0])
         pump()
 
-        startCall(view, diff: ToolCallDiff(path: "a.txt", oldText: "a", newText: "b"))
+        // The diff says that nothing changes, and does not say that the line endings do.
+        startCall(view, diff: ToolCallDiff(path: "a.txt", oldText: "a\nb", newText: "a\r\nb"))
         ask(view, "q", call: "t")
+        pump(200)
+        XCTAssertEqual(try notice(view), "What this would allow is not shown in full.")
+    }
+
+    func testTheChangesOfAFileAreShownWholeUnlessTheHostHidesThem() async throws {
+        let diff = ToolCallDiff(path: "a.txt", oldText: "a", newText: "b")
+        let view = try await present()
+        startCall(view, diff: diff)
+        ask(view, call: "t")
+        pump(200)
+        XCTAssertEqual(try notice(view), "")
+        view.configuration = ChatConfiguration(dictionary: ["surfaces": ["diffs": "hidden"]], logger: SilentLogger())
         pump(200)
         XCTAssertEqual(try notice(view), "What this would allow is not shown in full.")
     }

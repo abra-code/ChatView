@@ -267,8 +267,7 @@ public final class ChatGtkView {
         var shown: ChatPermissionText.Call?
         if let call, call.hasDetail(showsDiff: showsDiff) {
             let place = transcript.place(ofCall: call.id)
-            // This view names the file and draws no diff, whether or not a DiffView module can be imported.
-            shown = ChatPermissionText.Call(isOpen: place.isOpen, isWhole: callCoverage.isWhole(call, showsDiff: false),
+            shown = ChatPermissionText.Call(isOpen: place.isOpen, isWhole: callCoverage.isWhole(call, showsDiff: showsDiff),
                                             isInView: place.isInView)
         }
         permission?.show(shown, limit: max(60, gtk_widget_get_height(UnsafeMutablePointer<GtkWidget>(widget)) / 5))

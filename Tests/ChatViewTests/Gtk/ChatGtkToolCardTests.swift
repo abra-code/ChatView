@@ -206,12 +206,19 @@ final class ChatGtkToolCardTests: XCTestCase {
         XCTAssertEqual(texts(transcript), ["Run it", "Output", "# same"])
     }
 
-    func testChangesOfAFileAreSaidNotToBeShown() throws {
+    func testTheChangesOfAFileAreShown() throws {
         let transcript = present()
         let item = call("Edit", kind: .edit, diff: ToolCallDiff(path: "/tmp/a.txt", oldText: "a", newText: "b"))
         transcript.show([item])
         try XCTUnwrap(transcript.rows[0].toolCard?.disclosure).isOpen = true
-        XCTAssertEqual(texts(transcript), ["Edit", "/tmp/a.txt", "The changes to this file are not shown here."])
+        // Each line has its numbers, its marker and its text.
+        XCTAssertEqual(texts(transcript), ["Edit", "/tmp/a.txt", "1", "", "-", "a", "", "1", "+", "b"])
+        // An agent can send the call again with more of the new text.
+        let details = try XCTUnwrap(transcript.rows[0].toolCard?.disclosure).widget
+        let path = try XCTUnwrap(all(gtk_label_get_type(), in: details).first { String(cString: gtk_label_get_text(OpaquePointer($0))) == "/tmp/a.txt" })
+        transcript.show([call("Edit", kind: .edit, diff: ToolCallDiff(path: "/tmp/a.txt", oldText: "a", newText: "a\u{202E}"))])
+        XCTAssertEqual(texts(transcript).suffix(4), ["", "1", "+", "a<U+202E>"], "a character without a look is shown by its number")
+        XCTAssertNotNil(all(gtk_label_get_type(), in: details).first { $0 == path }, "the part takes the change")
         let hidden = ChatGtkTranscript(look: ChatGtkRowLook(ChatConfiguration(dictionary: ["surfaces": ["diffs": "hidden"]], logger: SilentLogger())))
         g_object_ref_sink(UnsafeMutableRawPointer(hidden.widget))
         defer { g_object_unref(UnsafeMutableRawPointer(hidden.widget)) }

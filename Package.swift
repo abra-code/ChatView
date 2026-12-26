@@ -27,7 +27,14 @@ import PackageDescription
 #if os(Linux)
 // GTK 4's C API, for the view. RichText needs GTK as well.
 let viewTargets: [Target] = [.systemLibrary(name: "CChatViewGtk", pkgConfig: "gtk4")]
-let viewDependencies: [Target.Dependency] = ["CChatViewGtk"]
+let viewDependencies: [Target.Dependency] = [
+    "CChatViewGtk",
+    .product(name: "DiffView", package: "DiffView"),
+]
+let viewPackages: [Package.Dependency] = [
+    // The changes of a file in a tool card. It has had a GTK view since 0.2.0.
+    .package(url: "https://github.com/abra-code/DiffView", from: "0.3.2"),
+]
 let otherPlatformsView: [String] = []
 let transportProducts: [Product] = [
     .library(name: "ChatViewACP", targets: ["ChatViewACP"]),
@@ -60,6 +67,7 @@ let transportTargets: [Target] = [
 #else
 let viewTargets: [Target] = []
 let viewDependencies: [Target.Dependency] = []
+let viewPackages: [Package.Dependency] = []
 let otherPlatformsView = ["Gtk"]   // the Linux view and its tests
 let transportProducts: [Product] = []
 let transportTargets: [Target] = []
@@ -74,7 +82,7 @@ let package = Package(
         // The Markdown parser and the search engine. 0.6.5 adds the rule for local images, and
         // with 0.6.6 a refused one does not show from the image cache either.
         .package(url: "https://github.com/abra-code/RichText", from: "0.6.6"),
-    ],
+    ] + viewPackages,
     targets: [
         .target(
             name: "ChatView",
