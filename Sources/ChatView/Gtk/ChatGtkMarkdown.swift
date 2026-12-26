@@ -48,6 +48,17 @@ final class ChatGtkMarkdown {
         }
     }
 
+    /// Takes what it shows out of the box.
+    func remove() {
+        pace.cancel()
+        for widget in [body.map { UnsafeMutablePointer<GtkWidget>($0.widget) }, ellipsis] {
+            if let widget {
+                gtk_box_remove(box, widget)
+            }
+        }
+        (body, ellipsis, shownText) = (nil, nil, nil)
+    }
+
     private func showEllipsis() {
         // A restore can bring the message back with no text yet.
         if let body {

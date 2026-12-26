@@ -6,8 +6,8 @@
 // It shows the transcript (messages, thoughts, tool calls, notices and errors, and one quiet line for each item of another
 // kind). Over it is the plan of an agent, while there is one. Under it are the question of an agent that waits for a
 // permission, the slash commands that a draft may become, and the composer, unless the configuration says readOnly. The
-// last line has the options of the session, the use of its context, and the state of that. A conversation with alignment
-// "dual" is drawn as "single".
+// last line has the options of the session, the use of its context, and the state of that. With alignment "dual" the
+// transcript is drawn as a chat between people.
 //
 // The session starts when the widget first shows in a window and stops when it leaves the window. A hidden page of a
 // stack keeps it.
@@ -35,6 +35,7 @@ public final class ChatGtkView {
         didSet {
             transcript.look = ChatGtkRowLook(configuration)
             if isObserving {
+                mark(.items)
                 mark(.plan)
             }
             if let composer {
@@ -43,9 +44,6 @@ public final class ChatGtkView {
                     mark(.composer)
                     mark(.commands)
                 }
-            }
-            if configuration.alignment != oldValue.alignment {
-                warnOfDual()
             }
         }
     }
@@ -142,6 +140,9 @@ public final class ChatGtkView {
                 commands.list.limit = commandLimit
             }
         }
+        transcript.onResend = { [store] id in
+            store.resendMessage(itemID: id)
+        }
         transcript.onFollowingChanged = { [store] following in
             store.setPinnedToBottom(following)
         }
@@ -155,13 +156,6 @@ public final class ChatGtkView {
                 // The view was released first.
                 store.teardown()
             }
-        }
-        warnOfDual()
-    }
-
-    private func warnOfDual() {
-        if configuration.alignment == .dual {
-            logger.log("Chat: alignment \"dual\" is not drawn on Linux yet; showing the conversation as \"single\"", .warning)
         }
     }
 
@@ -238,7 +232,10 @@ public final class ChatGtkView {
             transcript.follow()
         }
         if parts.contains(.items) {
-            transcript.show(read(.items) { store.items })
+            transcript.show(entries: read(.items) {
+                configuration.alignment == .dual ? ChatGtkPlace.entries(store.items, store.participants, configuration)
+                    : store.items.map { ChatGtkEntry(item: $0) }
+            })
         }
         // These before the composer, which gives the keyboard back.
         if parts.contains(.plan) {

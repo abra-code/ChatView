@@ -26,15 +26,18 @@ final class ChatGtkTranscript {
     /// The scrolled rows, with the "Jump to latest" button over them (a GtkOverlay).
     let widget: UnsafeMutablePointer<GtkWidget>
 
-    /// How the rows look. A new look makes every row anew.
+    /// How the rows look. A new look makes every row anew, and one of the other alignment leaves none until the next
+    /// entries.
     var look: ChatGtkRowLook {
         didSet {
             guard look != oldValue else {
                 return
             }
-            let items = rows.map(\.item)
-            show([])
-            show(items)
+            // Entries of the other alignment would only be replaced by the next ones.
+            let entries = look.isDual == oldValue.isDual ? rows.map(\.entry) : []
+            show(entries: [])
+            space()
+            show(entries: entries)
             if waitingRow != nil {
                 isWaiting = false
                 isWaiting = true
@@ -54,6 +57,9 @@ final class ChatGtkTranscript {
     /// Told, also in the middle of a layout, when what is in view may be something else.
     var onViewChanged: @MainActor () -> Void = {}
 
+    /// Gets the id of a message that is to be sent again.
+    var onResend: @MainActor (String) -> Void = { _ in }
+
     private(set) var rows: [ChatGtkRow] = []
 
     /// The style sheet's, around the column.
@@ -68,6 +74,7 @@ final class ChatGtkTranscript {
         set {
             if newValue, waitingRow == nil {
                 let row = ChatGtkRoleCard.waiting(look: look)
+                gtk_widget_set_margin_top(row, look.isDual ? 8 : 0)
                 gtk_box_append(column, row)
                 waitingRow = row
             } else if !newValue, let row = waitingRow {
@@ -108,7 +115,7 @@ final class ChatGtkTranscript {
     init(look: ChatGtkRowLook) {
         self.look = look
         ChatGtkStyle.install()
-        let columnWidget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12)!
+        let columnWidget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         column = columnWidget.cast(to: GtkBox.self)
         gtk_widget_add_css_class(columnWidget, ChatGtkStyle.transcript)
         columnWidget.setRole(GTK_ACCESSIBLE_ROLE_LOG)
@@ -164,6 +171,12 @@ final class ChatGtkTranscript {
         ChatGtkSignals.on(UnsafeMutableRawPointer(jumpButton), "clicked") { [weak self] in
             self?.follow()
         }
+        space()
+    }
+
+    /// Between the rows. In a chat between people each has its own distance.
+    private func space() {
+        gtk_box_set_spacing(column, look.isDual ? 0 : 12)
     }
 
     /// Whether the transcript itself, not something in it, has the keyboard.
@@ -196,13 +209,17 @@ final class ChatGtkTranscript {
     /// Shows the items. A row whose item is the same is left alone, one with the same id and kind takes the new item,
     /// and only the others are made or removed.
     func show(_ items: [ChatItem]) {
+        show(entries: items.map { ChatGtkEntry(item: $0) })
+    }
+
+    func show(entries: [ChatGtkEntry]) {
         var start = 0
-        while start < rows.count, start < items.count, rows[start].item == items[start] {
+        while start < rows.count, start < entries.count, rows[start].entry == entries[start] {
             start += 1
         }
         var oldEnd = rows.count
-        var newEnd = items.count
-        while oldEnd > start, newEnd > start, rows[oldEnd - 1].item == items[newEnd - 1] {
+        var newEnd = entries.count
+        while oldEnd > start, newEnd > start, rows[oldEnd - 1].entry == entries[newEnd - 1] {
             oldEnd -= 1
             newEnd -= 1
         }
@@ -221,9 +238,10 @@ final class ChatGtkTranscript {
         }
         var shown: [ChatGtkRow] = []
         var previous = start > 0 ? rows[start - 1].widget : nil
-        for item in items[start..<newEnd] {
+        for entry in entries[start..<newEnd] {
+            let item = entry.item
             let row: ChatGtkRow
-            if let known = reusable[item.id], known.update(item) {
+            if let known = reusable[item.id], known.update(entry) {
                 reusable[item.id] = nil
                 row = known
                 if gtk_widget_get_prev_sibling(row.widget) != previous {
@@ -234,11 +252,12 @@ final class ChatGtkTranscript {
                 look.pictures.allowsLocalImage = { [weak self] url in
                     self?.allowsLocalImage?(url) ?? true
                 }
-                row = ChatGtkRow(item, look: look) { [weak self] url in
+                row = ChatGtkRow(entry, look: look) { [weak self] url in
                     self?.allowsLink(url) ?? false
                 }
                 row.toolCard?.onToggle = { [weak self] in self?.onViewChanged() }
                 row.toolCard?.setRequest(requests[item.id] ?? .init())
+                row.bubble?.onResend = { [weak self] id in self?.onResend(id) }
                 row.onOpen = { [weak self, weak row] in
                     if let self, let row {
                         keepTopInView(of: row)

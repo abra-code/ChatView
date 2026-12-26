@@ -36,11 +36,24 @@ enum ChatGtkStyle {
     static let contextSynced = "chatview-context-synced"
     static let contextPending = "chatview-context-pending"
     static let field = "chatview-field"
+    static let day = "chatview-day"
+    static let bubble = "chatview-bubble"
+    /// The row of a bubble that the user has sent.
+    static let own = "chatview-own"
+    static let deleted = "chatview-deleted"
+    static let avatar = "chatview-avatar"
+    static let read = "chatview-read"
+    static let retry = "chatview-retry"
 
     /// The class of a tint token (the SwiftUI view's ChatTint has the same tokens). An unknown one is "secondary".
     static func tint(_ token: String) -> String {
         let name = token.lowercased()
         return "chatview-tint-" + (tints[name] == nil ? "secondary" : name)
+    }
+
+    /// The class of the disc behind initials.
+    static func disc(_ token: String) -> String {
+        "chatview-disc-" + token
     }
 
     private static let quiet = "alpha(currentColor, 0.55)"
@@ -83,7 +96,12 @@ enum ChatGtkStyle {
         }
         isInstalled = true
         let cards = tints.keys.sorted().map { name in
-            ".\(card).chatview-tint-\(name) { background-color: alpha(\(tints[name]!), 0.12); }"
+            """
+            .\(card).chatview-tint-\(name) { background-color: alpha(\(tints[name]!), 0.12); }
+            .\(bubble).chatview-tint-\(name) { background-color: alpha(\(tints[name]!), 0.22); }
+            .\(disc(name)) { background-color: alpha(\(tints[name]!), 0.25);
+                color: color-mix(in srgb, \(tints[name]!) 70%, currentColor); }
+            """
         }
         gtk_css_provider_load_from_string(provider, """
             .\(transcript) { padding: 12px; }
@@ -124,6 +142,13 @@ enum ChatGtkStyle {
             .\(field):focus-within { outline: 2px solid alpha(var(--accent-color, #3584e4), 0.5); outline-offset: -2px; }
             .\(field) > textview, .\(field) > textview > text { background: none; }
             .\(field):disabled { opacity: 0.5; }
+            .\(day) { padding: 3px 10px; margin: 6px 0; border-radius: 99px; font-weight: 500;
+                background-color: alpha(currentColor, 0.08); }
+            .\(bubble) { border-radius: 14px; padding: 7px 10px; background-color: alpha(currentColor, 0.1); }
+            .\(deleted) { font-style: italic; }
+            .\(avatar) { border-radius: 50%; font-size: 75%; font-weight: 600; }
+            .\(read) { color: var(--accent-color, color-mix(in srgb, #3584e4 60%, currentColor)); }
+            .\(retry) { padding: 0 4px; margin: 0 -4px; min-height: 20px; font-weight: normal; }
             \(cards.joined(separator: "\n"))
             """)
         gtk_style_context_add_provider_for_display(display, OpaquePointer(provider),

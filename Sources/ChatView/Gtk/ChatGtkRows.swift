@@ -3,7 +3,8 @@
 // The transcript's rows. A message is a tinted card with its role above it, its Markdown drawn by RichText in one text
 // view that can be selected. A thought and a tool call are folded under a line of their own (ChatGtkToolCard.swift). A
 // notice is a centered caption, an error a red one with an icon. A picture is under its role (ChatGtkPicture.swift). Every
-// other kind is a caption that says what it is.
+// other kind is a caption that says what it is. In a chat between people, messages and pictures are bubbles instead
+// (ChatGtkBubble.swift).
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -23,6 +24,10 @@ struct ChatGtkRowLook: Equatable {
     var opensThoughts = false
     var compactToolCalls = false
     var showsDiffs = true
+    /// A chat between people.
+    var isDual = false
+    var showsAvatars = false
+    var showsDelivery = true
 
     init(_ configuration: ChatConfiguration) {
         showsRoleLabels = configuration.showRoleLabels
@@ -30,6 +35,9 @@ struct ChatGtkRowLook: Equatable {
         opensThoughts = configuration.surfaces.thoughts != .collapsed
         compactToolCalls = configuration.surfaces.toolCalls == .collapsed
         showsDiffs = configuration.surfaces.diffs != .hidden
+        isDual = configuration.alignment == .dual
+        showsAvatars = configuration.showAvatars
+        showsDelivery = configuration.showDeliveryStatus
         for role in [ChatRole.local, .agent, .remote, .system] {
             labels[role] = configuration.style(for: role).label
             tints[role] = configuration.style(for: role).tint
@@ -45,14 +53,20 @@ private extension ChatItem {
 
 @MainActor
 final class ChatGtkRow {
-    let widget: UnsafeMutablePointer<GtkWidget>
-    private(set) var item: ChatItem
+    typealias Widget = UnsafeMutablePointer<GtkWidget>
+
+    let widget: Widget
+    private(set) var entry: ChatGtkEntry
+    var item: ChatItem { entry.item }
+    /// Around the item in a chat between people.
+    let placed: ChatGtkPlacedRow?
 
     private enum Content {
         case message(ChatGtkMessageCard)
         case thought(ChatGtkThoughtCard)
         case tool(ChatGtkToolCard)
         case picture(ChatGtkPictureRow)
+        case bubble(ChatGtkBubble)
         case caption(UnsafeMutablePointer<GtkWidget>)   // its label
     }
     private let content: Content
@@ -71,7 +85,15 @@ final class ChatGtkRow {
     }
 
     var picture: ChatGtkPicture? {
-        if case .picture(let row) = content { row.picture } else { nil }
+        switch content {
+        case .picture(let row): row.picture
+        case .bubble(let bubble): bubble.picture
+        default: nil
+        }
+    }
+
+    var bubble: ChatGtkBubble? {
+        if case .bubble(let bubble) = content { bubble } else { nil }
     }
 
     /// Told when a folded part of it unfolds, before the layout that makes the row higher.
@@ -82,44 +104,54 @@ final class ChatGtkRow {
         }
     }
 
-    init(_ item: ChatItem, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
-        self.item = item
-        switch item {
-        case .message(let message):
-            let card = ChatGtkMessageCard(message, look: look, allowsLink: allowsLink)
-            widget = card.widget
-            content = .message(card)
+    init(_ entry: ChatGtkEntry, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) {
+        self.entry = entry
+        let inner: Widget
+        (content, inner) = Self.make(entry, look: look, allowsLink: allowsLink)
+        guard let place = entry.place else {
+            placed = nil
+            widget = inner
             return
-        case .thought(let thought):
-            let card = ChatGtkThoughtCard(thought, look: look, allowsLink: allowsLink)
-            widget = card.widget
-            content = .thought(card)
-            return
-        case .toolCall(let call):
-            let card = ChatGtkToolCard(call, look: look, allowsLink: allowsLink)
-            widget = card.widget
-            content = .tool(card)
-            return
-        case .image(let image):
-            let row = ChatGtkPictureRow(image, look: look)
-            widget = row.widget
-            content = .picture(row)
-            return
-        default:
-            break
         }
-        let label = gtk_label_new(Self.caption(item))!
+        let row = ChatGtkPlacedRow(inner)
+        row.show(place)
+        placed = row
+        widget = row.widget
+    }
+
+    private static func make(_ entry: ChatGtkEntry, look: ChatGtkRowLook, allowsLink: @escaping @MainActor (URL) -> Bool) -> (Content, Widget) {
+        switch (entry.item, entry.place) {
+        case (.message, let place?), (.image, let place?):
+            let bubble = ChatGtkBubble(entry.item, place: place, look: look, allowsLink: allowsLink)
+            return (.bubble(bubble), bubble.widget)
+        case (.message(let message), nil):
+            let card = ChatGtkMessageCard(message, look: look, allowsLink: allowsLink)
+            return (.message(card), card.widget)
+        case (.thought(let thought), _):
+            let card = ChatGtkThoughtCard(thought, look: look, allowsLink: allowsLink)
+            return (.thought(card), card.widget)
+        case (.toolCall(let call), _):
+            let card = ChatGtkToolCard(call, look: look, allowsLink: allowsLink)
+            return (.tool(card), card.widget)
+        case (.image(let image), nil):
+            let row = ChatGtkPictureRow(image, look: look)
+            return (.picture(row), row.widget)
+        default:
+            return makeCaption(entry.item)
+        }
+    }
+
+    private static func makeCaption(_ item: ChatItem) -> (Content, Widget) {
+        let label = gtk_label_new(caption(item))!
         gtk_label_set_wrap(OpaquePointer(label), 1)
         gtk_label_set_wrap_mode(OpaquePointer(label), PANGO_WRAP_WORD_CHAR)
         gtk_label_set_justify(OpaquePointer(label), GTK_JUSTIFY_CENTER)
         gtk_widget_add_css_class(label, ChatGtkStyle.caption)
-        content = .caption(label)
         guard case .error = item else {
             gtk_widget_add_css_class(label, ChatGtkStyle.secondary)
-            widget = label
-            return
+            return (.caption(label), label)
         }
-        widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
+        let widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
         gtk_widget_set_halign(widget, GTK_ALIGN_CENTER)
         gtk_widget_add_css_class(widget, ChatGtkStyle.error)
         let icon = gtk_image_new_from_icon_name("dialog-warning-symbolic")!
@@ -127,11 +159,20 @@ final class ChatGtkRow {
         icon.setAccessibleLabel("Error")
         gtk_box_append(widget.cast(to: GtkBox.self), icon)
         gtk_box_append(widget.cast(to: GtkBox.self), label)
+        return (.caption(label), widget)
     }
 
-    /// Takes the item, and says no when it is of another kind and needs a row of its own.
-    func update(_ new: ChatItem) -> Bool {
+    /// Takes the entry, and says no when it is of another kind and needs a row of its own.
+    func update(_ entry: ChatGtkEntry) -> Bool {
+        guard (entry.place == nil) == (placed == nil) else {
+            return false
+        }
+        let new = entry.item
         switch content {
+        case .bubble(let bubble):
+            guard let place = entry.place, bubble.update(new, place: place) else {
+                return false
+            }
         case .message(let card):
             guard case .message(let message) = new, card.update(message) else {
                 return false
@@ -157,7 +198,10 @@ final class ChatGtkRow {
             }
             gtk_label_set_text(OpaquePointer(label), text)
         }
-        item = new
+        if let place = entry.place {
+            placed?.show(place)
+        }
+        self.entry = entry
         return true
     }
 

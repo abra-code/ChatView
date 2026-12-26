@@ -337,25 +337,6 @@ final class ChatGtkViewTests: XCTestCase {
         XCTAssertGreaterThan(plainTexts[1], plainTexts[0] * 4, "the theme did change")
     }
 
-    func testDualIsSaidToBeMissing() {
-        final class Log: ChatLogger, @unchecked Sendable {
-            var warnings: [String] = []
-            func log(_ message: String, _ level: ChatLogLevel) {
-                if level == .warning { warnings.append(message) }
-            }
-        }
-        let dual = configuration(["appearance": ["alignment": "dual"]])
-        let first = Log()
-        _ = ChatGtkView(configuration: dual, logger: first)
-        XCTAssertEqual(first.warnings.count, 1)
-        let log = Log()
-        let view = ChatGtkView(configuration: configuration(), logger: log)
-        XCTAssertEqual(log.warnings.count, 0)
-        view.configuration = dual
-        view.configuration = dual
-        XCTAssertEqual(log.warnings.count, 1, "once, when it is set")
-    }
-
     func testTheTextHasNoSpaceBelowIt() throws {
         let host = Host()
         host.transcript = try json([message("a", "One line"), message("b", "- One item"), message("c", "# One title"), message("d", "Two\n\nblocks")])
