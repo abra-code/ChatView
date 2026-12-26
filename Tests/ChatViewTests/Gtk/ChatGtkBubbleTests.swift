@@ -13,12 +13,17 @@ private struct SilentLogger: ChatLogger {
 
 private final class ResendTransport: ChatTransport, @unchecked Sendable {
     @MainActor static var resent: [String] = []
+    @MainActor static var asked: [String] = []
+    let capabilities = ChatTransportCapabilities(paging: true, typing: true)
     let events = AsyncStream<ChatEvent> { _ in }
     func start() async {}
     func stop() async {}
     func send(_ command: ChatCommand) async {
         if case .resendMessage(let id) = command {
             await MainActor.run { Self.resent.append(id) }
+        }
+        if case .loadEarlier(let id, _) = command {
+            await MainActor.run { Self.asked.append(id) }
         }
     }
 }
@@ -339,6 +344,118 @@ final class ChatGtkBubbleTests: XCTestCase {
         XCTAssertEqual(text(card.detail), "1:05")
         update(transcript, [file(name: "3f2a.m4a", kind: .voice)])
         XCTAssertEqual(gtk_widget_get_visible(card.detail), 0)
+    }
+
+    // MARK: - Typing and earlier messages
+
+    func testWhoIsTypingIsBelowTheLastMessage() throws {
+        let transcript = show([message("1", "Hi", from: "ann")])
+        transcript.typing = ["Bob"]
+        let row = try XCTUnwrap(transcript.typingRow)
+        XCTAssertEqual(text(row.label), "Bob is typing\u{2026}")
+        update(transcript, [message("1", "Hi", from: "ann"), message("2", "Yes", from: "me")])
+        XCTAssertEqual(gtk_widget_get_prev_sibling(row.widget), transcript.rows[1].widget)
+        transcript.typing = ["Bob", "Ann Lee"]
+        XCTAssertTrue(transcript.typingRow === row)
+        XCTAssertEqual(text(row.label), "Bob and Ann Lee are typing\u{2026}")
+        transcript.typing = [nil]
+        XCTAssertEqual(gtk_widget_get_visible(row.label), 0)
+        transcript.typing = []
+        XCTAssertNil(transcript.typingRow)
+        XCTAssertNil(gtk_widget_get_next_sibling(transcript.rows[1].widget))
+    }
+
+    private func many(_ name: String, _ count: Int = 40) -> [ChatItem] {
+        (0..<count).map { message("\(name)\($0)", $0 % 5 == 0 ? long : "Message \($0)", from: $0 % 3 == 0 ? "me" : "ann", at: nil) }
+    }
+
+    /// Where the row of an item is in the window.
+    private func top(_ transcript: ChatGtkTranscript, _ id: String) throws -> Double {
+        let row = try XCTUnwrap(transcript.rows.first { $0.item.id == id })
+        return try frame(row.widget, in: transcript.widget).top
+    }
+
+    func testEarlierMessagesDoNotMoveWhatTheReaderSees() throws {
+        for value in [0.0, 150, 900] {
+            let transcript = show(many("new"))
+            XCTAssertFalse(transcript.isNearTop, "it opens at its end")
+            gtk_adjustment_set_value(transcript.adjustment, value)
+            pump()
+            XCTAssertEqual(transcript.isNearTop, value <= 200)
+            let seen = try XCTUnwrap(transcript.rows.first { try! frame($0.widget, in: transcript.widget).bottom > 0 }).item.id
+            var before = try top(transcript, seen)
+            transcript.isLoadingEarlier = true
+            pump()
+            if value == 0 {
+                XCTAssertGreaterThan(try top(transcript, seen), before + 15, "the reader sees that something loads")
+                XCTAssertEqual(gtk_adjustment_get_value(transcript.adjustment), 0)
+                before = try top(transcript, seen)
+            }
+            XCTAssertEqual(try top(transcript, seen), before, accuracy: 1, "at \(value)")
+            XCTAssertEqual(gtk_widget_get_next_sibling(transcript.loadingRow), transcript.rows[0].widget)
+
+            update(transcript, many("old") + many("new"))
+            transcript.isLoadingEarlier = false
+            pump(300)
+            XCTAssertEqual(try top(transcript, seen), before, accuracy: 1, "at \(value)")
+            XCTAssertFalse(transcript.isNearTop)
+            XCTAssertFalse(transcript.isFollowing)
+
+            // The reader is free again.
+            let place = gtk_adjustment_get_value(transcript.adjustment)
+            gtk_adjustment_set_value(transcript.adjustment, place - 50)
+            pump()
+            XCTAssertEqual(gtk_adjustment_get_value(transcript.adjustment), place - 50, accuracy: 0.5)
+        }
+    }
+
+    func testEarlierMessagesComeWhileTheEndIsFollowed() {
+        let transcript = show(many("new"))
+        update(transcript, many("old") + many("new"))
+        pump(300)
+        XCTAssertTrue(transcript.isFollowing)
+        let adjustment = transcript.adjustment
+        XCTAssertEqual(gtk_adjustment_get_value(adjustment), gtk_adjustment_get_upper(adjustment) - gtk_adjustment_get_page_size(adjustment), accuracy: 1)
+    }
+
+    func testTheViewAsksForEarlierMessagesAtTheBeginning() async throws {
+        ChatTransportRegistry.shared.register("resend-test") { _, _ in ResendTransport() }
+        ResendTransport.asked = []
+        let list = try many("new").map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }.joined(separator: ",")
+        let host = Host("{\"version\": 2, \"items\": [\(list)]}")
+        let view = ChatGtkView(configuration: configuration(readOnly: false), logger: SilentLogger(), contentSource: host)
+        let window = gtk_window_new()!
+        gtk_window_set_default_size(window.cast(to: GtkWindow.self), 500, 500)
+        gtk_window_set_child(window.cast(to: GtkWindow.self), Widget(view.widget))
+        gtk_window_present(window.cast(to: GtkWindow.self))
+        windows.append(window)
+        func settle() async throws {
+            for _ in 0..<8 {
+                pump(20)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        try await settle()
+        view.store.route(.connectionStateChanged(.connected))
+        try await settle()
+        XCTAssertEqual(ResendTransport.asked, [])
+        gtk_adjustment_set_value(view.transcript.adjustment, 40)
+        try await settle()
+        XCTAssertEqual(ResendTransport.asked, ["new0"])
+        XCTAssertTrue(view.transcript.isLoadingEarlier)
+        view.store.route(.historyPage(items: many("old"), hasMore: true))
+        try await settle()
+        XCTAssertFalse(view.transcript.isLoadingEarlier)
+        XCTAssertEqual(view.transcript.rows.count, 80)
+        XCTAssertEqual(ResendTransport.asked, ["new0"], "one page for one time at the beginning")
+        gtk_adjustment_set_value(view.transcript.adjustment, 0)
+        try await settle()
+        XCTAssertEqual(ResendTransport.asked, ["new0", "old0"])
+
+        view.store.route(.typingChanged(isTyping: true, senderID: "ann", senderName: "Ann Lee"))
+        try await settle()
+        XCTAssertEqual(view.transcript.typing, ["Ann Lee"])
+        withExtendedLifetime(host) {}
     }
 
     // MARK: - Rows

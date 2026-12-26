@@ -48,6 +48,9 @@ enum ChatGtkStyle {
     static let captioned = "chatview-captioned"
     static let file = "chatview-file"
     static let cancel = "chatview-cancel"
+    static let loading = "chatview-loading"
+    static let typing = "chatview-typing"
+    static let typingDot = "chatview-typing-dot"
 
     /// The class of a tint token (the SwiftUI view's ChatTint has the same tokens). An unknown one is "secondary".
     static func tint(_ token: String) -> String {
@@ -155,6 +158,13 @@ enum ChatGtkStyle {
             .\(bubble).\(file) { min-width: 160px; }
             .\(cancel) { min-width: 20px; min-height: 20px; padding: 0; }
             .\(deleted) { font-style: italic; }
+            .\(loading) { padding: 6px 0; }
+            .\(typing) { padding: 9px 12px; }
+            @keyframes chatview-typing { 0% { opacity: 1; } 33% { opacity: 1; } 34% { opacity: 0.3; } 100% { opacity: 0.3; } }
+            .\(typingDot) { min-width: 6px; min-height: 6px; border-radius: 50%; background-color: \(quiet); opacity: 0.3;
+                animation: chatview-typing 1.05s linear infinite; }
+            .\(typingDot):nth-child(2) { animation-delay: 0.35s; }
+            .\(typingDot):nth-child(3) { animation-delay: 0.7s; }
             .\(avatar) { border-radius: 50%; font-size: 75%; font-weight: 600; }
             .\(read) { color: var(--accent-color, color-mix(in srgb, #3584e4 60%, currentColor)); }
             .\(retry) { padding: 0 4px; margin: 0 -4px; min-height: 20px; font-weight: normal; }

@@ -36,6 +36,8 @@ public final class ChatGtkView {
             transcript.look = ChatGtkRowLook(configuration)
             if isObserving {
                 mark(.items)
+                mark(.earlier)
+                mark(.typing)
                 mark(.plan)
             }
             if let composer {
@@ -79,6 +81,8 @@ public final class ChatGtkView {
 
     private enum Part: Hashable {
         case items
+        case earlier
+        case typing
         case generation
         case composer
         case waiting
@@ -97,6 +101,7 @@ public final class ChatGtkView {
     private var updatePending = false
     private var isRunning = false
     private var isObserving = false
+    private var wasNearTop = false
 
     public convenience init(configuration: ChatConfiguration, logger: any ChatLogger = ConsoleChatLogger(),
                             contentSource: (any ChatContentSource)? = nil, hostEvents: ChatHostEventSink? = nil) {
@@ -135,6 +140,7 @@ public final class ChatGtkView {
             if let self, permission != nil {
                 mark(.permission)
             }
+            self?.reportPlace()
             if let self {
                 plan?.limit = planLimit
                 commands.list.limit = commandLimit
@@ -191,7 +197,7 @@ public final class ChatGtkView {
         }
         isObserving = true
         // At once, so the first frame has the rows.
-        marked = [.items, .generation, .composer, .waiting, .permission, .plan, .commands, .status]
+        marked = [.items, .earlier, .typing, .generation, .composer, .waiting, .permission, .plan, .commands, .status]
         update()
     }
 
@@ -240,6 +246,12 @@ public final class ChatGtkView {
                     : store.items.map { ChatGtkEntry(item: $0) }
             })
         }
+        if parts.contains(.earlier) {
+            transcript.isLoadingEarlier = read(.earlier) { configuration.alignment == .dual && store.isLoadingEarlier }
+        }
+        if parts.contains(.typing) {
+            transcript.typing = read(.typing) { configuration.alignment == .dual ? store.typingParticipants.map(\.name) : [] }
+        }
         // These before the composer, which gives the keyboard back.
         if parts.contains(.plan) {
             showPlan(read(.plan) { store.plan })
@@ -262,6 +274,15 @@ public final class ChatGtkView {
         }
         if parts.contains(.waiting) {
             showWaiting(read(.waiting) { store.awaitingReply && !store.isStreaming })
+        }
+    }
+
+    /// The store asks for earlier messages when the reader comes near the beginning.
+    private func reportPlace() {
+        let isNear = configuration.alignment == .dual && transcript.isNearTop
+        if isNear != wasNearTop {
+            wasNearTop = isNear
+            store.setNearTop(isNear)
         }
     }
 
