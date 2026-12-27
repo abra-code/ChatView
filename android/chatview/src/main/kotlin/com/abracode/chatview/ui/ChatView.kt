@@ -123,6 +123,7 @@ fun ChatView(
 ) = CompositionLocalProvider(
     LocalChatEnabled provides enabled,
     LocalChatPictures provides ChatPicturePolicy(configuration.remoteImages, allowsLocalImage),
+    LocalChatDates provides rememberChatDates(),
     LocalChatAudio provides rememberChatAudio(allowsLocalAudio),
 ) {
     // A composition-scoped launcher for the view's OWN scroll animations (jump pill, reply-jump). The STORE is given
@@ -390,8 +391,9 @@ fun ChatView(
     // Key the run/day layout on the text-independent grouping signature so a streaming text delta reuses the cached
     // layout instead of re-parsing timestamps + re-grouping the whole transcript each frame.
     val signatures = if (isDual) itemsSnapshot.map { groupingSignature(it, participantsSnapshot) } else emptyList()
-    val infos = remember(signatures) {
-        ChatTranscriptLayout.layout(signatures.map { it.toLayoutInput() })
+    val zone = LocalChatDates.current.zone
+    val infos = remember(signatures, zone) {
+        ChatTranscriptLayout.layout(signatures.map { it.toLayoutInput() }, zone = zone)
     }
     val contexts = remember(itemsSnapshot, participantsSnapshot, infos, isDual) {
         if (!isDual) return@remember emptyList()

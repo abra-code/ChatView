@@ -43,7 +43,7 @@ private val MinRuleWidth = 24.dp
  */
 @Composable
 internal fun SessionEventRow(event: SessionEvent, find: PlainFind?) {
-    val lines = displayedSessionEventLines(event)
+    val lines = displayedSessionEventLines(event, LocalChatDates.current)
     val digest = event.digest?.takeUnless { it.isEmpty }
     if (digest == null) {
         CaptionBetweenRules(lines, find, Modifier.fillMaxWidth().padding(vertical = 6.dp))

@@ -98,6 +98,7 @@ import com.abracode.chatview.ChatFile
 import com.abracode.chatview.ChatItem
 import com.abracode.chatview.ChatMessage
 import com.abracode.chatview.ChatRole
+import com.abracode.chatview.ChatTimestamp
 import com.abracode.chatview.ChatVisibleText
 import com.abracode.chatview.FileTransferStatus
 import com.abracode.chatview.MessageStatus
@@ -143,7 +144,7 @@ internal fun DualTranscriptRow(ctx: DualRowContext, actions: DualRowActions, hig
             }
             // The find ranges are into the headline, which the caption starts with. A digest is not shown here, as in Swift.
             is ChatItem.SessionEventItem -> CenteredCaption(
-                displayedSessionEventLines(item.event).joined,
+                displayedSessionEventLines(item.event, LocalChatDates.current).joined,
                 Icons.Filled.History,
                 MaterialTheme.colorScheme.onSurfaceVariant,
                 find.caption,
@@ -374,7 +375,7 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
 @Composable
 private fun MessageCaption(actions: DualRowActions, msg: ChatMessage, isSelf: Boolean) {
     val onVariant = MaterialTheme.colorScheme.onSurfaceVariant
-    val formatted = shortTime(msg.timestamp)
+    val formatted = ChatTimestamp.parse(msg.timestamp)?.let(LocalChatDates.current::time)
     val showTs = actions.config.showTimestamps
     val timeText: String? = if (!showTs || formatted == null) {
         if (msg.editedAt != null) "(edited)" else null
@@ -819,7 +820,7 @@ private fun DaySeparatorRow(timestamp: Instant) {
         horizontalArrangement = Arrangement.Center,
     ) {
         Text(
-            daySeparatorLabel(timestamp),
+            LocalChatDates.current.day(timestamp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier

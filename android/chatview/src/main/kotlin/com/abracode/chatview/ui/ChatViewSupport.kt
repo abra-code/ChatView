@@ -38,10 +38,6 @@ import com.abracode.chatview.SessionEvent
 import com.abracode.chatview.Participant
 import com.abracode.chatview.ToolCallModel
 import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
 // --- ASCII-safe glyphs built from code points (this source is ASCII-only). ------------------------------------
 
@@ -69,34 +65,8 @@ internal val BubbleShape = RoundedCornerShape(14.dp)
 
 // --- Pure text helpers. ---------------------------------------------------------------------------------------
 
-private val shortTimeFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault())
-
-private val mediumDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
-
-private val mediumDateTimeFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-
-/** A short local clock time ("3:04 PM") for a caption, or null when the value is absent / unparseable. */
-internal fun shortTime(timestamp: String?): String? {
-    val instant = ChatTimestamp.parse(timestamp) ?: return null
-    return shortTimeFormatter.format(instant)
-}
-
 /** A "m:ss" duration label from a whole-seconds count. */
 internal fun durationText(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)
-
-/** The day-separator label for a timestamp: "Today" / "Yesterday" / a localized medium date. */
-internal fun daySeparatorLabel(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
-    val day = instant.atZone(zone).toLocalDate()
-    val today = LocalDate.now(zone)
-    return when (day) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
-        else -> mediumDateFormatter.format(day)
-    }
-}
 
 /** The centered-caption text for a membership / roster change. */
 internal fun memberEventText(event: MemberEvent): String {
@@ -119,14 +89,14 @@ internal data class SessionEventLines(val headline: String, val timestamp: Strin
 }
 
 /** The lines a row draws. Both alignments and the find use this one, so a search range is a range into the drawn text. */
-internal fun displayedSessionEventLines(event: SessionEvent): SessionEventLines =
-    sessionEventLines(event, event.digest?.takeUnless { it.isEmpty })
+internal fun displayedSessionEventLines(event: SessionEvent, dates: ChatDates = ChatDates()): SessionEventLines =
+    sessionEventLines(event, event.digest?.takeUnless { it.isEmpty }, dates)
 
 /**
  * Composed from what is present, since a model and a time are both optional. With a digest the headline says how much
  * was summarized and by which model, which is how a reader judges whether to open it.
  */
-internal fun sessionEventLines(event: SessionEvent, digest: SessionDigest? = null): SessionEventLines {
+internal fun sessionEventLines(event: SessionEvent, digest: SessionDigest? = null, dates: ChatDates = ChatDates()): SessionEventLines {
     val verb = when (event.kind) {
         SessionEvent.Kind.STARTED -> "Started"
         SessionEvent.Kind.RESUMED -> "Resumed"
@@ -147,7 +117,7 @@ internal fun sessionEventLines(event: SessionEvent, digest: SessionDigest? = nul
         event.kind == SessionEvent.Kind.MODEL_CHANGED -> "$verb to $model"
         else -> "$verb with $model"
     }
-    val stamp = ChatTimestamp.parse(event.timestamp)?.let { mediumDateTimeFormatter.format(it.atZone(ZoneId.systemDefault())) }
+    val stamp = ChatTimestamp.parse(event.timestamp)?.let(dates::dateAndTime)
     return SessionEventLines(headline, stamp)
 }
 
