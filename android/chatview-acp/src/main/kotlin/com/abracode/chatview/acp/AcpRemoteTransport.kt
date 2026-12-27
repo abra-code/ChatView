@@ -21,6 +21,7 @@ import com.abracode.chatview.AgentSessionInfo
 import com.abracode.chatview.ChatCommand
 import com.abracode.chatview.ChatConnectionState
 import com.abracode.chatview.ChatEvent
+import com.abracode.chatview.ChatHost
 import com.abracode.chatview.ChatLogLevel
 import com.abracode.chatview.ChatLogger
 import com.abracode.chatview.ChatRole
@@ -284,7 +285,7 @@ class AcpRemoteTransport(
         val parsed = ("http" + raw.substring(2)).toHttpUrlOrNull()
             ?: throw AcpRemoteError(null, unreadable)
         val allowInsecure = config.bool("allowInsecure") ?: false
-        if (scheme == "ws" && !allowInsecure && !isPrivateHost(parsed.host)) {
+        if (scheme == "ws" && !allowInsecure && !ChatHost.isPrivate(parsed.host)) {
             // Cleartext to a public host would put a token that is remote code execution on the wire. Refuse at
             // construction, the way `acp` refuses a missing command: the registry treats a throwing factory as
             // "not viable yet" and the element waits for a complete config.
@@ -1411,80 +1412,6 @@ class AcpRemoteTransport(
 
         private fun isRestart(mark: String): Boolean =
             mark.startsWith("-r") && mark.length > 2 && mark.drop(2).all { it in '0'..'9' }
-
-        /**
-         * Loopback, `.local`, RFC 1918, link-local, CGNAT (Tailscale), and their IPv6 twins. Internal for tests.
-         *
-         * This gate decides whether a token that is remote code execution on the bridge host may travel in
-         * cleartext, so it fails CLOSED and parses strictly. Splitting on "." and keeping only the numeric labels
-         * would make `127.0.0.1.evil.com` look like 127.0.0.1 - an attacker who registers that name gets the token
-         * over plain ws://. Every label must parse, or the host is public.
-         */
-        internal fun isPrivateHost(host: String): Boolean {
-            val name = host.lowercase()
-            // "mac.local." is the same name as "mac.local". An address has no such form: "10.0.0.1." is looked up as a
-            // name, and the answer can be any address.
-            val withoutRootDot = name.removeSuffix(".")
-            if (withoutRootDot == "localhost" || withoutRootDot.endsWith(".local") || withoutRootDot.endsWith(".localhost")) {
-                return true
-            }
-            if (name.contains(":")) {
-                return isPrivateIPv6(name)
-            }
-
-            // Exactly four labels, every one a plain decimal 0...255. No octal, no hex, no shorthand forms, and
-            // crucially no non-numeric labels sneaking through.
-            val labels = name.split(".")
-            if (labels.size != 4) {
-                return false
-            }
-            val parts = mutableListOf<Int>()
-            for (label in labels) {
-                if (label.length !in 1..3 || !label.all { it.isDigit() && it.code < 128 }) {
-                    return false
-                }
-                if (label.length > 1 && label.first() == '0') {   // 0177 must not read as 127
-                    return false
-                }
-                val value = label.toIntOrNull() ?: return false
-                if (value > 255) {
-                    return false
-                }
-                parts.add(value)
-            }
-
-            return when {
-                parts[0] == 127 || parts[0] == 10 -> true
-                parts[0] == 192 && parts[1] == 168 -> true
-                parts[0] == 169 && parts[1] == 254 -> true
-                parts[0] == 172 && parts[1] in 16..31 -> true
-                parts[0] == 100 && parts[1] in 64..127 -> true    // CGNAT / Tailscale
-                else -> false
-            }
-        }
-
-        /**
-         * IPv6 loopback, unique-local (fc00::/7), and link-local (fe80::/10). The address arrives without its
-         * brackets, and a zone id ("fe80::1%en0") is stripped first.
-         */
-        private fun isPrivateIPv6(name: String): Boolean {
-            val address = name.substringBefore("%")
-            if (!address.all { it == ':' || (it.code < 128 && (it.isDigit() || it in 'a'..'f')) }) {
-                return false
-            }
-            if (address == "::1") {
-                return true
-            }
-            val head = address.substringBefore(":")
-            val leading = head.toIntOrNull(16)?.takeIf { it in 0..0xFFFF } ?: return false
-            if (leading and 0xFE00 == 0xFC00) {      // fc00::/7, unique local
-                return true
-            }
-            if (leading and 0xFFC0 == 0xFE80) {      // fe80::/10, link local
-                return true
-            }
-            return false
-        }
 
         internal fun clampedTimeout(raw: Double?, fallback: Double): Double {
             if (raw == null) {
