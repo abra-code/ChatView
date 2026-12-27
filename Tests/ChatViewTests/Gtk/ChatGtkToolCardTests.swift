@@ -382,6 +382,46 @@ final class ChatGtkToolCardTests: XCTestCase {
         XCTAssertTrue(transcript.isFollowing)
     }
 
+    /// Nothing has moved since a call was unfolded. A change above it does not move what the reader sees.
+    func testTheRowsStayInPlaceLongAfterAnUnfolding() throws {
+        try assertTheRowsStayInPlace(afterAnUnfolding: 1500)
+    }
+
+    /// The same once the unfolded call has settled, but before the second that ends it anyway.
+    func testTheRowsStayInPlaceOnceAnUnfoldingHasSettled() throws {
+        try assertTheRowsStayInPlace(afterAnUnfolding: 500)
+    }
+
+    private func assertTheRowsStayInPlace(afterAnUnfolding milliseconds: Int, line: UInt = #line) throws {
+        let transcript = present()
+        let last = call(output: (1...80).map { "line \($0)" }.joined(separator: "\n"))
+        transcript.show(long(20) + [last])
+        pump()
+        gtk_widget_activate(try XCTUnwrap(transcript.rows[20].toolCard?.disclosure, line: line).widget)
+        pump(milliseconds)
+        XCTAssertFalse(transcript.isFollowing, line: line)
+        let before = top(transcript.rows[20], transcript)
+        let longer = (1...10).map { "line \($0)" }.joined(separator: "\n\n")
+        transcript.show([.message(ChatMessage(id: "m0", role: .agent, text: longer, isStreaming: false))] + long(20).dropFirst() + [last])
+        pump(300)
+        XCTAssertGreaterThan(gtk_widget_get_height(transcript.rows[0].widget), 150, "it has grown", line: line)
+        XCTAssertEqual(top(transcript.rows[20], transcript), before, accuracy: 1, line: line)
+        assertTheRowsAreInPlace(transcript, line: line)
+    }
+
+    /// While a request waits, each change shows before the user can answer. Without one an output may wait for its turn.
+    func testTheDetailsAreShownAtOnceWhileARequestWaits() throws {
+        let transcript = present()
+        transcript.show([call(status: .inProgress, output: "0")])
+        let card = try XCTUnwrap(transcript.rows[0].toolCard)
+        card.setRequest(.init(isAtLength: true, isWaiting: true))
+        for step in 1...20 {
+            let lines = (0...step * 50).map { "line \($0)" }.joined(separator: "\n")
+            transcript.show([call(status: .inProgress, output: lines)])
+            XCTAssertEqual(texts(transcript).last, lines, "step \(step)")
+        }
+    }
+
     func testTheKeyboardStaysAtACallThatIsFolded() throws {
         let transcript = present()
         transcript.show(long(20) + [call(output: "ok")])

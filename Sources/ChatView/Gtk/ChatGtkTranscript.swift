@@ -636,6 +636,14 @@ final class ChatGtkTranscript {
 
     /// For a change above what the reader sees. The first row in view stays.
     private func keepPlace() {
+        // What has unfolded and settled is in its place, and only a layout would end it: by the rule of placeUnfolding.
+        if let now = unfolding {
+            let age = g_get_monotonic_time() - now.start
+            let height = place(of: now.row)?.height
+            if height == nil || age >= 1_000_000 || age >= 250_000 && height == now.lastHeight {
+                unfolding = nil
+            }
+        }
         guard !isFollowing, unfolding == nil, kept?.isOver ?? true else {
             return
         }
