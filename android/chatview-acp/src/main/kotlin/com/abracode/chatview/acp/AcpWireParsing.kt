@@ -11,6 +11,7 @@ package com.abracode.chatview.acp
 // number in a string field reads as absent), and `as? [[String: Any]]` fails for the WHOLE array if any element is
 // not an object (so a malformed element drops the list rather than being skipped).
 
+import com.abracode.chatview.ChatJson
 import com.abracode.chatview.PlanEntry
 import com.abracode.chatview.SessionConfigOption
 import com.abracode.chatview.SlashCommand
@@ -224,81 +225,16 @@ object AcpWireParsing {
     }
 
     /**
-     * A tool call's rawInput / rawOutput as display text: a JSON string passes through unchanged, a container is
-     * pretty-printed with sorted keys.
-     *
-     * The layout deliberately reproduces Foundation's `JSONSerialization` with `[.prettyPrinted, .sortedKeys,
-     * .withoutEscapingSlashes]`, which is what the Swift transports show: two-space indent, and a SPACE either side of
-     * the key colon. Matching it keeps a tool card's detail text identical on both platforms, including in the
-     * transcript entries a host persists.
-     *
-     * Numbers render as they arrived on the wire, since the parsed primitive keeps its source text.
+     * A tool call's raw value as the card shows it: a string as it is, and an object or an array as [ChatJson.readable]
+     * writes it. Null when there is none, and when it is nested too deep.
      */
-    fun prettyJson(value: JsonElement?): String? {
-        if (value == null) {
-            return null
-        }
-        if (value is JsonPrimitive && value.isString) {
-            return value.content
-        }
-        if (value !is JsonObject && value !is JsonArray) {
-            // Swift reaches `String(describing:)` here (JSONSerialization rejects a non-container at the top level),
-            // which prints a JSON null as "<null>". Same text, same reason: a scalar rawInput is not a document.
-            return if (value is JsonNull) "<null>" else (value as JsonPrimitive).content
-        }
-        return buildString { appendPretty(value, 0) }
-    }
-
-    private fun StringBuilder.appendPretty(element: JsonElement, depth: Int) {
-        val pad = "  ".repeat(depth)
-        val inner = "  ".repeat(depth + 1)
-        when (element) {
-            is JsonObject -> {
-                if (element.isEmpty()) {
-                    append("{\n\n").append(pad).append("}")   // Foundation leaves a blank line inside an empty container
-                    return
-                }
-                append("{\n")
-                element.entries.sortedBy { it.key }.forEachIndexed { index, (key, child) ->
-                    if (index > 0) append(",\n")
-                    append(inner).append(quoted(key)).append(" : ")
-                    appendPretty(child, depth + 1)
-                }
-                append("\n").append(pad).append("}")
-            }
-            is JsonArray -> {
-                if (element.isEmpty()) {
-                    append("[\n\n").append(pad).append("]")
-                    return
-                }
-                append("[\n")
-                element.forEachIndexed { index, child ->
-                    if (index > 0) append(",\n")
-                    append(inner)
-                    appendPretty(child, depth + 1)
-                }
-                append("\n").append(pad).append("]")
-            }
-            is JsonPrimitive -> append(if (element.isString) quoted(element.content) else element.content)
-        }
-    }
-
-    /** A JSON string literal with the standard escapes, "/" as it is. */
-    private fun quoted(value: String): String = buildString {
-        append('"')
-        for (character in value) {
-            when (character) {
-                '"' -> append("\\\"")
-                '\\' -> append("\\\\")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                '\b' -> append("\\b")
-                '\u000C' -> append("\\f")
-                else -> if (character < ' ') append("\\u%04x".format(character.code)) else append(character)
-            }
-        }
-        append('"')
+    fun prettyJson(value: JsonElement?): String? = when (value) {
+        null -> null
+        // Swift reaches `String(describing:)` here (JSONSerialization rejects a non-container at the top level), which
+        // prints a JSON null as "<null>". Same text, same reason: a scalar rawInput is not a document.
+        is JsonNull -> "<null>"
+        is JsonPrimitive -> value.content
+        else -> ChatJson.readable(value)
     }
 
     // MARK: - Typed accessors mirroring Swift's `as?` casts

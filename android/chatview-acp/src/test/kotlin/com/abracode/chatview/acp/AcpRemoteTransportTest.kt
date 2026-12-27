@@ -194,7 +194,7 @@ class AcpRemoteTransportTest {
 
     @Test
     fun config_spoofedHostsAreRefusedByTheFactory() {
-        // The factory is the gate that matters: isPrivateHost is only as good as the value it is handed, and these
+        // The factory is the gate that matters: ChatHost.isPrivate is only as good as the value it is handed, and these
         // are the names that read as private to a sloppy parser.
         fun build(raw: String) = runCatching {
             AcpRemoteTransport(
@@ -219,38 +219,6 @@ class AcpRemoteTransportTest {
             "a loopback host is loopback however the authority is written",
             build("ws://a@b@127.0.0.1/acp").isSuccess,
         )
-    }
-
-    @Test
-    fun config_privateHostClassification() {
-        for (host in listOf(
-            "127.0.0.1", "localhost", "mac.local", "10.0.0.5", "192.168.1.2",
-            "172.16.0.1", "172.31.255.255", "169.254.1.1", "100.64.0.1",
-        )) {
-            assertTrue("$host should be private", AcpRemoteTransport.isPrivateHost(host))
-        }
-        // IPv6, and the trailing root dot of a name.
-        for (host in listOf("::1", "fd00::1", "fe80::1%en0", "mac.local.", "localhost.", "a.localhost.")) {
-            assertTrue("$host should be private", AcpRemoteTransport.isPrivateHost(host))
-        }
-        for (host in listOf("example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "", "2606:4700::1")) {
-            assertFalse("$host should NOT be private", AcpRemoteTransport.isPrivateHost(host))
-        }
-        // An address has no root dot: the system looks these up as names, so whoever answers chooses where they lead.
-        for (host in listOf(
-            "127.0.0.1.", "10.0.0.1.", "192.168.1.2.", "100.64.0.1.", "::1.", "fd00::1.", "127.0.0.1..", "localhost..",
-            "mac.local..", ".",
-        )) {
-            assertFalse("$host must not read as private", AcpRemoteTransport.isPrivateHost(host))
-        }
-        // The spoofing cases the gate exists for: an attacker who registers these names must not be handed the
-        // token over plain ws://. It fails CLOSED - every label must parse, or the host is public.
-        for (host in listOf(
-            "127.0.0.1.evil.com", "0177.0.0.1", "10.0.0.1.example.com", "10.0.0", "999.1.1.1",
-            "10.0.0.1.2", "127.0.0.01", "10.0.0.256", "192.168.1.evil", "a.10.b.0.c.0.d.1.evil.com",
-        )) {
-            assertFalse("$host must not read as private", AcpRemoteTransport.isPrivateHost(host))
-        }
     }
 
     @Test

@@ -100,6 +100,9 @@ internal val ELLIPSIS = String(Character.toChars(0x2026))
  * [allowsLocalImage] is asked before a picture from a local file is shown, wherever the conversation names one. Without it
  * none is refused. Either way such a picture loads when the configuration's `remoteImages` says so.
  * It gets `content:` addresses of picture messages too. Pass the same function each time, such as a remembered one.
+ *
+ * [allowsLocalAudio] is asked, at each tap, before the local file (`file:`, `content:`) of a voice message is played. Without it
+ * none is refused.
  */
 // The store is `remember`ed with NO keys, deliberately: it owns the transport, the transcript, and the host-event
 // sink for the element's whole lifetime, and re-creating it on an argument change would drop a live session. The
@@ -116,9 +119,12 @@ fun ChatView(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     allowsLocalImage: ((url: String) -> Boolean)? = null,
+    allowsLocalAudio: ((url: String) -> Boolean)? = null,
 ) = CompositionLocalProvider(
     LocalChatEnabled provides enabled,
     LocalChatPictures provides ChatPicturePolicy(configuration.remoteImages, allowsLocalImage),
+    LocalChatDates provides rememberChatDates(),
+    LocalChatAudio provides rememberChatAudio(allowsLocalAudio),
 ) {
     // A composition-scoped launcher for the view's OWN scroll animations (jump pill, reply-jump). The STORE is given
     // its own default scope (SupervisorJob + Main.immediate), NOT this one: teardown()'s `transport.stop()` launches
@@ -385,8 +391,9 @@ fun ChatView(
     // Key the run/day layout on the text-independent grouping signature so a streaming text delta reuses the cached
     // layout instead of re-parsing timestamps + re-grouping the whole transcript each frame.
     val signatures = if (isDual) itemsSnapshot.map { groupingSignature(it, participantsSnapshot) } else emptyList()
-    val infos = remember(signatures) {
-        ChatTranscriptLayout.layout(signatures.map { it.toLayoutInput() })
+    val zone = LocalChatDates.current.zone
+    val infos = remember(signatures, zone) {
+        ChatTranscriptLayout.layout(signatures.map { it.toLayoutInput() }, zone = zone)
     }
     val contexts = remember(itemsSnapshot, participantsSnapshot, infos, isDual) {
         if (!isDual) return@remember emptyList()
