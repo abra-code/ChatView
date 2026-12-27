@@ -21,6 +21,8 @@ Linux: `ChatGtkView` (GTK 4) shows the transcript of the same store: messages, t
 
 Windows: there is no view yet. The package builds there with everything but the view (the model, the store, the search, the two scripted transports), and with `ChatViewOpenAI` and `ChatViewACP` (`acp-remote` only) over WinHTTP.
 
+Android: `android/` has the same chat in Kotlin with Compose (API 31+), a Gradle build of its own that an app includes with `includeBuild`. Each network transport is a module: `:chatview-acp` has `acp-remote` and brings OkHttp, and `:chatview-openai` has `openai-sse` and brings no library. Call `ChatViewAcpRemote.register()` or `ChatViewOpenAI.register()` at launch; the config JSON is the same as on the other platforms. The app needs the INTERNET permission, and Android refuses `http` addresses, also of a server on the device itself, unless the app's network security configuration allows them.
+
 ## Usage
 
 ```swift

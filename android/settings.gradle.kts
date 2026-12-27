@@ -53,4 +53,6 @@ include(":chatview")
 // The remote-agent transport ("acp-remote"). Its own module so the OkHttp dependency stays opt-in: a host that
 // links only :chatview never pulls it.
 include(":chatview-acp")
+// The transport for OpenAI-compatible servers ("openai-sse"). It adds no library.
+include(":chatview-openai")
 include(":demo")
