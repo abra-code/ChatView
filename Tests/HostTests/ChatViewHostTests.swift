@@ -148,6 +148,15 @@ final class ChatViewHostTests: XCTestCase {
         XCTAssertFalse(ChatPicturePolicy(remoteImages: .never).showsAtOnce(url))
     }
 
+    func testAFileOnAnotherComputer() {
+        // A path of the kind that can name another computer. This one is of this computer, so a test that fails asks no other.
+        let url = URL(string: "file:////./C:/no-such-folder/a.png")!
+        XCTAssertTrue(ChatPicturePolicy(remoteImages: .automatic).showsAtOnce(url), "nothing is refused by itself")
+        XCTAssertFalse(ChatPicturePolicy(remoteImages: .automatic) { _ in false }.showsAtOnce(url), "a host's refusal holds for it too")
+        XCTAssertFalse(ChatPicturePolicy(remoteImages: .onClick).showsAtOnce(url))
+        XCTAssertFalse(ChatPicturePolicy(remoteImages: .never).showsAtOnce(url))
+    }
+
     func testAToolCallAndItsTexts() {
         let call = ToolCallModel(id: "t", title: "Edit", kind: .edit, status: .pending, contentText: "",
                                  diff: ToolCallDiff(path: "notes.txt", oldText: "a", newText: "b"))
