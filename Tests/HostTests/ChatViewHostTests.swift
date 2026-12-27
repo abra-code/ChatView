@@ -141,6 +141,13 @@ final class ChatViewHostTests: XCTestCase {
         XCTAssertTrue(store.pendingPermissions.isEmpty)
     }
 
+    func testWhichPicturesShowAtOnce() {
+        let url = URL(string: "https://a.example/not-in-the-cache.png")!
+        XCTAssertTrue(ChatPicturePolicy(remoteImages: .automatic).showsAtOnce(url))
+        XCTAssertFalse(ChatPicturePolicy(remoteImages: .onClick).showsAtOnce(url))
+        XCTAssertFalse(ChatPicturePolicy(remoteImages: .never).showsAtOnce(url))
+    }
+
     func testAToolCallAndItsTexts() {
         let call = ToolCallModel(id: "t", title: "Edit", kind: .edit, status: .pending, contentText: "",
                                  diff: ToolCallDiff(path: "notes.txt", oldText: "a", newText: "b"))

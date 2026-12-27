@@ -4,9 +4,7 @@
 // are the agent's words, so nothing in them may hide: a character without a look of its own is shown by its number, two
 // options that read the same are told apart, and the card tells what is not to be seen. Pure functions, no views.
 
-#if canImport(DiffView)
 import DiffView
-#endif
 #if canImport(FoundationEssentials)
 import FoundationEssentials
 #else
@@ -414,7 +412,6 @@ extension ToolCallModel {
             return false
         }
         if let diff {
-            #if canImport(DiffView)
             guard showsDiff else {
                 return false
             }
@@ -425,9 +422,6 @@ extension ToolCallModel {
                 || DiffPresentation.visibleLines(of: result, limit: limits.diffLines).truncatedLineCount > 0 {
                 return false
             }
-            #else
-            return false   // the card names the file and shows no diff
-            #endif
         }
         return body.isEmpty
             || ChatMarkdownCoverage.isAllDrawn(ChatVisibleText.visible(body), ChatVisibleText.document(markdown: body).blocks)

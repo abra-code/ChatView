@@ -150,11 +150,7 @@ final class ChatPermissionTextTests: XCTestCase {
             XCTAssertTrue(whole.isShownWhole(showsDiff: true))
         }
         let short = call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(1_900)))
-        #if canImport(DiffView)
         XCTAssertTrue(short.isShownWhole(showsDiff: true))
-        #else
-        XCTAssertFalse(short.isShownWhole(showsDiff: true), "nothing draws a diff here")
-        #endif
         for part in [
             call(long + "x"), call(input: long + "x"), call("[a](https://b.example)"), call("a&#x202E;b"),
             call(diff: ToolCallDiff(path: "p", oldText: nil, newText: lines(2_100))),

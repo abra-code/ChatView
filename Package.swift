@@ -75,9 +75,16 @@ let transportTargets: [Target] = [
 ]
 #else
 let viewTargets: [Target] = []
-// How the changes of a file are worked out, for the permission card. The host draws them.
-let viewDependencies: [Target.Dependency] = [.product(name: "DiffView", package: "DiffView")]
-let viewPackages: [Package.Dependency] = [.package(url: "https://github.com/abra-code/DiffView", from: "0.3.2")]
+let viewDependencies: [Target.Dependency] = [
+    .product(name: "DiffView", package: "DiffView"),
+    .product(name: "AsyncImageCache", package: "AsyncImageCache"),
+]
+let viewPackages: [Package.Dependency] = [
+    // How the changes of a file are worked out, for the permission card. The host draws them.
+    .package(url: "https://github.com/abra-code/DiffView", from: "0.3.2"),
+    // Whether a picture is in the cache, so it shows without a click. 0.2.7 is its first version with a Windows engine.
+    .package(url: "https://github.com/abra-code/AsyncImageCache", from: "0.2.8"),
+]
 let otherPlatformsView = ["Gtk"]   // the Linux view and its tests
 let transportProducts: [Product] = [
     .library(name: "ChatViewACP", targets: ["ChatViewACP"]),
