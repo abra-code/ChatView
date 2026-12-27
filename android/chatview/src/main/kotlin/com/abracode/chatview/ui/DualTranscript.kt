@@ -5,8 +5,7 @@ package com.abracode.chatview.ui
 // A6 Compose transcript view - the row composables. One dispatch entry point (DualTranscriptRow) wraps each item
 // in the run-spacing / day-separator column and renders the per-kind body: message / image / file (+ voice)
 // bubbles with the dual (leading / trailing) skeleton, centered captions for system / member / call / error, and
-// minimal Tier-2 placeholders for thoughts / tool calls. Voice PLAYBACK is stubbed (a local toggle only, no
-// MediaPlayer). No composer - this stage is transcript-only.
+// minimal Tier-2 placeholders for thoughts / tool calls. No composer - this stage is transcript-only.
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -747,28 +746,37 @@ private fun FileContent(file: ChatFile, actions: DualRowActions, nameFind: Plain
     }
 }
 
-/** Voice message: play/pause + a progress bar + a duration label. Playback is STUBBED (a local toggle only). */
+/** Voice message: play / pause, a progress bar and the time. */
 @Composable
 private fun VoiceContent(file: ChatFile) {
-    // TODO(A6-followup): Tier-2 stub - the toggle flips a local bool; no MediaPlayer, progress stays at 0.
-    var playing by remember { mutableStateOf(false) }
-    val localProgress = 0f
+    val audio = LocalChatAudio.current
+    val isPlaying = audio.playingID == file.id
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { playing = !playing }, enabled = LocalChatEnabled.current) {
+        IconButton(onClick = { audio.toggle(file.id, file.url) }, enabled = LocalChatEnabled.current) {
             Icon(
-                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = if (playing) "Pause" else "Play",
+                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             LinearProgressIndicator(
-                progress = { if (playing) localProgress else 0f },
+                progress = { if (isPlaying) audio.progress else 0f },
                 modifier = Modifier.width(120.dp),
             )
-            val label = file.durationSeconds?.let { durationText(it) } ?: "Voice message"
-            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val label = voiceLabel(file.durationSeconds, if (isPlaying) audio.progress else 0f)
+            Text(
+                if (audio.failedID == file.id) "$label $MIDDLE_DOT Cannot be played" else label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
+}
+
+private fun voiceLabel(seconds: Int?, progress: Float): String = when {
+    seconds == null -> "Voice message"
+    progress > 0 -> "${durationText((progress * seconds).toInt())} / ${durationText(seconds)}"
+    else -> durationText(seconds)
 }
 
 private fun transferSubtitle(context: android.content.Context, file: ChatFile): String {
