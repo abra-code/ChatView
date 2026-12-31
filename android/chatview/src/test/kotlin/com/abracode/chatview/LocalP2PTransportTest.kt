@@ -44,6 +44,26 @@ class LocalP2PTransportTest {
     }
 
     @Test
+    fun newMessagesSkipTheIDsOfARestoredTranscript() = runTest {
+        val transport = makeTransport("people")
+        transport.reserveIDs(listOf("srv-1", "peer-1", "srv-2", "peer-2", "peer-3"))
+        transport.start()
+        advanceUntilIdle()
+        transport.events.drain()
+        transport.send(ChatCommand.SendMessage(text = "Hi", replyTo = null, localID = "me-1"))
+        advanceUntilIdle()
+        val made = transport.events.drain().mapNotNull { event ->
+            when (event) {
+                is ChatEvent.MessageIDConfirmed -> event.serverID
+                is ChatEvent.MessageReceived -> event.message.id
+                else -> null
+            }
+        }
+        transport.stop()
+        assertEquals(listOf("srv-3", "peer-4"), made)
+    }
+
+    @Test
     fun groupSeedExercisesTheFullVocabulary() = runTest {
         val transport = makeTransport("group")
         transport.start()

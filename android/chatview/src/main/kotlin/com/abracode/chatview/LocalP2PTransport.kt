@@ -47,6 +47,7 @@ class LocalP2PTransport(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
     private var replyCounter = 0                        // peer / generated / own server ids (peer-N, srv-N)
+    private val reservedIDs = HashSet<String>()         // of the transcript
     private val jobs = mutableListOf<Job>()
 
     // Synthetic older history for paging: OLDEST first. `.loadEarlier` serves pages from the tail.
@@ -362,7 +363,14 @@ class LocalP2PTransport(
 
     private fun timeNow(): String = ChatTimestamp.format(now())
 
-    private fun nextID(prefix: String): String = synchronized(lock) { "$prefix-${++replyCounter}" }
+    override fun reserveIDs(seen: List<String>) {
+        synchronized(lock) { reservedIDs.addAll(seen) }
+    }
+
+    private fun nextID(prefix: String): String = synchronized(lock) {
+        do replyCounter += 1 while ("$prefix-$replyCounter" in reservedIDs)
+        "$prefix-$replyCounter"
+    }
 
     private fun spawn(body: suspend () -> Unit) {
         val job = scope.launch { body() }

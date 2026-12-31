@@ -34,6 +34,7 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
     private let stepDelay: UInt64           // ns between scripted beats (0 in tests)
     private let lock = ChatLock()
     private var replyCounter = 0            // peer / generated / own server ids (peer-N, srv-N)
+    private var reservedIDs: Set<String> = []   // of the transcript
     private var tasks: [Task<Void, Never>] = []
 
     // Synthetic older history for paging: OLDEST first. `.loadEarlier` serves pages from the tail.
@@ -317,9 +318,15 @@ final class LocalP2PTransport: ChatTransport, @unchecked Sendable {
                     timestamp: Self.stamp(daysAgo: daysAgo, minute: minute), status: status, editedAt: editedAt)
     }
 
+    func reserveIDs(seen ids: [String]) {
+        lock.withLock { reservedIDs.formUnion(ids) }
+    }
+
     private func nextID(prefix: String) -> String {
         lock.withLock {
-            replyCounter += 1
+            repeat {
+                replyCounter += 1
+            } while reservedIDs.contains("\(prefix)-\(replyCounter)")
             return "\(prefix)-\(replyCounter)"
         }
     }

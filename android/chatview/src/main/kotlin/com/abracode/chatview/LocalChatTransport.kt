@@ -133,6 +133,16 @@ class LocalChatTransport(
         }
     }
 
+    /** The replies count on from the highest number in the transcript, in the ids of their thoughts and tools too. */
+    override fun reserveIDs(seen: List<String>) {
+        val highest = seen.filter { it.startsWith("agent-") }
+            .map { it.removePrefix("agent-").substringBefore('-') }
+            // Digits only, and few enough that counting on can never overflow.
+            .filter { it.length in 1..9 && it.all { c -> c in '0'..'9' } }
+            .mapNotNull { it.toIntOrNull() }.maxOrNull() ?: return
+        synchronized(lock) { replyCounter = maxOf(replyCounter, highest) }
+    }
+
     override suspend fun stop() {
         synchronized(lock) { replyJob }?.cancel()
         channel.close()

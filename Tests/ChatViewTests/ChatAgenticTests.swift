@@ -447,6 +447,20 @@ final class ChatAgenticTransportTests: XCTestCase {
         return nil
     }
 
+    func testRepliesCountOnFromARestoredTranscript() async {
+        let transport = LocalChatTransport(config: ChatTransportConfig(settings: ["chunkMs": 0]), logger: TestLogger())
+        transport.reserveIDs(seen: ["agent-2", "agent-7-tool-edit", "agent-x", "my-agent-9", "u1"])
+        transport.reserveIDs(seen: ["agent-3"])
+        await transport.send(.prompt(text: "a"))
+        for await event in transport.events {
+            if case .messageStart(let itemID, _) = event {
+                XCTAssertEqual(itemID, "agent-8")
+                break
+            }
+        }
+        await transport.stop()
+    }
+
     func testAgenticAdvertisesSlashCommands() async {
         let transport = LocalChatTransport(config: ChatTransportConfig(settings: ["reply": "agentic", "chunkMs": 0]), logger: TestLogger())
         await transport.start()
