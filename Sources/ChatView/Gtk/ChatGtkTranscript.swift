@@ -686,7 +686,8 @@ final class ChatGtkTranscript {
         guard frameClock == nil, let clock = gtk_widget_get_frame_clock(scrolled) else {
             return
         }
-        frameClock = (clock, ChatGtkSignals.on(UnsafeMutableRawPointer(clock), "layout", flags: G_CONNECT_AFTER) { [weak self] in
+        // G_CONNECT_AFTER by its value: GLib 2.88 declares the flags so that Swift has no name for the constant.
+        frameClock = (clock, ChatGtkSignals.on(UnsafeMutableRawPointer(clock), "layout", flags: GConnectFlags(rawValue: 1)) { [weak self] in
             guard let self, mustPlaceRows else {
                 return
             }
