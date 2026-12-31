@@ -96,6 +96,7 @@ package final class ACPBridge: @unchecked Sendable {
 
     @discardableResult
     package func start() throws -> UInt16 {
+        try config.checkListenAddress()
         store.loadFromDisk()
         store.sweepRetention(olderThan: config.retainEndedSessionsDays)
 

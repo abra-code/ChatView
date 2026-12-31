@@ -124,6 +124,15 @@ The bridge prints a ready-to-paste transport config. In your own host:
 
 **The token is a credential for code execution.** An ACP agent runs tools on the bridge host, so anyone with the token can run them. The bridge binds `127.0.0.1` by default and writes its token file `0600`; the client refuses cleartext `ws://` to anything that is not loopback, `.local`, RFC 1918, link-local, or CGNAT. Off your own network, put the bridge behind a VPN or a TLS proxy and use `wss://`. ChatView never persists the token: the host injects it at runtime, and should keep it in the Keychain.
 
+**Other computers.** The bridge starts only on an address of this computer (`127.0.0.1`, the default, any other `127.x.x.x`, `::1` or `localhost`). To listen on an address other computers can reach, the config must say so twice, with the address and with `allowRemoteClients`:
+
+```json
+{ "agent": { "command": ["my-agent"] },
+  "listen": "0.0.0.0:8737", "allowRemoteClients": true }
+```
+
+Without `allowRemoteClients` the bridge refuses to start and says why. The connection itself is not encrypted, so outside a private network put TLS in front of it.
+
 **Websites.** A page in a browser can connect to a bridge on the same computer, whatever website it comes from, and only the token stops it. To let only your own pages connect, list them in the bridge's config:
 
 ```json

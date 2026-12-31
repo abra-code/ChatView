@@ -54,6 +54,9 @@ package struct BridgeConfig: Decodable, Sendable {
     package var handshakeDeadlineSeconds: Double
     /// The websites whose pages may connect. Nil allows any, an empty list none.
     package var allowedOrigins: BridgeOriginList?
+    /// Whether `listen` may name an address that other computers can reach. False, the default,
+    /// allows only this computer's loopback addresses (checkListenAddress).
+    package var allowRemoteClients: Bool
 
     package static let defaultSupportDirectory =
         "~/Library/Application Support/chatview-acp-bridge"
@@ -61,7 +64,7 @@ package struct BridgeConfig: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case listen, agent, token, tokenFile, permissionTimeoutSeconds, turnTimeoutSeconds
         case logDir, maxLogEntriesPerSession, retainEndedSessionsDays, handshakeDeadlineSeconds
-        case allowedOrigins
+        case allowedOrigins, allowRemoteClients
     }
 
     package init(from decoder: any Decoder) throws {
@@ -81,6 +84,7 @@ package struct BridgeConfig: Decodable, Sendable {
         retainEndedSessionsDays = try container.decodeIfPresent(Int.self, forKey: .retainEndedSessionsDays) ?? 14
         handshakeDeadlineSeconds = try container.decodeIfPresent(Double.self, forKey: .handshakeDeadlineSeconds) ?? 10
         allowedOrigins = try container.decodeIfPresent(BridgeOriginList.self, forKey: .allowedOrigins)
+        allowRemoteClients = try container.decodeIfPresent(Bool.self, forKey: .allowRemoteClients) ?? false
     }
 
     /// The in-code initializer the tests use; the decoder above is for the JSON file.
@@ -94,7 +98,8 @@ package struct BridgeConfig: Decodable, Sendable {
                  maxLogEntriesPerSession: Int = 200_000,
                  retainEndedSessionsDays: Int = 14,
                  handshakeDeadlineSeconds: Double = 10,
-                 allowedOrigins: BridgeOriginList? = nil) {
+                 allowedOrigins: BridgeOriginList? = nil,
+                 allowRemoteClients: Bool = false) {
         self.listen = listen
         self.agent = agent
         self.token = token
@@ -106,6 +111,7 @@ package struct BridgeConfig: Decodable, Sendable {
         self.retainEndedSessionsDays = retainEndedSessionsDays
         self.handshakeDeadlineSeconds = handshakeDeadlineSeconds
         self.allowedOrigins = allowedOrigins
+        self.allowRemoteClients = allowRemoteClients
     }
 
     package static func load(from url: URL) throws -> BridgeConfig {
@@ -135,12 +141,54 @@ package struct BridgeConfig: Decodable, Sendable {
         return String(listen[listen.startIndex..<separator])
     }
 
+    /// Whether `listenHost` is an address only programs on this computer can reach: an IPv4
+    /// address in 127.0.0.0/8 written as four decimal numbers, "::1" (also in brackets) or
+    /// "localhost". Every other spelling counts as reachable from elsewhere, also one that some
+    /// system would read as loopback (a short or hexadecimal form, another name).
+    package var listensOnThisComputerOnly: Bool {
+        var host = listenHost.lowercased()
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host == "localhost" || host == "::1" {
+            return true
+        }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "127" else {
+            return false
+        }
+        return parts.allSatisfy { part in
+            (1...3).contains(part.utf8.count) && part.utf8.allSatisfy { (48...57).contains($0) }
+                && (UInt16(part) ?? 256) <= 255
+        }
+    }
+
+    /// Refuses a `listen` address that other computers can reach unless `allowRemoteClients`
+    /// says that is meant: one changed value must not be enough to offer the agent's tools to
+    /// a network.
+    package func checkListenAddress() throws {
+        if !listensOnThisComputerOnly, !allowRemoteClients {
+            throw BridgeConfigError.listensBeyondThisComputer(listenHost)
+        }
+    }
+
     package var listenPort: UInt16 {
         guard let separator = listen.lastIndex(of: ":"),
               let port = UInt16(listen[listen.index(after: separator)...]) else {
             return 8737
         }
         return port
+    }
+}
+
+package enum BridgeConfigError: Error, CustomStringConvertible, Equatable {
+    case listensBeyondThisComputer(String)
+
+    package var description: String {
+        switch self {
+        case .listensBeyondThisComputer(let host):
+            return "\"listen\" names \(host.isEmpty ? "no address" : "\"\(host)\""), which other computers can reach, and the token lets a client run the agent's tools on this one. To listen there, also set \"allowRemoteClients\": true in the config, and put TLS in front of the bridge outside a private network. To serve this computer only, use 127.0.0.1."
+        }
     }
 }
 

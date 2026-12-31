@@ -640,6 +640,49 @@ final class BridgeProtocolTests: XCTestCase {
         }
     }
 
+    // MARK: - The listen address
+
+    func testOnlyLoopbackAddressesCountAsThisComputer() {
+        func config(_ listen: String, allowRemoteClients: Bool = false) -> BridgeConfig {
+            BridgeConfig(listen: listen, agent: BridgeAgentConfig(command: ["a"]), logDir: "/tmp",
+                         allowRemoteClients: allowRemoteClients)
+        }
+        for local in ["127.0.0.1:8737", "127.0.0.1:0", "127.1.2.3:1", "localhost:8737", "LOCALHOST:1", "::1:8737", "[::1]:8737"] {
+            XCTAssertTrue(config(local).listensOnThisComputerOnly, local)
+            XCTAssertNoThrow(try config(local).checkListenAddress(), local)
+        }
+        for remote in ["0.0.0.0:8737", ":8737", "192.168.1.5:8737", "::8737", "[::]:8737", "127.0.0.1.example:1", "128.0.0.1:1",
+                       "127.1:1", "0x7f.0.0.1:1", "127.0.0.256:1", "127.0.0.+1:1", "my-mac.local:8737", "localhost.example:1", "8737"] {
+            XCTAssertFalse(config(remote).listensOnThisComputerOnly, remote)
+            XCTAssertThrowsError(try config(remote).checkListenAddress(), remote) { error in
+                XCTAssertTrue("\(error)".contains("allowRemoteClients"), "\(error)")
+            }
+            XCTAssertNoThrow(try config(remote, allowRemoteClients: true).checkListenAddress(), remote)
+        }
+    }
+
+    func testTheBridgeDoesNotStartOnAReachableAddressWithoutTheSecondSetting() throws {
+        func config(_ json: String) throws -> BridgeConfig {
+            var config = try JSONDecoder().decode(BridgeConfig.self, from: Data(json.utf8))
+            config.logDir = NSTemporaryDirectory() + "chatview-bridge-listen-\(UUID().uuidString)"
+            return config
+        }
+        // Refused before anything is read, written or bound.
+        let reachable = try config(#"{ "agent": { "command": ["a"] }, "listen": "0.0.0.0:0" }"#)
+        let refused = ACPBridge(config: reachable, token: "t", logger: SilentLogger())
+        XCTAssertThrowsError(try refused.start()) { error in
+            XCTAssertEqual(error as? BridgeConfigError, .listensBeyondThisComputer("0.0.0.0"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reachable.logDir))
+        let notABoolean = #"{ "agent": { "command": ["a"] }, "listen": "0.0.0.0:0", "allowRemoteClients": "yes" }"#
+        XCTAssertThrowsError(try config(notABoolean), "a wrong type fails the config")
+        let meant = try config(#"{ "agent": { "command": ["a"] }, "listen": "0.0.0.0:0", "allowRemoteClients": true }"#)
+        XCTAssertNoThrow(try meant.checkListenAddress())
+        let local = try config(#"{ "agent": { "command": ["a"] } }"#)
+        XCTAssertFalse(local.allowRemoteClients)
+        XCTAssertNoThrow(try local.checkListenAddress(), "the default address is this computer's")
+    }
+
     // MARK: - The message limit
 
     func testLongAnswerBecomesAnErrorAndLongRequestFails() throws {
