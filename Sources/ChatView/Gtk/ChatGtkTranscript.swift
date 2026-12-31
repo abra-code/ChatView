@@ -50,6 +50,7 @@ final class ChatGtkTranscript {
 
     var allowsLink: @MainActor (URL) -> Bool = { _ in true }
     var allowsLocalImage: (@MainActor (URL) -> Bool)?
+    var remoteImageRule: (@MainActor (URL) -> ChatConfiguration.RemoteImages?)?
 
     /// Told each time the following starts or ends.
     var onFollowingChanged: @MainActor (Bool) -> Void = { _ in }
@@ -435,6 +436,9 @@ final class ChatGtkTranscript {
                 var look = look
                 look.pictures.allowsLocalImage = { [weak self] url in
                     self?.allowsLocalImage?(url) ?? true
+                }
+                look.pictures.remoteImageRule = { [weak self] url in
+                    self?.remoteImageRule?(url)
                 }
                 row = ChatGtkRow(entry, look: look) { [weak self] url in
                     self?.allowsLink(url) ?? false

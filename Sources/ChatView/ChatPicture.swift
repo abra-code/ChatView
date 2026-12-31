@@ -16,7 +16,10 @@ extension EnvironmentValues {
 
 extension RichText {
     func chatPictures(_ policy: ChatPicturePolicy) -> RichText {
-        let images = remoteImages(policy.remoteImages.richText)
+        var images = remoteImages(policy.remoteImages.richText)
+        if policy.remoteImageRule != nil {
+            images = images.remoteImageRule { policy.remoteMode(for: $0) }
+        }
         // Nothing to ask then, so RichText need not look for local images in each text.
         let showsAll = policy.remoteImages == .automatic && policy.allowsLocalImage == nil
         return showsAll ? images : images.localImages { policy.mode(for: $0) }

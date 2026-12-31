@@ -44,12 +44,17 @@ import com.abracode.richtext.RichTextURLPolicy
 internal data class ChatPicturePolicy(
     val remoteImages: RemoteImages = RemoteImages.AUTOMATIC,
     val remoteAvatars: RemoteAvatars = RemoteAvatars.AUTOMATIC,
+    /** The host's answer for single pictures from the web, in the place of [remoteImages]; null from it leaves one to it. */
+    val remoteImageRule: ((url: String) -> RemoteImages?)? = null,
     val allowsLocalImage: ((url: String) -> Boolean)? = null,
 ) {
+    /** The host's answer for one picture from the web, as RichText's rule for single remote images wants it. */
+    fun remoteMode(url: String): RichTextRemoteImages? = remoteImageRule?.invoke(url)?.richText
+
     fun mode(url: String): RichTextRemoteImages = when {
         RichTextURLPolicy.isLocalImage(url) || url.startsWith("content:", ignoreCase = true) ->
             if (allowsLocalImage?.invoke(url) == false) RichTextRemoteImages.NEVER else remoteImages.richText
-        RichTextURLPolicy.isRemoteImage(url) -> remoteImages.richText
+        RichTextURLPolicy.isRemoteImage(url) -> remoteMode(url) ?: remoteImages.richText
         else -> RichTextRemoteImages.AUTOMATIC
     }
 

@@ -97,6 +97,8 @@ internal val ELLIPSIS = String(Character.toChars(0x2026))
  *
  * With [enabled] false nothing can be pressed or written, and no link opens; one can still scroll and select.
  *
+ * [remoteImageRule] answers for single pictures from the web in the place of the configuration's `remoteImages`; null from
+ * it leaves a picture to that setting. Avatars do not ask it. Pass a remembered function.
  * [allowsLocalImage] is asked before a picture from a local file is shown, wherever the conversation names one. Without it
  * none is refused. Either way such a picture loads when the configuration's `remoteImages` says so, an avatar when `remoteAvatars` does.
  * It gets `content:` addresses of picture messages too. Pass the same function each time, such as a remembered one.
@@ -118,11 +120,12 @@ fun ChatView(
     hostEvents: ChatHostEventSink? = null,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    remoteImageRule: ((url: String) -> ChatConfiguration.RemoteImages?)? = null,
     allowsLocalImage: ((url: String) -> Boolean)? = null,
     allowsLocalAudio: ((url: String) -> Boolean)? = null,
 ) = CompositionLocalProvider(
     LocalChatEnabled provides enabled,
-    LocalChatPictures provides ChatPicturePolicy(configuration.remoteImages, configuration.remoteAvatars, allowsLocalImage),
+    LocalChatPictures provides ChatPicturePolicy(configuration.remoteImages, configuration.remoteAvatars, remoteImageRule, allowsLocalImage),
     LocalChatDates provides rememberChatDates(),
     LocalChatAudio provides rememberChatAudio(allowsLocalAudio),
 ) {

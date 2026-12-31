@@ -359,6 +359,7 @@ private fun MessageBubble(ctx: DualRowContext, actions: DualRowActions, msg: Cha
                 onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                 remoteImages = actions.config.remoteImages.richText,
                 linksEnabled = LocalChatEnabled.current,
+                remoteImageRule = LocalChatPictures.current::remoteMode,
                 localImages = LocalChatPictures.current::mode,
             )
         }
@@ -609,6 +610,7 @@ private fun DualImageRow(ctx: DualRowContext, actions: DualRowActions, item: Cha
                         onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                         remoteImages = actions.config.remoteImages.richText,
                         linksEnabled = LocalChatEnabled.current,
+                        remoteImageRule = LocalChatPictures.current::remoteMode,
                         localImages = LocalChatPictures.current::mode,
                     )
                 }
@@ -669,6 +671,7 @@ private fun DualFileRow(ctx: DualRowContext, actions: DualRowActions, file: Chat
                     onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                     remoteImages = actions.config.remoteImages.richText,
                     linksEnabled = LocalChatEnabled.current,
+                    remoteImageRule = LocalChatPictures.current::remoteMode,
                     localImages = LocalChatPictures.current::mode,
                 )
             }
@@ -890,6 +893,7 @@ private fun ThoughtRow(thought: ChatMessage, initiallyExpanded: Boolean, remoteI
                         onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                         remoteImages = remoteImages,
                         linksEnabled = LocalChatEnabled.current,
+                        remoteImageRule = LocalChatPictures.current::remoteMode,
                         localImages = LocalChatPictures.current::mode,
                     )
                 }
@@ -1028,6 +1032,7 @@ private fun ToolCallDetail(
                 onCurrentMatchBounds = if (find.isCurrent) actions?.onCurrentMatchBounds else null,
                 remoteImages = remoteImages,
                 linksEnabled = LocalChatEnabled.current,
+                remoteImageRule = LocalChatPictures.current::remoteMode,
                 localImages = LocalChatPictures.current::mode,
             )
         }

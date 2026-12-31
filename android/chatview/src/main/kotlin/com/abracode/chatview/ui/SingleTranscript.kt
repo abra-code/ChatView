@@ -58,6 +58,7 @@ private fun SingleMessageRow(message: ChatMessage, actions: DualRowActions, find
                     onCurrentMatchBounds = if (find.isCurrent) actions.onCurrentMatchBounds else null,
                     remoteImages = actions.config.remoteImages.richText,
                     linksEnabled = LocalChatEnabled.current,
+                    remoteImageRule = LocalChatPictures.current::remoteMode,
                     localImages = LocalChatPictures.current::mode,
                 )
             }

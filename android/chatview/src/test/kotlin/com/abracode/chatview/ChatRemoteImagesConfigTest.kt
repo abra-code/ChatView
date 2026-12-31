@@ -118,6 +118,18 @@ class ChatRemoteImagesConfigTest {
         assertEquals(RichTextRemoteImages.NEVER, ChatPicturePolicy(RemoteImages.NEVER) { true }.mode(local))
     }
 
+    @Test
+    fun theHostAnswersForSinglePicturesFromTheWeb() {
+        val policy = ChatPicturePolicy(
+            RemoteImages.ON_CLICK,
+            remoteImageRule = { url -> if (url.startsWith("https://img.example.test/")) RemoteImages.AUTOMATIC else null },
+        )
+        assertEquals(RichTextRemoteImages.AUTOMATIC, policy.mode("https://img.example.test/a.png"))
+        assertEquals("no answer leaves the picture to the setting", RichTextRemoteImages.ON_CLICK, policy.mode(remote))
+        assertEquals("a file is not its business", RichTextRemoteImages.ON_CLICK, policy.mode(local))
+        assertEquals(null, ChatPicturePolicy(RemoteImages.NEVER).remoteMode(remote))
+    }
+
     // Avatars have a setting of their own.
 
     private fun avatars(value: JsonElement): RemoteAvatars =

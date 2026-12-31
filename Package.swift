@@ -111,7 +111,7 @@ let package = Package(
         // The Markdown parser and the search engine. 0.6.5 adds the rule for local images, and
         // with 0.6.6 a refused one does not show from the image cache either. With 0.7.1 a file on another
         // computer counts as a remote image on Windows.
-        .package(url: "https://github.com/abra-code/RichText", from: "0.7.1"),
+        .package(url: "https://github.com/abra-code/RichText", from: "0.7.6"),
     ] + viewPackages,
     targets: [
         .target(
@@ -167,7 +167,7 @@ let package = Package(
         // 0.2.4 adds remoteImages, which ChatConfiguration.remoteImages hands to every RichText it renders.
         // 0.6.3 adds RichTextDocument.renderedText, the text ChatSearch searches.
         // With 0.6.6 a refused local image does not show from the image cache either.
-        .package(url: "https://github.com/abra-code/RichText", from: "0.7.1"),          // renders message Markdown
+        .package(url: "https://github.com/abra-code/RichText", from: "0.7.6"),          // renders message Markdown
         // DO NOT COMMIT: local path dependency so an unreleased RichText can be built
         // .package(path: "../RichText"),
         .package(url: "https://github.com/abra-code/DiffView", from: "0.1.0"),          // renders tool-card diffs

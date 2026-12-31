@@ -96,6 +96,28 @@ final class ChatRemoteImagesConfigTests: XCTestCase {
         XCTAssertEqual(ChatPicturePolicy(remoteImages: .never) { _ in true }.mode(for: local), .never)
     }
 
+    // The host can answer for single pictures from the web.
+
+    @MainActor
+    func testTheHostAnswersForSinglePicturesFromTheWeb() {
+        let known = URL(string: "https://img.example.test/a.png")!
+        var asked: [URL] = []
+        let policy = ChatPicturePolicy(remoteImages: .onClick, remoteImageRule: { url in
+            asked.append(url)
+            return url.host == "img.example.test" ? .automatic : url.host == "bad.example.test" ? .never : nil
+        })
+        XCTAssertEqual(policy.mode(for: known), .automatic)
+        XCTAssertTrue(policy.showsAtOnce(known))
+        XCTAssertEqual(policy.mode(for: URL(string: "https://bad.example.test/a.png")!), .never)
+        XCTAssertEqual(policy.mode(for: remote), .onClick, "no answer leaves the picture to the setting")
+        XCTAssertEqual(policy.mode(for: local), .onClick, "a file is not its business")
+        XCTAssertEqual(policy.mode(for: data), .automatic)
+        XCTAssertEqual(asked.count, 4, "asked about pictures from the web only (one of them twice)")
+        XCTAssertNil(ChatPicturePolicy(remoteImages: .never).remoteMode(for: known))
+        XCTAssertFalse(ChatPicturePolicy(remoteAvatars: .never, remoteImageRule: { _ in .automatic })
+            .showsAvatar(URL(string: "https://example.test/avatar-\(UUID().uuidString).png")!), "avatars do not ask it")
+    }
+
     // Avatars have a setting of their own.
 
     func testAvatarsLoadByDefaultAndAnUnknownValueMeansNever() {

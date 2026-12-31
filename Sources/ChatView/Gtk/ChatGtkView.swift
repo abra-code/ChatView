@@ -64,6 +64,14 @@ public final class ChatGtkView {
         set { transcript.allowsLocalImage = newValue }
     }
 
+    /// The host's answer for single pictures from the web, in the place of the configuration's `remoteImages`; nil from it
+    /// leaves a picture to that setting. Avatars do not ask it. Set it before there is a conversation: it is not asked
+    /// again for what is shown.
+    public var remoteImageRule: (@MainActor (URL) -> ChatConfiguration.RemoteImages?)? {
+        get { transcript.remoteImageRule }
+        set { transcript.remoteImageRule = newValue }
+    }
+
     let store: ChatStore
     let transcript: ChatGtkTranscript
     /// The first line of the view, while the user searches.

@@ -17,13 +17,17 @@ import RichText
 @_spi(ChatViewHost) public struct ChatPicturePolicy: Equatable {
     public var remoteImages: ChatConfiguration.RemoteImages = .automatic
     public var remoteAvatars: ChatConfiguration.RemoteAvatars = .automatic
+    /// The host's answer for single pictures from the web, in the place of `remoteImages`; nil leaves one to it.
+    public var remoteImageRule: (@MainActor (URL) -> ChatConfiguration.RemoteImages?)?
     public var allowsLocalImage: (@MainActor (URL) -> Bool)?
 
     public init(remoteImages: ChatConfiguration.RemoteImages = .automatic,
                 remoteAvatars: ChatConfiguration.RemoteAvatars = .automatic,
-                allowsLocalImage: (@MainActor (URL) -> Bool)? = nil) {
+                allowsLocalImage: (@MainActor (URL) -> Bool)? = nil,
+                remoteImageRule: (@MainActor (URL) -> ChatConfiguration.RemoteImages?)? = nil) {
         self.remoteImages = remoteImages
         self.remoteAvatars = remoteAvatars
+        self.remoteImageRule = remoteImageRule
         self.allowsLocalImage = allowsLocalImage
     }
 
@@ -32,10 +36,17 @@ import RichText
         if Self.namesFile(url) {
             return allowsLocalImage?(url) == false ? .never : remoteImages.richText
         }
-        return RichTextURLPolicy.isRemoteImage(url) ? remoteImages.richText : .automatic
+        return RichTextURLPolicy.isRemoteImage(url) ? remoteMode(for: url) ?? remoteImages.richText : .automatic
     }
 
-    /// The host's closure is not compared: it cannot be, and it asks the host's rule of the moment.
+    /// The host's answer for one picture from the web, as RichText's rule for single remote images wants it. The host is not
+    /// asked about a file: on Windows RichText counts one on another computer as remote.
+    @MainActor
+    public func remoteMode(for url: URL) -> RichTextRemoteImages? {
+        Self.namesFile(url) ? nil : remoteImageRule?(url)?.richText
+    }
+
+    /// The host's closures are not compared: they cannot be, and they ask the host's rules of the moment.
     public static func == (left: Self, right: Self) -> Bool {
         left.remoteImages == right.remoteImages && left.remoteAvatars == right.remoteAvatars
     }

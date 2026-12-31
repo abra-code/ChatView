@@ -76,23 +76,28 @@ public struct ChatView: View {
 
     private var allowsLocalImage: (@MainActor (URL) -> Bool)?
     private var allowsLocalAudio: (@MainActor (URL) -> Bool)?
+    private var remoteImageRule: (@MainActor (URL) -> ChatConfiguration.RemoteImages?)?
 
     /// `allowsLocalImage` is asked before a picture from a local file is shown, wherever the conversation names one. Without
     /// it none is refused. Either way such a picture loads when the configuration's `remoteImages` says so, an avatar when `remoteAvatars` does.
     /// Its answer for a file should not change while the chat is on the screen: rows already drawn need not ask again.
     /// `allowsLocalAudio` is asked, at each click, before the local file of a voice message is played. Without it none is
-    /// refused.
+    /// refused. `remoteImageRule` answers for single pictures from the web, in Markdown and as messages of their own, in the
+    /// place of the configuration's `remoteImages`; nil from it leaves a picture to that setting. It is for the pictures of
+    /// servers the host knows, which may load at once where the others wait for a click. Avatars do not ask it.
     public init(configuration: ChatConfiguration,
                 logger: any ChatLogger = ConsoleChatLogger(),
                 contentSource: (any ChatContentSource)? = nil,
                 hostEvents: ChatHostEventSink? = nil,
                 allowsLocalImage: (@MainActor (URL) -> Bool)? = nil,
-                allowsLocalAudio: (@MainActor (URL) -> Bool)? = nil) {
+                allowsLocalAudio: (@MainActor (URL) -> Bool)? = nil,
+                remoteImageRule: (@MainActor (URL) -> ChatConfiguration.RemoteImages?)? = nil) {
         self.init(configuration: configuration,
                   store: ChatStore(config: configuration, logger: logger, contentSource: contentSource,
                                    hostEvents: hostEvents))
         self.allowsLocalImage = allowsLocalImage
         self.allowsLocalAudio = allowsLocalAudio
+        self.remoteImageRule = remoteImageRule
     }
 
     /// For tests, which drive the store of a hosted view themselves.
@@ -112,7 +117,7 @@ public struct ChatView: View {
                 Divider()
             }
             transcript
-                .environment(\.chatPictures, ChatPicturePolicy(remoteImages: config.remoteImages, remoteAvatars: config.remoteAvatars, allowsLocalImage: allowsLocalImage))
+                .environment(\.chatPictures, ChatPicturePolicy(remoteImages: config.remoteImages, remoteAvatars: config.remoteAvatars, allowsLocalImage: allowsLocalImage, remoteImageRule: remoteImageRule))
                 .environment(\.chatAllowsLocalAudio, allowsLocalAudio)
             if let request = store.pendingPermissions.first {
                 Divider()
