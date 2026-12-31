@@ -845,8 +845,8 @@ private struct DeliveryStatusCaption: View {
 
 // MARK: - Avatar
 
-/// A sender avatar: the resolved image, or a colored initials disc when no avatar resolves. The picture shows only where
-/// pictures load at once: nobody would click on so small a thing.
+/// A sender avatar: the resolved image, or a colored initials disc when no avatar resolves. The picture follows the
+/// configuration's `remoteAvatars`, not the rule for the pictures of a message: nobody would click on so small a thing.
 struct AvatarView: View {
     let url: String?
     let name: String?
@@ -854,7 +854,7 @@ struct AvatarView: View {
     @Environment(\.chatPictures) private var pictures
 
     var body: some View {
-        if let url, let parsed = URL(string: url), pictures.showsAtOnce(parsed) {
+        if let url, let parsed = URL(string: url), pictures.showsAvatar(parsed) {
             CachedImage(url: parsed, intrinsicSize: nil, cornerRadius: size / 2, maxPixelWidth: size * 3)
                 .frame(width: size, height: size)
                 .clipShape(Circle())

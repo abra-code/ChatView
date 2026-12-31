@@ -1120,8 +1120,8 @@ private fun ToolStatusIndicator(status: ToolCallModel.Status) {
 
 @Composable
 internal fun AvatarView(name: String?, url: String?, size: androidx.compose.ui.unit.Dp) {
-    // The picture shows only where pictures load at once: nobody would tap so small a thing.
-    if (!url.isNullOrEmpty() && LocalChatPictures.current.showsAtOnce(url, ImageStore.shared(LocalContext.current))) {
+    // The picture follows `remoteAvatars`, not the rule for the pictures of a message: nobody would tap so small a thing.
+    if (!url.isNullOrEmpty() && LocalChatPictures.current.showsAvatar(url, ImageStore.shared(LocalContext.current))) {
         CachedImage(
             url = url,
             modifier = Modifier.size(size).clip(CircleShape),

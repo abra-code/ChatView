@@ -1,6 +1,7 @@
 // Sources/ChatView/ChatPicturePolicy.swift
 //
-// When the pictures of a chat load: those in Markdown, those that are messages of their own, and avatars.
+// When the pictures of a chat load: those in Markdown and those that are messages of their own, and avatars by a rule
+// of their own.
 
 import AsyncImageCache
 #if canImport(FoundationEssentials)
@@ -10,15 +11,19 @@ import Foundation
 #endif
 import RichText
 
-/// Every picture follows the configuration's `remoteImages`, also one from a local file: the other side of the
-/// conversation wrote its address. The host can refuse single files besides, those on another computer too. Without
-/// `allowsLocalImage` it refuses none.
+/// Every picture of a message follows the configuration's `remoteImages`, also one from a local file: the other side of
+/// the conversation wrote its address. The host can refuse single files besides, those on another computer too. Without
+/// `allowsLocalImage` it refuses none. An avatar follows `remoteAvatars` instead, and the host's refusal of a file.
 @_spi(ChatViewHost) public struct ChatPicturePolicy: Equatable {
     public var remoteImages: ChatConfiguration.RemoteImages = .automatic
+    public var remoteAvatars: ChatConfiguration.RemoteAvatars = .automatic
     public var allowsLocalImage: (@MainActor (URL) -> Bool)?
 
-    public init(remoteImages: ChatConfiguration.RemoteImages = .automatic, allowsLocalImage: (@MainActor (URL) -> Bool)? = nil) {
+    public init(remoteImages: ChatConfiguration.RemoteImages = .automatic,
+                remoteAvatars: ChatConfiguration.RemoteAvatars = .automatic,
+                allowsLocalImage: (@MainActor (URL) -> Bool)? = nil) {
         self.remoteImages = remoteImages
+        self.remoteAvatars = remoteAvatars
         self.allowsLocalImage = allowsLocalImage
     }
 
@@ -32,7 +37,7 @@ import RichText
 
     /// The host's closure is not compared: it cannot be, and it asks the host's rule of the moment.
     public static func == (left: Self, right: Self) -> Bool {
-        left.remoteImages == right.remoteImages
+        left.remoteImages == right.remoteImages && left.remoteAvatars == right.remoteAvatars
     }
 }
 
@@ -48,6 +53,18 @@ extension ChatPicturePolicy {
         case .onClick where Self.namesFile(url) && RichTextURLPolicy.isRemoteImage(url): false
         case .onClick, .never: ImageStore.shared.cachedOriginalBytes(for: url) != nil
         }
+    }
+
+    /// Whether an avatar's picture shows. `remoteImages` is not asked: an avatar has no placeholder to click. A file
+    /// shows where avatars load and the host does not refuse it. Under `never` a picture from the web still shows from
+    /// the cache, which sends nothing; a file does not, as for the pictures of a message.
+    @MainActor
+    public func showsAvatar(_ url: URL) -> Bool {
+        if Self.namesFile(url) {
+            return remoteAvatars == .automatic && allowsLocalImage?(url) != false
+        }
+        guard RichTextURLPolicy.isRemoteImage(url) else { return true }
+        return remoteAvatars == .automatic || ImageStore.shared.cachedOriginalBytes(for: url) != nil
     }
 
     private static func namesFile(_ url: URL) -> Bool {

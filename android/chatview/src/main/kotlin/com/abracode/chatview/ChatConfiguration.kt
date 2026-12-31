@@ -34,6 +34,7 @@ class ChatConfiguration(
     val submitOn: SubmitPolicy = SubmitPolicy.RETURN,
     val surfaces: Surfaces = Surfaces(),
     val remoteImages: RemoteImages = RemoteImages.AUTOMATIC,
+    val remoteAvatars: RemoteAvatars = RemoteAvatars.AUTOMATIC,
     val readOnly: Boolean = false,
     /** The transcript find bar and its button; a host-injected `search` query still highlights when off. */
     val showFindBar: Boolean = true,
@@ -93,6 +94,21 @@ class ChatConfiguration(
 
         companion object {
             fun fromWire(value: String?): RemoteImages? = entries.firstOrNull { it.wire == value }
+        }
+    }
+
+    /**
+     * Whether an avatar's picture is fetched. An avatar is not what a message says, and there is nothing to tap on so
+     * small a thing, so it has a setting of its own. AUTOMATIC (default): fetched when the avatar shows. NEVER: not
+     * fetched; the initials show, or the picture when it is already in the cache. A present but unrecognized value
+     * parses as NEVER.
+     */
+    enum class RemoteAvatars(val wire: String) {
+        AUTOMATIC("automatic"),
+        NEVER("never");
+
+        companion object {
+            fun fromWire(value: String?): RemoteAvatars? = entries.firstOrNull { it.wire == value }
         }
     }
 
@@ -221,6 +237,18 @@ class ChatConfiguration(
                 }
             }
 
+            // The same for avatars: absent means automatic, a present value that is not one of the two means never.
+            val remoteAvatarsRaw = dictionary["remoteAvatars"]
+            val remoteAvatars = if (remoteAvatarsRaw == null) {
+                RemoteAvatars.AUTOMATIC
+            } else {
+                RemoteAvatars.fromWire(dictionary.stringOrNull("remoteAvatars")) ?: run {
+                    val shown = (remoteAvatarsRaw as? JsonPrimitive)?.content ?: remoteAvatarsRaw.toString()
+                    logger.log("Chat remoteAvatars '$shown' is not automatic or never; using never", ChatLogLevel.WARNING)
+                    RemoteAvatars.NEVER
+                }
+            }
+
             val readOnly = dictionary.boolOrNull("readOnly") ?: false
             val showFindBar = dictionary.boolOrNull("showFindBar") ?: true
             // A pre-populated transcript in `content` - a preview / testing convenience only. Kept RAW so it is not
@@ -241,6 +269,7 @@ class ChatConfiguration(
                 submitOn = submitOn,
                 surfaces = surfaces,
                 remoteImages = remoteImages,
+                remoteAvatars = remoteAvatars,
                 readOnly = readOnly,
                 showFindBar = showFindBar,
                 initialContentRaw = initialContentRaw,

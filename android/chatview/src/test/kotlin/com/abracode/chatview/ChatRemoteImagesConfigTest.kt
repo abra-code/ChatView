@@ -7,6 +7,7 @@ package com.abracode.chatview
 // data out, and an unrecognized value fails closed to on-click. What each policy does to a rendered image is
 // RichText's to test; here, that the setting parses, defaults and maps onto it.
 
+import com.abracode.chatview.ChatConfiguration.RemoteAvatars
 import com.abracode.chatview.ChatConfiguration.RemoteImages
 import com.abracode.chatview.ui.ChatPicturePolicy
 import com.abracode.richtext.RichTextRemoteImages
@@ -115,5 +116,27 @@ class ChatRemoteImagesConfigTest {
         assertEquals("asked about local files only", listOf(local), asked)
         assertEquals(RichTextRemoteImages.ON_CLICK, ChatPicturePolicy(RemoteImages.ON_CLICK) { true }.mode(local))
         assertEquals(RichTextRemoteImages.NEVER, ChatPicturePolicy(RemoteImages.NEVER) { true }.mode(local))
+    }
+
+    // Avatars have a setting of their own.
+
+    private fun avatars(value: JsonElement): RemoteAvatars =
+        ChatConfiguration.fromJson(JsonObject(mapOf("remoteAvatars" to value)), logger).remoteAvatars
+
+    @Test
+    fun avatarsLoadByDefaultAndAnUnknownValueMeansNever() {
+        assertEquals(RemoteAvatars.AUTOMATIC, ChatConfiguration.fromJson(JsonObject(emptyMap()), logger).remoteAvatars)
+        assertEquals(RemoteAvatars.AUTOMATIC, ChatConfiguration().remoteAvatars)
+        assertEquals(RemoteAvatars.AUTOMATIC, avatars(JsonPrimitive("automatic")))
+        assertEquals(RemoteAvatars.NEVER, avatars(JsonPrimitive("never")))
+        assertEquals(
+            "the two settings do not follow each other", RemoteAvatars.AUTOMATIC,
+            ChatConfiguration.fromJson(JsonObject(mapOf("remoteImages" to JsonPrimitive("never"))), logger).remoteAvatars,
+        )
+        assertTrue(logger.messages.isEmpty())
+        assertEquals("there is nothing to tap", RemoteAvatars.NEVER, avatars(JsonPrimitive("on-click")))
+        assertEquals(RemoteAvatars.NEVER, avatars(JsonPrimitive(false)))
+        assertEquals(2, logger.messages.size)
+        assertTrue(logger.messages.all { it.first.contains("remoteAvatars") && it.second == ChatLogLevel.WARNING })
     }
 }

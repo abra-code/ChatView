@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.abracode.asyncimagecache.CachedImage
 import com.abracode.asyncimagecache.ContentMode
 import com.abracode.asyncimagecache.ImageStore
+import com.abracode.chatview.ChatConfiguration.RemoteAvatars
 import com.abracode.chatview.ChatConfiguration.RemoteImages
 import com.abracode.chatview.ChatImage
 import com.abracode.richtext.RichTextImageHold
@@ -35,12 +36,14 @@ import com.abracode.richtext.RichTextRemoteImages
 import com.abracode.richtext.RichTextURLPolicy
 
 /**
- * When the pictures of a chat load: those in Markdown, those that are messages of their own, and avatars. Every one follows
+ * When the pictures of a chat load: those in Markdown and those that are messages of their own, and avatars by a rule of
+ * their own ([showsAvatar], the configuration's `remoteAvatars`). Every picture of a message follows
  * the configuration's `remoteImages`, also one on this device (`file:`, `content:`): the other side of the conversation wrote its address. The
  * host can refuse single files besides. Without [allowsLocalImage] it refuses none. A port of Swift's `ChatPicturePolicy`.
  */
 internal data class ChatPicturePolicy(
     val remoteImages: RemoteImages = RemoteImages.AUTOMATIC,
+    val remoteAvatars: RemoteAvatars = RemoteAvatars.AUTOMATIC,
     val allowsLocalImage: ((url: String) -> Boolean)? = null,
 ) {
     fun mode(url: String): RichTextRemoteImages = when {
@@ -58,6 +61,18 @@ internal data class ChatPicturePolicy(
         RichTextRemoteImages.AUTOMATIC -> true
         RichTextRemoteImages.NEVER -> RichTextURLPolicy.isRemoteImage(url) && store.cachedOriginalBytes(url) != null
         RichTextRemoteImages.ON_CLICK -> store.cachedOriginalBytes(url) != null
+    }
+
+    /**
+     * Whether an avatar's picture shows. `remoteImages` is not asked: an avatar has no placeholder to tap. One on this
+     * device shows where avatars load and the host does not refuse it. Under NEVER a picture from the web still shows
+     * from the cache, which sends nothing.
+     */
+    fun showsAvatar(url: String, store: ImageStore): Boolean = when {
+        RichTextURLPolicy.isLocalImage(url) || url.startsWith("content:", ignoreCase = true) ->
+            remoteAvatars == RemoteAvatars.AUTOMATIC && allowsLocalImage?.invoke(url) != false
+        !RichTextURLPolicy.isRemoteImage(url) -> true
+        else -> remoteAvatars == RemoteAvatars.AUTOMATIC || store.cachedOriginalBytes(url) != null
     }
 }
 

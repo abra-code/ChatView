@@ -62,6 +62,18 @@ public struct ChatConfiguration {
         case never
     }
 
+    /// Whether an avatar's picture is fetched. An avatar is not what a message says: its address comes with the
+    /// list of participants, or with a message as the host built it, and there is nothing to click on so small a
+    /// thing. So it has a setting of its own. `automatic` (default): fetched when the avatar shows. `never`:
+    /// not fetched; the initials show, or the picture when it is already in the cache. A present but
+    /// unrecognized value parses as `never`. A host that takes avatar addresses from the other side of a
+    /// conversation as they come should set `never`, or put in addresses of its own: fetching one tells its
+    /// server that the reader is here.
+    public enum RemoteAvatars: String, Sendable {
+        case automatic
+        case never
+    }
+
     /// Per-role appearance. `side` drives layout only in `dual` alignment; in `single`
     /// only `label` and `tint` are used.
     public struct RoleStyle: Sendable {
@@ -150,6 +162,7 @@ public struct ChatConfiguration {
     public let surfaces: Surfaces
 
     public let remoteImages: RemoteImages
+    public let remoteAvatars: RemoteAvatars
 
     // Session transcript seam.
     public let readOnly: Bool           // history-viewer mode: no composer / menus, no transport start
@@ -195,6 +208,7 @@ public struct ChatConfiguration {
                 submitOn: SubmitPolicy = .return,
                 surfaces: Surfaces = Surfaces(),
                 remoteImages: RemoteImages = .automatic,
+                remoteAvatars: RemoteAvatars = .automatic,
                 readOnly: Bool = false,
                 showFindBar: Bool = true,
                 initialContent: Any? = nil,
@@ -213,6 +227,7 @@ public struct ChatConfiguration {
         self.submitOn = submitOn
         self.surfaces = surfaces
         self.remoteImages = remoteImages
+        self.remoteAvatars = remoteAvatars
         self.readOnly = readOnly
         self.showFindBar = showFindBar
         self.initialContentRaw = initialContent
@@ -279,6 +294,18 @@ public struct ChatConfiguration {
             }
         } else {
             remoteImages = .automatic
+        }
+
+        // The same for avatars: absent means automatic, a present value that is not one of the two means never.
+        if let remoteAvatarsRaw = dictionary["remoteAvatars"] {
+            if let parsed = (remoteAvatarsRaw as? String).flatMap(RemoteAvatars.init(rawValue:)) {
+                remoteAvatars = parsed
+            } else {
+                logger.log("Chat remoteAvatars '\(remoteAvatarsRaw)' is not automatic or never; using never", .warning)
+                remoteAvatars = .never
+            }
+        } else {
+            remoteAvatars = .automatic
         }
 
         readOnly = (dictionary["readOnly"] as? Bool) ?? false

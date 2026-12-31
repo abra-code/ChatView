@@ -213,9 +213,9 @@ export class ChatDualRows {
         disc.setAttribute("aria-hidden", "true");
         disc.style.setProperty("--cv-i-tint", `var(--cv-i-${discColor(name)})`);
         const url = safeURL(address);
-        // To load it tells its server that the reader is here. Nobody would click on so small a thing, so it is loaded where
-        // the pictures in a message are, and not at all where these wait for a click.
-        if (allowsImage(url) && (!isRemoteImage(url) || this.#configuration.remoteImages === "automatic")) {
+        // To load it tells its server that the reader is here. Nobody would click on so small a thing, so it does not follow
+        // the rule for the pictures in a message: it is loaded unless `remoteAvatars` is "never".
+        if (allowsImage(url) && (!isRemoteImage(url) || this.#configuration.remoteAvatars === "automatic")) {
             const picture = make("img", "");
             picture.alt = "";
             picture.decoding = "async";

@@ -263,20 +263,24 @@ test("a day and a name are drawn, and come at once with another conversation", a
     assert.equal(chat.list.querySelectorAll(".cv-day").filter(({ hidden }) => !hidden).length, 1);
 });
 
-test("an avatar has the initials, and the picture where pictures are loaded without a click", async () => {
+test("an avatar has the initials, and the picture unless avatars are never loaded", async () => {
     const items = [said("a", { senderID: "ann" }), said("b", { senderID: "bob", avatarURL: "data:image/png;base64,AA==" }),
         said("c", { senderID: "3", senderName: " " }),
         said("d", { senderID: "4", senderName: "x", avatarURL: "file://server/a.png" }),
         said("e", { senderID: "5", senderName: "\u{1F98A}fox", avatarURL: "javascript:x" })];
-    const seen = async (remoteImages) => {
-        const { list } = await shown(items, { appearance: { showAvatars: true }, participants: ROSTER, remoteImages });
+    const seen = async (settings) => {
+        const { list } = await shown(items, { appearance: { showAvatars: true }, participants: ROSTER, ...settings });
         return list.querySelectorAll(".cv-avatar").map((disc) => [disc.textContent + disc.children.map(textOf).join(""),
             ...disc.querySelectorAll("img").map(({ src }) => src.slice(0, 13))]);
     };
     const rest = [["B", "data:image/pn"], ["?"], ["X"], ["\u{1F98A}"]];
-    assert.deepEqual(await seen("automatic"), [["AL", "https://a.exa"], ...rest]);
-    assert.deepEqual(await seen("on-click"), [["AL"], ...rest]);
-    assert.deepEqual(await seen("never"), [["AL"], ...rest]);
+    const loaded = [["AL", "https://a.exa"], ...rest];
+    assert.deepEqual(await seen({}), loaded);
+    assert.deepEqual(await seen({ remoteAvatars: "automatic" }), loaded);
+    assert.deepEqual(await seen({ remoteImages: "on-click" }), loaded, "the rule for the pictures of a message is not asked");
+    assert.deepEqual(await seen({ remoteImages: "never" }), loaded);
+    assert.deepEqual(await seen({ remoteAvatars: "never" }), [["AL"], ...rest]);
+    assert.deepEqual(await seen({ remoteAvatars: "Never" }), [["AL"], ...rest], "a value that is not one of the two means never");
 
     const { list } = await shown(items, { appearance: { showAvatars: true }, participants: ROSTER });
     const [picture] = list.querySelectorAll("img");

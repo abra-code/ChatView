@@ -32,6 +32,7 @@ struct ChatGtkRowLook: Equatable {
     init(_ configuration: ChatConfiguration) {
         showsRoleLabels = configuration.showRoleLabels
         pictures.remoteImages = configuration.remoteImages
+        pictures.remoteAvatars = configuration.remoteAvatars
         opensThoughts = configuration.surfaces.thoughts != .collapsed
         compactToolCalls = configuration.surfaces.toolCalls == .collapsed
         showsDiffs = configuration.surfaces.diffs != .hidden

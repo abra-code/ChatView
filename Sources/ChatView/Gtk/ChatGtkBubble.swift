@@ -525,8 +525,8 @@ enum ChatGtkRetry {
     }
 }
 
-/// The picture of a sender, or the initials while there is none. It shows only where pictures load at once: nobody would
-/// click on so small a thing.
+/// The picture of a sender, or the initials while there is none. It follows the configuration's `remoteAvatars`, not the rule
+/// for the pictures of a message: nobody would click on so small a thing.
 @MainActor
 final class ChatGtkAvatar {
     struct Subject: Equatable {
@@ -550,7 +550,7 @@ final class ChatGtkAvatar {
         let initials = gtk_label_new(ChatDualText.initials(subject.name))!
         initials.setRole(GTK_ACCESSIBLE_ROLE_PRESENTATION)
         gtk_overlay_set_child(OpaquePointer(widget), initials)
-        guard let url = subject.url.flatMap({ URL(string: $0) }), RichTextURLPolicy.allowsImage(url), policy.showsAtOnce(url) else {
+        guard let url = subject.url.flatMap({ URL(string: $0) }), RichTextURLPolicy.allowsImage(url), policy.showsAvatar(url) else {
             return
         }
         let request = ImageRequest(url: url, targetWidth: Double(size) * 3)

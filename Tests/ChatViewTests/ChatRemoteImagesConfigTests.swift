@@ -95,4 +95,35 @@ final class ChatRemoteImagesConfigTests: XCTestCase {
         XCTAssertEqual(ChatPicturePolicy(remoteImages: .onClick) { _ in true }.mode(for: local), .onClick)
         XCTAssertEqual(ChatPicturePolicy(remoteImages: .never) { _ in true }.mode(for: local), .never)
     }
+
+    // Avatars have a setting of their own.
+
+    func testAvatarsLoadByDefaultAndAnUnknownValueMeansNever() {
+        XCTAssertEqual(config([:]).remoteAvatars, .automatic)
+        XCTAssertEqual(ChatConfiguration().remoteAvatars, .automatic)
+        XCTAssertEqual(config(["remoteAvatars": "automatic"]).remoteAvatars, .automatic)
+        XCTAssertEqual(config(["remoteAvatars": "never"]).remoteAvatars, .never)
+        XCTAssertEqual(config(["remoteImages": "never"]).remoteAvatars, .automatic, "the two settings do not follow each other")
+
+        let logger = RemoteImagesLogger()
+        XCTAssertEqual(config(["remoteAvatars": "on-click"], logger: logger).remoteAvatars, .never, "there is nothing to click")
+        XCTAssertEqual(config(["remoteAvatars": false], logger: logger).remoteAvatars, .never)
+        XCTAssertEqual(logger.messages.count, 2)
+        XCTAssertTrue(logger.messages.allSatisfy { $0.0.contains("remoteAvatars") && $0.1 == .warning })
+    }
+
+    @MainActor
+    func testAnAvatarDoesNotFollowTheRuleForThePicturesOfAMessage() {
+        let uncached = URL(string: "https://example.test/avatar-\(UUID().uuidString).png")!
+        for setting in [ChatConfiguration.RemoteImages.automatic, .onClick, .never] {
+            XCTAssertTrue(ChatPicturePolicy(remoteImages: setting).showsAvatar(uncached))
+            XCTAssertFalse(ChatPicturePolicy(remoteImages: setting, remoteAvatars: .never).showsAvatar(uncached))
+            XCTAssertTrue(ChatPicturePolicy(remoteImages: setting, remoteAvatars: .never).showsAvatar(data), "a data: picture always shows")
+        }
+        XCTAssertTrue(ChatPicturePolicy(remoteImages: .never).showsAvatar(local))
+        XCTAssertFalse(ChatPicturePolicy(remoteAvatars: .never).showsAvatar(local))
+        XCTAssertFalse(ChatPicturePolicy { _ in false }.showsAvatar(local), "a host's refusal of a file holds for an avatar too")
+        XCTAssertTrue(ChatPicturePolicy { _ in false }.showsAvatar(uncached), "the host is asked about files only")
+        XCTAssertNotEqual(ChatPicturePolicy(), ChatPicturePolicy(remoteAvatars: .never))
+    }
 }

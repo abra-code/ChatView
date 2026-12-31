@@ -108,7 +108,7 @@ document.body.append(new ChatView(chatConfiguration(), { contentSource: content 
 
 ## Pictures
 
-Pictures are fetched as soon as a message is drawn. An address can carry data out to its server, so with a model or with people you do not know set `remoteImages` to `"on-click"` or `"never"`. The text of a message never becomes HTML.
+Pictures are fetched as soon as a message is drawn. An address can carry data out to its server, so with a model or with people you do not know set `remoteImages` to `"on-click"` or `"never"`. An avatar does not follow that setting: it is loaded unless `remoteAvatars` is `"never"`. The text of a message never becomes HTML.
 
 ## Colors and sizes
 

@@ -234,7 +234,7 @@ test("every setting has its default", () => {
         features: { reactions: false, editing: false, deletion: false, replies: false },
         inputEnabled: true, placeholder: "Message", submitOn: "return",
         surfaces: { toolCalls: "inline", thoughts: "collapsed", plan: "panel", diffs: "inline" },
-        remoteImages: "automatic", readOnly: false, showFindBar: true, initialContent: undefined,
+        remoteImages: "automatic", remoteAvatars: "automatic", readOnly: false, showFindBar: true, initialContent: undefined,
     });
     assert.deepEqual(logged, []);
 });

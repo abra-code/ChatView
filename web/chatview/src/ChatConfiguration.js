@@ -17,7 +17,7 @@ const DEFAULT_ROLES = {
 
 /**
  * The settings in `properties`, each with its default. As in Swift, a value of the wrong type or
- * an unknown one counts as absent, without a warning; `remoteImages` is the exception.
+ * an unknown one counts as absent, without a warning; `remoteImages` and `remoteAvatars` are the exceptions.
  */
 export function chatConfiguration(properties, logger) {
     const appearance = section(properties, "appearance");
@@ -44,6 +44,7 @@ export function chatConfiguration(properties, logger) {
         submitOn: choice(input, "submitOn", SUBMIT_POLICIES, "return"),
         surfaces: surfaceModes(section(properties, "surfaces"), logger),
         remoteImages: remoteImages(ownValue(properties, "remoteImages"), logger),
+        remoteAvatars: remoteAvatars(ownValue(properties, "remoteAvatars"), logger),
         readOnly: flag(properties, "readOnly", false),
         showFindBar: flag(properties, "showFindBar", true),
         // A transcript for previews and tests, as it is written; the store reads it once.
@@ -77,6 +78,15 @@ function remoteImages(value, logger) {
     const shown = typeof value === "string" ? value : JSON.stringify(value);
     logger.log(`Chat remoteImages '${shown}' is not automatic, on-click or never; using on-click`, "warning");
     return "on-click";
+}
+
+// An avatar is not what a message says, and it has nothing to click, so it has a setting of its own: automatic or never.
+function remoteAvatars(value, logger) {
+    if (value === undefined || value === "automatic") return "automatic";
+    if (value === "never") return "never";
+    const shown = typeof value === "string" ? value : JSON.stringify(value);
+    logger.log(`Chat remoteAvatars '${shown}' is not automatic or never; using never`, "warning");
+    return "never";
 }
 
 // A message has one of these four roles, so a style for another name could never be used.

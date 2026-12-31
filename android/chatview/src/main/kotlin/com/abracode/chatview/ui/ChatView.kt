@@ -98,7 +98,7 @@ internal val ELLIPSIS = String(Character.toChars(0x2026))
  * With [enabled] false nothing can be pressed or written, and no link opens; one can still scroll and select.
  *
  * [allowsLocalImage] is asked before a picture from a local file is shown, wherever the conversation names one. Without it
- * none is refused. Either way such a picture loads when the configuration's `remoteImages` says so.
+ * none is refused. Either way such a picture loads when the configuration's `remoteImages` says so, an avatar when `remoteAvatars` does.
  * It gets `content:` addresses of picture messages too. Pass the same function each time, such as a remembered one.
  *
  * [allowsLocalAudio] is asked, at each tap, before the local file (`file:`, `content:`) of a voice message is played. Without it
@@ -122,7 +122,7 @@ fun ChatView(
     allowsLocalAudio: ((url: String) -> Boolean)? = null,
 ) = CompositionLocalProvider(
     LocalChatEnabled provides enabled,
-    LocalChatPictures provides ChatPicturePolicy(configuration.remoteImages, allowsLocalImage),
+    LocalChatPictures provides ChatPicturePolicy(configuration.remoteImages, configuration.remoteAvatars, allowsLocalImage),
     LocalChatDates provides rememberChatDates(),
     LocalChatAudio provides rememberChatAudio(allowsLocalAudio),
 ) {
