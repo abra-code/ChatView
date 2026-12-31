@@ -42,7 +42,7 @@ const configuration = { ...chatConfiguration({ input: { placeholder: "Ask anythi
 
 ## The host
 
-Each of the four members may be left out, or be null. One of another kind is refused with a `TypeError`.
+Each of the five members may be left out, or be null. One of another kind is refused with a `TypeError`.
 
 | Member | What it is | Without it |
 |---|---|---|
@@ -50,6 +50,7 @@ Each of the four members may be left out, or be null. One of another kind is ref
 | `contentSource` | What the chat shows and is connected to: a `ChatContent`, or an object of your own | The chat stays empty |
 | `hostEvents` | A function that gets each event, `{ event, json? }` | Nothing is told |
 | `allowsLink` | A function that gets an address and returns true when it may be opened. It is asked when the link is drawn | http, https, mailto and tel open. No other scheme ever does |
+| `remoteImageRule` | A function that gets the address of a picture from the web and returns `"automatic"`, `"on-click"` or `"never"` for it, or nothing. It is asked when the picture is drawn, for a picture in Markdown and for one that is a message; not for an avatar | Every picture follows `remoteImages` |
 
 ### Content
 
@@ -108,7 +109,7 @@ document.body.append(new ChatView(chatConfiguration(), { contentSource: content 
 
 ## Pictures
 
-Pictures are fetched as soon as a message is drawn. An address can carry data out to its server, so with a model or with people you do not know set `remoteImages` to `"on-click"` or `"never"`. An avatar does not follow that setting: it is loaded unless `remoteAvatars` is `"never"`. The text of a message never becomes HTML.
+Pictures are fetched as soon as a message is drawn. An address can carry data out to its server, so with a model or with people you do not know set `remoteImages` to `"on-click"` or `"never"`. A host can answer for single pictures with `remoteImageRule`, so that the pictures of a server it knows load at once where the others wait for a click; an answer that is none of the three names, or a rule that throws, holds the picture for a click, or does not load it where `remoteImages` is `"never"`. An avatar does not follow that setting: it is loaded unless `remoteAvatars` is `"never"`. The text of a message never becomes HTML.
 
 ## Colors and sizes
 

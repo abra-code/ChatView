@@ -186,7 +186,7 @@ test("a content source that fails stops nothing else, and its message is not sho
 });
 
 test("a member of the host that is null is left out, and one of another kind is refused at once", async () => {
-    const chat = new ChatView(chatConfiguration({}, makeLogger()), { logger: null, contentSource: null, hostEvents: null, allowsLink: null });
+    const chat = new ChatView(chatConfiguration({}, makeLogger()), { logger: null, contentSource: null, hostEvents: null, allowsLink: null, remoteImageRule: null });
     document.body.append(chat.node);
     chat.node.chatPlaced();
     await delivered();
@@ -198,7 +198,7 @@ test("a member of the host that is null is left out, and one of another kind is 
     } finally {
         Object.assign(console, { warn, debug });
     }
-    const wrong = { logger: () => {}, contentSource: "local", hostEvents: { send() {} }, allowsLink: true };
+    const wrong = { logger: () => {}, contentSource: "local", hostEvents: { send() {} }, allowsLink: true, remoteImageRule: "automatic" };
     for (const [name, value] of Object.entries(wrong)) {
         assert.throws(() => new ChatView(chatConfiguration({}, makeLogger()), { [name]: value }), (error) => error instanceof TypeError && error.message.includes(name), name);
     }
@@ -267,6 +267,20 @@ test("the host decides about links, and may give a file", async () => {
     attach.click();
     assert.deepEqual(chat.events, [{ event: "attach" }]);
     assert.equal((await placed({ values })).all(".cv-attach").filter(({ hidden }) => !hidden).length, 0);
+});
+
+test("the host's remoteImageRule reaches the pictures of both alignments, and one that throws loads nothing", async () => {
+    const picture = { type: "image", id: "i", role: "agent", image: { url: "https://known.example/b.png", alt: "x" } };
+    const values = { content: transcript(message("a", "![x](https://known.example/a.png)"), picture) };
+    const loaded = async (settings, remoteImageRule) => {
+        page = installChatPage();
+        const chat = await placed({ settings, values, remoteImageRule });
+        return [page.images().length, chat.all(".rt-image-held").length];
+    };
+    for (const alignment of ["single", "dual"]) {
+        assert.deepEqual(await loaded({ appearance: { alignment }, remoteImages: "on-click" }, () => "automatic"), [2, 0], alignment);
+        assert.deepEqual(await loaded({ appearance: { alignment } }, () => { throw new Error("secret text"); }), [0, 2], alignment);
+    }
 });
 
 test("a search of the host is shown, before the chat is in the page and after", async () => {

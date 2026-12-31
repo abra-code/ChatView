@@ -68,10 +68,13 @@ extension ChatPicturePolicy {
 
     /// Whether an avatar's picture shows. `remoteImages` is not asked: an avatar has no placeholder to click. A file
     /// shows where avatars load and the host does not refuse it. Under `never` a picture from the web still shows from
-    /// the cache, which sends nothing; a file does not, as for the pictures of a message.
+    /// the cache, which sends nothing; a file does not, as for the pictures of a message. A file that RichText counts
+    /// as remote (on Windows, one on another computer) is never an avatar: opening it signs the user in to that
+    /// computer, and there is no click to ask with.
     @MainActor
     public func showsAvatar(_ url: URL) -> Bool {
         if Self.namesFile(url) {
+            guard !RichTextURLPolicy.isRemoteImage(url) else { return false }
             return remoteAvatars == .automatic && allowsLocalImage?(url) != false
         }
         guard RichTextURLPolicy.isRemoteImage(url) else { return true }

@@ -187,6 +187,31 @@ test("an image in a message follows remoteImages, and one in a file of the compu
     }
 });
 
+test("the host's remoteImageRule answers for single pictures, and is not asked about a file", async () => {
+    const asked = [];
+    const remoteImageRule = (address) => {
+        asked.push(address);
+        if (address.startsWith("https://known.example/")) return "automatic";
+        if (address.startsWith("https://refused.example/")) return "never";
+        if (address.startsWith("https://odd.example/")) return "always";
+        return undefined;
+    };
+    const chat = await placed({ remoteImages: "on-click" }, { remoteImageRule });
+    chat.load(message("a", "![x](https://known.example/a.png) ![y](https://other.example/b.png) ![z](https://refused.example/c.png) ![o](https://odd.example/d.png) ![f](file://server/share/e.png)"),
+        { ...image("https://known.example/f.png"), id: "i1" }, { ...image("https://other.example/g.png"), id: "i2" });
+    assert.deepEqual(page.images().map(({ src }) => src), ["https://known.example/a.png", "https://known.example/f.png"]);
+    assert.ok(asked.every((address) => address.startsWith("https://")), asked.join(" "));
+    // The refused one has nothing to click; the other, the odd one and the second picture message wait for a click.
+    assert.equal(chat.list.querySelectorAll("button").length, 3);
+    page = installChatPage();
+
+    const never = await placed({ remoteImages: "never" }, { remoteImageRule: () => "always" });
+    never.load(message("a", "![x](https://known.example/a.png)"));
+    assert.equal(page.images().length, 0, "an answer that is no name does not loosen never");
+    assert.equal(never.list.querySelectorAll("button").length, 0);
+    page = installChatPage();
+});
+
 test("the picture of the local transport waits for a click too", async () => {
     const chat = await placed();
     chat.store.attach(new LocalChatTransport({ logger: chat.logger, settings: { chunkMs: 0 } }));

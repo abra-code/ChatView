@@ -34,13 +34,28 @@ export function remoteImagesMode(mode) {
  * A makeImage callback for renderDocument. Options: remoteImages (a RichTextRemoteImages value), localImages (called
  * with the address of each file: image, it returns the value for that one; without it they load at once), onChange
  * (called after an image loads, fails, or is released by a click, since the layout of the document changed).
- * A localImages that throws, or returns no RichTextRemoteImages value, counts as onClick.
+ * A localImages that throws, or returns no RichTextRemoteImages value, counts as onClick. remoteImageRule (called with
+ * the address of each remote image) answers for that one in the place of remoteImages; undefined or null leaves the
+ * image to remoteImages. One that throws, or returns something else, cannot loosen the setting: the image is held for a
+ * click, or not loaded where remoteImages is "never".
  */
 export function createImageMaker(options = {}) {
     const mode = remoteImagesMode(options.remoteImages);
     const localImages = typeof options.localImages === "function" ? options.localImages : null;
+    const remoteImageRule = typeof options.remoteImageRule === "function" ? options.remoteImageRule : null;
+    const held = mode === RichTextRemoteImages.never ? mode : RichTextRemoteImages.onClick;
+    const remoteModeOf = (href) => {
+        if (remoteImageRule === null) return mode;
+        try {
+            const answer = remoteImageRule(href);
+            if (answer === undefined || answer === null) return mode;
+            return Object.values(RichTextRemoteImages).includes(answer) ? answer : held;
+        } catch {
+            return held;
+        }
+    };
     const modeOf = (href) => {
-        if (isRemoteImage(href)) return mode;
+        if (isRemoteImage(href)) return remoteModeOf(href);
         if (localImages === null || !isLocalImage(href)) return RichTextRemoteImages.automatic;
         try {
             return remoteImagesMode(localImages(href) ?? RichTextRemoteImages.onClick);

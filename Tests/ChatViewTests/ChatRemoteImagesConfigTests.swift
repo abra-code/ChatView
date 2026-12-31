@@ -148,4 +148,16 @@ final class ChatRemoteImagesConfigTests: XCTestCase {
         XCTAssertTrue(ChatPicturePolicy { _ in false }.showsAvatar(uncached), "the host is asked about files only")
         XCTAssertNotEqual(ChatPicturePolicy(), ChatPicturePolicy(remoteAvatars: .never))
     }
+
+    @MainActor
+    func testAFileOnAnotherComputerIsNeverAnAvatar() {
+        // Only Windows counts such a file as remote; elsewhere the address names a local path.
+        let shared = URL(string: "file://server/share/avatar.png")!
+        if RichTextURLPolicy.isRemoteImage(shared) {
+            XCTAssertFalse(ChatPicturePolicy().showsAvatar(shared))
+            XCTAssertFalse(ChatPicturePolicy { _ in true }.showsAvatar(shared), "the host's yes for a file does not change it")
+        } else {
+            XCTAssertTrue(ChatPicturePolicy().showsAvatar(shared))
+        }
+    }
 }

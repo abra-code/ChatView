@@ -36,15 +36,27 @@ export class ChatRows {
     #messageImage;
     #picture;
 
-    /** `ctx` is what the parts of a chat share: `{ logger, allowsLink, enabled, sizeClass }` (ChatLink.js, ChatEnabled.js, ChatSizeClass.js). */
+    /**
+     * `ctx` is what the parts of a chat share: `{ logger, allowsLink, enabled, sizeClass }` (ChatLink.js, ChatEnabled.js,
+     * ChatSizeClass.js), and the host's `remoteImageRule` where it gave one.
+     */
     constructor(configuration, ctx) {
         this.#configuration = configuration;
         this.#ctx = { ...ctx, logger: onceLogger(ctx.logger) };
         const mode = configuration.remoteImages;
         // One maker for all rows, so that a picture the reader has loaded stays when its message is drawn again.
-        this.#messageImage = createImageMaker({ remoteImages: REMOTE_IMAGES[mode] });
-        // A picture of its own is sent by the other side, without the user having asked for it: never before a click.
-        this.#picture = createImageMaker({ remoteImages: mode === "never" ? RichTextRemoteImages.never : RichTextRemoteImages.onClick });
+        // The host's answer for single pictures, in the names of the configuration. One that is none of the three goes on
+        // as it is: the maker then holds the picture for a click, or does not load it under "never".
+        const rule = typeof ctx.remoteImageRule === "function" ? ctx.remoteImageRule : null;
+        const remoteImageRule = rule === null ? undefined : (address) => {
+            const answer = rule(address);
+            if (answer === undefined || answer === null) return undefined;
+            return Object.hasOwn(REMOTE_IMAGES, answer) ? REMOTE_IMAGES[answer] : answer;
+        };
+        this.#messageImage = createImageMaker({ remoteImages: REMOTE_IMAGES[mode], remoteImageRule });
+        // A picture of its own is sent by the other side, without the user having asked for it: never before a click,
+        // unless the host answers for it.
+        this.#picture = createImageMaker({ remoteImages: mode === "never" ? RichTextRemoteImages.never : RichTextRemoteImages.onClick, remoteImageRule });
     }
 
     row(item) {

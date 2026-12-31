@@ -71,16 +71,19 @@ export class ChatView {
      *   contentSource  what the chat shows and is connected to: a ChatContent, or an object with some of its `observe` functions
      *   hostEvents     called with each event of ChatHostEvents.js, { event, json? }
      *   allowsLink     whether an address may be opened: called with it, and only true allows it
+     *   remoteImageRule  the answer for single pictures from the web, in the place of the configuration's `remoteImages`:
+     *                  called with the address, it returns "automatic", "on-click" or "never", or nothing to leave the
+     *                  picture to the setting. Avatars do not ask it
      */
     constructor(configuration = chatConfiguration(), host = {}) {
         if (!configuration?.surfaces?.toolCalls) throw new TypeError("ChatView: the configuration has to come from chatConfiguration()");
-        const { logger, contentSource, hostEvents, allowsLink } = readHost(host);
+        const { logger, contentSource, hostEvents, allowsLink, remoteImageRule } = readHost(host);
         this.#logger = logger;
         this.#source = contentSource;
         this.#store = new ChatStore({ configuration, logger, onHostEvent: hostEvents });
         this.node = makeNode(() => this.#placed(), () => this.#removed());
         this.#sizeClass = new ChatSizeClass(this.node);
-        this.#build({ logger, allowsLink, enabled: this.#enabled, sizeClass: this.#sizeClass });
+        this.#build({ logger, allowsLink, remoteImageRule, enabled: this.#enabled, sizeClass: this.#sizeClass });
     }
 
     /** Whether the chat can be used. Without it one can still scroll and select. */
@@ -214,14 +217,16 @@ export class ChatView {
 // The members of the host, each with its default. null is as left out. One of another kind is refused now: it would fail only at
 // the first event, link or log, and far from the line that gave it.
 function readHost(host) {
-    const { logger, contentSource, hostEvents, allowsLink } = host ?? {};
+    const { logger, contentSource, hostEvents, allowsLink, remoteImageRule } = host ?? {};
     const refuse = (text) => { throw new TypeError(`ChatView: ${text}`); };
     if (logger != null && typeof logger.log !== "function") refuse("the logger of the host needs a function log(message, level)");
     if (contentSource != null && typeof contentSource !== "object") refuse("contentSource is a ChatContent, or an object with observe functions");
     if (hostEvents != null && typeof hostEvents !== "function") refuse("hostEvents is a function, which gets each event");
     if (allowsLink != null && typeof allowsLink !== "function") refuse("allowsLink is a function, which gets an address");
+    if (remoteImageRule != null && typeof remoteImageRule !== "function") refuse("remoteImageRule is a function, which gets the address of a picture");
     return {
         logger: logger ?? new ConsoleChatLogger(), contentSource: contentSource ?? {}, hostEvents: hostEvents ?? undefined, allowsLink: allowsLink ?? undefined,
+        remoteImageRule: remoteImageRule ?? undefined,
     };
 }
 

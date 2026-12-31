@@ -50,13 +50,13 @@ export function installChatPage(size) {
 }
 
 /** What the parts of a chat share. */
-export function makeContext({ logger = makeLogger(), isCompact = false, allowsLink } = {}) {
-    return { logger, allowsLink, enabled: new ChatEnabled(), sizeClass: { isCompact } };
+export function makeContext({ logger = makeLogger(), isCompact = false, allowsLink, remoteImageRule } = {}) {
+    return { logger, allowsLink, remoteImageRule, enabled: new ChatEnabled(), sizeClass: { isCompact } };
 }
 
 /** A transcript in the page, on a store with a transport that has these capabilities, or with none for `isConfigured` false. */
 export async function openTranscript({
-    properties, capabilities = [], isConfigured = true, attachEnabled, isCompact, allowsLink, items = [], participants,
+    properties, capabilities = [], isConfigured = true, attachEnabled, isCompact, allowsLink, remoteImageRule, items = [], participants,
 } = {}) {
     const chat = make({ properties, attachEnabled });
     chat.store.channels.start(); // so that it takes what the host gives
@@ -66,7 +66,7 @@ export async function openTranscript({
         chat.store.attach(chat.transport);
     };
     if (isConfigured) chat.connect(...capabilities);
-    chat.ctx = makeContext({ logger: chat.logger, isCompact, allowsLink });
+    chat.ctx = makeContext({ logger: chat.logger, isCompact, allowsLink, remoteImageRule });
     chat.view = new ChatTranscriptView(chat.store, chat.ctx);
     chat.root = document.body.appendChild(chat.ctx.enabled.node);
     chat.root.append(chat.view.node);
