@@ -152,8 +152,21 @@ test("a sign of waiting comes after two seconds, stays the last row, and goes wi
 
 const pictures = ({ list }) => list.querySelectorAll("img").map((node) => node.src);
 
-test("no picture is asked for before the reader's click", async () => {
-    for (const remoteImages of [undefined, "automatic", "on-click", "nonsense"]) {
+test("a picture sent as a message is asked for at once under automatic, as one in a message's text", async () => {
+    for (const remoteImages of [undefined, "automatic"]) {
+        const chat = await placed({ remoteImages });
+        chat.load(image("https://pictures.example/a.png?who=me", { pixelWidth: 480, pixelHeight: 320 }));
+        assert.equal(chat.list.querySelectorAll("button").length, 0, String(remoteImages));
+        const [picture] = page.images();
+        assert.deepEqual([picture.src, picture.getAttribute("referrerpolicy")], ["https://pictures.example/a.png?who=me", "no-referrer"]);
+        picture.fire("load");
+        assert.equal(pictures(chat).length, 1);
+        page = installChatPage();
+    }
+});
+
+test("under on-click no picture is asked for before the reader's click", async () => {
+    for (const remoteImages of ["on-click", "nonsense"]) {
         const chat = await placed({ remoteImages });
         chat.load(image("https://pictures.example/a.png?who=me", { pixelWidth: 480, pixelHeight: 320 }));
         assert.deepEqual(page.images().length, 0, String(remoteImages));
@@ -212,8 +225,8 @@ test("the host's remoteImageRule answers for single pictures, and is not asked a
     page = installChatPage();
 });
 
-test("the picture of the local transport waits for a click too", async () => {
-    const chat = await placed();
+test("the picture of the local transport waits for a click under on-click", async () => {
+    const chat = await placed({ remoteImages: "on-click" });
     chat.store.attach(new LocalChatTransport({ logger: chat.logger, settings: { chunkMs: 0 } }));
     chat.store.send("an image please");
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -223,7 +236,7 @@ test("the picture of the local transport waits for a click too", async () => {
 });
 
 test("a picture stays as it is when something else about it changes", async () => {
-    const chat = await placed({}, { capabilities: ["reactions"] });
+    const chat = await placed({ remoteImages: "on-click" }, { capabilities: ["reactions"] });
     const url = "https://pictures.example/a.png";
     chat.load(image(url));
     chat.list.querySelectorAll("button")[0].fire("click");

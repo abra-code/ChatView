@@ -54,9 +54,9 @@ export class ChatRows {
             return Object.hasOwn(REMOTE_IMAGES, answer) ? REMOTE_IMAGES[answer] : answer;
         };
         this.#messageImage = createImageMaker({ remoteImages: REMOTE_IMAGES[mode], remoteImageRule });
-        // A picture of its own is sent by the other side, without the user having asked for it: never before a click,
-        // unless the host answers for it.
-        this.#picture = createImageMaker({ remoteImages: mode === "never" ? RichTextRemoteImages.never : RichTextRemoteImages.onClick, remoteImageRule });
+        // A picture sent as a message follows the same setting as a picture in a message's text, as on the other
+        // platforms; a maker of its own, since the two are loaded and remembered apart.
+        this.#picture = createImageMaker({ remoteImages: REMOTE_IMAGES[mode], remoteImageRule });
     }
 
     row(item) {

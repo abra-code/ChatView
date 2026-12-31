@@ -301,7 +301,7 @@ test("a picture stands on its side", async () => {
     const chat = await shown([{ type: "image", id: "i", role: "local", image: { url: "https://a.example/p.png", alt: "A cat" } }]);
     assert.ok(has(chat.rows()[0], "cv-own"));
     assert.match(chat.texts()[0], /A cat/);
-    assert.equal(chat.list.querySelectorAll("img").length, 0, "and waits for a click");
+    assert.equal(chat.list.querySelectorAll("img").length, 0, "and is not in the row before it has loaded");
 });
 
 // MARK: - Files and captions
