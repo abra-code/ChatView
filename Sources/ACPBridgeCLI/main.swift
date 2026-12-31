@@ -124,20 +124,23 @@ and do not expose the listener outside a private network without TLS in front of
 
 // SIGINT/SIGTERM are handled through GCD sources so the default terminating disposition never
 // fires: the agent subprocess must be torn down through the escalation path, not orphaned.
-let signalQueue = DispatchQueue(label: "com.abracode.chatview.acp-bridge.signal")
-var sources: [DispatchSourceSignal] = []
-for number in [SIGINT, SIGTERM] {
-    signal(number, SIG_IGN)
-    let source = DispatchSource.makeSignalSource(signal: number, queue: signalQueue)
-    source.setEventHandler {
-        FileHandle.standardError.write(Data("\nchatview-acp-bridge: stopping\n".utf8))
-        bridge.stop()
-        exit(0)
+// A function, as the handler runs on the queue and what is declared at the top level here belongs to the main actor.
+private func stopOnSignals(_ bridge: ACPBridge) -> [DispatchSourceSignal] {
+    let queue = DispatchQueue(label: "com.abracode.chatview.acp-bridge.signal")
+    return [SIGINT, SIGTERM].map { number in
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
+        source.setEventHandler { @Sendable in
+            FileHandle.standardError.write(Data("\nchatview-acp-bridge: stopping\n".utf8))
+            bridge.stop()
+            exit(0)
+        }
+        source.resume()
+        return source
     }
-    source.resume()
-    sources.append(source)
 }
 
+private let signalSources = stopOnSignals(bridge)
 dispatchMain()
 
 #else
