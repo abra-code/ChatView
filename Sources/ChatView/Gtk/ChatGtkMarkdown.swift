@@ -117,8 +117,8 @@ extension RichTextGtkView {
                        pictures: ChatPicturePolicy,
                        allowsLink: @escaping @MainActor (URL) -> Bool) -> RichTextGtkView {
         let made = RichTextGtkView(document: document, theme: theme, remoteImages: pictures.remoteImages.richText,
-                                   remoteImageRule: { pictures.remoteMode(for: $0) },
-                                   localImages: { pictures.mode(for: $0) })
+                                   localImages: { pictures.mode(for: $0) },
+                                   remoteImageRule: { pictures.remoteMode(for: $0) })
         let open = made.openLink
         made.openLink = { url, view in
             if allowsLink(url) {
