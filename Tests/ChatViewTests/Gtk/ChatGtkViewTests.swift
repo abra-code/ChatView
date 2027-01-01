@@ -282,6 +282,24 @@ final class ChatGtkViewTests: XCTestCase {
         XCTAssertEqual(asked, ["https://example.com/x"])
     }
 
+    func testTheHostOpensAnAllowedLinkWhenItSaysHow() throws {
+        let host = Host()
+        host.transcript = try json([message("a", "[a link](https://example.com/x)")])
+        let view = view(host)
+        var allowed = false
+        var opened: [String] = []
+        view.allowsLink = { _ in allowed }
+        view.openLink = { opened.append($0.absoluteString) }
+        _ = present(view)
+        let card = try XCTUnwrap(view.transcript.rows[0].card)
+        let body = try XCTUnwrap(card.body)
+        body.openLink(URL(string: "https://example.com/refused")!, body)
+        XCTAssertEqual(opened, [], "a link that may not open does not reach the host")
+        allowed = true
+        body.openLink(URL(string: "https://example.com/x")!, body)
+        XCTAssertEqual(opened, ["https://example.com/x"])
+    }
+
     func testWhatAScreenReaderIsTold() throws {
         let transcript = ChatGtkTranscript(look: ChatGtkRowLook(configuration(["appearance": ["showRoleLabels": true]])))
         g_object_ref_sink(UnsafeMutableRawPointer(transcript.widget))

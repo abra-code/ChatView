@@ -57,6 +57,14 @@ public final class ChatGtkView {
         set { transcript.allowsLink = newValue }
     }
 
+    /// Opens a clicked link that `allowsLink` let pass, in the place of the system's handler for the address
+    /// (GtkUriLauncher), which is the way without it. For a host that starts the app for a link itself, for example
+    /// with an environment of its choice.
+    public var openLink: (@MainActor (URL) -> Void)? {
+        get { transcript.openLink }
+        set { transcript.openLink = newValue }
+    }
+
     /// Whether a picture from a local file may be shown. Without it none is refused. Either way such a picture loads when the
     /// configuration's `remoteImages` says so, an avatar when `remoteAvatars` does. Set it before there is a conversation: it is not asked again for what is shown.
     public var allowsLocalImage: (@MainActor (URL) -> Bool)? {

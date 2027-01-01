@@ -49,6 +49,7 @@ final class ChatGtkTranscript {
     }
 
     var allowsLink: @MainActor (URL) -> Bool = { _ in true }
+    var openLink: (@MainActor (URL) -> Void)?
     var allowsLocalImage: (@MainActor (URL) -> Bool)?
     var remoteImageRule: (@MainActor (URL) -> ChatConfiguration.RemoteImages?)?
 
@@ -440,8 +441,13 @@ final class ChatGtkTranscript {
                 look.pictures.remoteImageRule = { [weak self] url in
                     self?.remoteImageRule?(url)
                 }
+                // Whether RichText opens the link its own way: not one that may not open, and not one that the host's
+                // openLink has opened.
                 row = ChatGtkRow(entry, look: look) { [weak self] url in
-                    self?.allowsLink(url) ?? false
+                    guard let self, self.allowsLink(url) else { return false }
+                    guard let openLink = self.openLink else { return true }
+                    openLink(url)
+                    return false
                 }
                 row.toolCard?.onToggle = { [weak self] in self?.onViewChanged() }
                 row.toolCard?.setRequest(requests[item.id] ?? .init())
