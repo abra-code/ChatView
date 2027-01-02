@@ -274,14 +274,20 @@ public struct ChatView: View {
                     // Scroll-invariant space the row diagnostics record their frames in (a name
                     // registration only; no layout effect when diagnostics are off).
                     .coordinateSpace(name: ChatViewDiagnostics.transcriptSpace)
-                    // Hands the backing scroll view to the scroller (invisible, no layout effect). On the
+                    #if os(macOS)
+                    // Hands the backing NSScrollView to the scroller (invisible, no layout effect). On the
                     // vstack rather than in it, so a lazy row scrolling off screen can never take the
                     // reference with it.
-                    .background(transcriptScrollViewFinder)
+                    .background(ChatScrollViewFinder(scroller: scroller))
+                    #endif
                     // The pin's geometry (see transcriptMetrics). On the vstack for the same reason:
                     // a lazy row, the bottom sentinel included, stops reporting once off screen.
                     .background(transcriptMetrics(viewport: viewport))
                 }
+                #if !os(macOS)
+                // Behind the scroll view, never inside it: see ChatScrollViewFinder.
+                .background(ChatScrollViewFinder(scroller: scroller))
+                #endif
                 .trackScrolledToBottom { distanceFromBottom, contentHeight, containerHeight in
                     updatePin(distanceFromBottom: distanceFromBottom,
                               contentHeight: contentHeight,
@@ -383,6 +389,11 @@ public struct ChatView: View {
                     // stale heights net a bogus scroll-up and unpin), and start the new one pinned at
                     // the latest entry - onAppear does not refire for an in-place content swap.
                     pinTracker.reset()
+                    #if !os(macOS)
+                    // The old conversation's overflow says nothing about this one. Unknown counts as one that may
+                    // fit: a scroll while the screen slides in waits, and the pin asks again after the layout.
+                    scroller.contentOverflow = 0
+                    #endif
                     // Unless a find is lit: a conversation opened from a filtered list lands on its
                     // first hit (scrollToFindHit, whose order relative to this handler is not defined),
                     // and pinning here would let the chaser pull the reader back to the bottom.
@@ -413,11 +424,6 @@ public struct ChatView: View {
                 .animation(.easeInOut(duration: 0.2), value: isPinnedToBottom)
             }
         }
-    }
-
-    /// Hands the transcript's backing scroll view to the scroller.
-    private var transcriptScrollViewFinder: some View {
-        ChatScrollViewFinder(scroller: scroller)
     }
 
     /// The bottom-of-content marker: the scrollTo target for "the bottom". Reports nothing - a lazy row
@@ -482,6 +488,11 @@ public struct ChatView: View {
         let decision = pinTracker.decide(isPinned: isPinnedToBottom, distanceFromBottom: distanceFromBottom,
                                          contentHeight: contentHeight, containerHeight: containerHeight,
                                          threshold: Self.bottomThreshold)
+        #if !os(macOS)
+        if containerHeight > 0 {
+            scroller.contentOverflow = contentHeight - containerHeight
+        }
+        #endif
         ChatViewDiagnostics.pinSample(decision: "\(decision)", pinned: isPinnedToBottom,
                                       distanceFromBottom: distanceFromBottom, contentHeight: contentHeight,
                                       containerHeight: containerHeight,

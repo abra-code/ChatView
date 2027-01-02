@@ -276,7 +276,9 @@ final class ChatTranscriptScroller {
     /// More than a large title is high, at any text size.
     private static let titleAllowance: CGFloat = 130
 
-    /// Inside the content of the scroll view.
+    /// By how much the content is higher than the space it is shown in, as the pin last measured it. 0 until then.
+    var contentOverflow: CGFloat = 0
+    /// Behind the scroll view.
     fileprivate weak var finder: UIView?
     private var waiting: ((_ hasWaited: Bool) -> Void)?
     private var waitsForScreen = false
@@ -287,12 +289,13 @@ final class ChatTranscriptScroller {
             waiting = scroll   // for `didMoveToWindow`
             return
         }
-        guard let transition = foldingTransition, !isClearlyTallerThanScreen else {
+        guard let transition = foldingTransition, contentOverflow <= Self.titleAllowance else {
             waiting = nil
             scroll(false)
             return
         }
-        // A chat that was just loaded may still have its old height here. After its layout the pin asks again.
+        // A chat that is clearly higher than the screen does not fit with the title folded either, so it need not wait. One
+        // that was just loaded is not measured yet and counts as 0 here; after its layout the pin asks again.
         waiting = scroll
         guard !waitsForScreen else { return }
         waitsForScreen = true
@@ -335,22 +338,16 @@ final class ChatTranscriptScroller {
         return transition
     }
 
-    /// So tall that it does not fit with the title folded either.
-    private var isClearlyTallerThanScreen: Bool {
-        guard let scrollView = finder?.enclosingScrollView else {
-            return false
-        }
-        let insets = scrollView.adjustedContentInset
-        return scrollView.contentSize.height + insets.top + insets.bottom - scrollView.bounds.height > Self.titleAllowance
-    }
-
     @discardableResult
     func scrollToBottom() -> Bool { false }
 
     func traceGeometry() -> String? { nil }
 }
 
-/// An invisible view in the background of the transcript's content, by which the scroller finds the scroll view.
+/// An invisible view behind the transcript's scroll view, by which the scroller finds the screen.
+///
+/// Not inside the content, as on macOS: a UIKit view there gives the scroll view one more layout, which reports the offset from
+/// before a scroll once more. The pin takes that for a reader who goes up, and stops to follow the chat.
 struct ChatScrollViewFinder: UIViewRepresentable {
     let scroller: ChatTranscriptScroller
 
@@ -377,10 +374,6 @@ struct ChatScrollViewFinder: UIViewRepresentable {
 }
 
 private extension UIView {
-    var enclosingScrollView: UIScrollView? {
-        sequence(first: self, next: \.superview).lazy.compactMap { $0 as? UIScrollView }.first
-    }
-
     var enclosingController: UIViewController? {
         sequence(first: self as UIResponder, next: \.next).lazy.compactMap { $0 as? UIViewController }.first
     }
