@@ -38,6 +38,27 @@ final class LocalP2PTransportTests: XCTestCase {
         }
     }
 
+    func testNewMessagesSkipTheIDsOfARestoredTranscript() async {
+        let transport = makeTransport(scenario: "people")
+        transport.reserveIDs(seen: ["srv-1", "peer-1", "srv-2", "peer-2", "peer-3"])
+        let sink = consume(transport)
+        await transport.start()
+        await settle()
+        sink.clear()
+        await transport.send(.sendMessage(text: "Hi", replyTo: nil, localID: "me-1"))
+        await settle()
+        await transport.stop()
+        var made: [String] = []
+        for event in sink.all() {
+            switch event {
+            case .messageIDConfirmed(_, let serverID): made.append(serverID)
+            case .messageReceived(let message):        made.append(message.id)
+            default:                                   break
+            }
+        }
+        XCTAssertEqual(made, ["srv-3", "peer-4"])
+    }
+
     func testGroupSeedExercisesTheFullVocabulary() async {
         let transport = makeTransport(scenario: "group")
         let sink = consume(transport)

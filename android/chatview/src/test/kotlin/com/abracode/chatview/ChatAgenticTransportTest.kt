@@ -151,6 +151,23 @@ class ChatAgenticTransportTest {
     }
 
     @Test
+    fun repliesCountOnFromARestoredTranscript() = runTest {
+        val transport = LocalChatTransport(
+            config = ChatTransportConfig(settings = buildJsonObject { put("chunkMs", 0) }),
+            logger = noopLogger(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        transport.reserveIDs(listOf("agent-2", "agent-7-tool-edit", "agent-x", "my-agent-9", "u1"))
+        transport.reserveIDs(listOf("agent-3"))
+        transport.send(ChatCommand.Prompt("a"))
+        advanceUntilIdle()
+        val begun = transport.events.drainAvailable().filterIsInstance<ChatEvent.MessageStart>().map { it.itemID }
+        transport.stop()
+        advanceUntilIdle()
+        assertEquals(listOf("agent-8"), begun)
+    }
+
+    @Test
     fun setConfigOptionRoundTrip() = runTest {
         val transport = agenticTransport(StandardTestDispatcher(testScheduler))
         transport.start()

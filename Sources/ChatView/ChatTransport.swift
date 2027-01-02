@@ -111,9 +111,8 @@ public protocol ChatTransport: AnyObject, Sendable {
     /// across item kinds. The store calls this SYNCHRONOUSLY alongside primeHistory on every
     /// restore and on a transport (re)build, before any prompt. A reused id would make the
     /// transcript's id-keyed ForEach update an existing bubble instead of appending, and the
-    /// journal's last-write-wins dedup drop the older item. openai-sse and acp override this
-    /// (both mint launch-reset per-turn ids); the local demo mints ids too but is not a
-    /// persistence path, so it keeps the default no-op.
+    /// journal's last-write-wins dedup drop the older item. Every transport here that mints
+    /// launch-reset per-turn ids overrides this.
     func reserveIDs(seen ids: [String])
 }
 
@@ -128,7 +127,7 @@ public extension ChatTransport {
     /// complete context, just a slower first turn.
     func primeHistory(_ messages: [ChatMessage], condense: PrimeCondense?) { primeHistory(messages) }
     /// Default: no-op - only a transport that mints launch-reset per-turn ids a restore could
-    /// re-alias needs to override this (openai-sse and acp do).
+    /// re-alias needs to override this.
     func reserveIDs(seen ids: [String]) {}
 }
 
@@ -311,6 +310,18 @@ final class LocalChatTransport: ChatTransport, @unchecked Sendable {
             // (a separate protocol) handles them.
             break
         }
+    }
+
+    /// The replies count on from the highest number in the transcript, in the ids of their thoughts and tools too.
+    func reserveIDs(seen ids: [String]) {
+        let highest = ids.compactMap { id -> Int? in
+            guard id.hasPrefix("agent-") else { return nil }
+            // Digits only, and few enough that counting on can never overflow.
+            let digits = id.utf8.dropFirst("agent-".count).prefix { $0 != UInt8(ascii: "-") }
+            guard (1...15).contains(digits.count), digits.allSatisfy({ (0x30...0x39).contains($0) }) else { return nil }
+            return Int(Substring(digits))
+        }.max() ?? 0
+        lock.withLock { replyCounter = max(replyCounter, highest) }
     }
 
     func stop() async {

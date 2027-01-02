@@ -30,6 +30,8 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+#elseif canImport(UIKit)
+import UIKit
 #endif
 
 #if os(macOS)
@@ -84,6 +86,9 @@ final class ChatTranscriptScroller {
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = (scrollView.scrollerStyle == .overlay)
     }
+
+    /// Runs `scroll`, with whether it had to wait. Only on iOS it may have to.
+    func whenSafe(_ scroll: @escaping (_ hasWaited: Bool) -> Void) { scroll(false) }
 
     /// The scroll view's own geometry, for the pin trace only (CHATVIEW_PIN_TRACE): document height and
     /// the clip view's origin and height. Beside the transcript stack's own numbers it shows which of the
@@ -257,19 +262,128 @@ struct ChatScrollViewFinder: NSViewRepresentable {
     }
 }
 
-#else
+#elseif canImport(UIKit)
 
-/// Non-macOS stub: the crash is an AppKit display-cycle exception, and UIKit's ScrollView hosting has
-/// no equivalent path, so every platform but macOS keeps using ScrollViewProxy.
+/// Knows when the transcript may be scrolled. The scrolling itself goes through ScrollViewProxy here: the crash above is
+/// AppKit's, and there is no scroller that takes width.
+///
+/// iOS freezes when a scroll view moves from its top while its screen is still sliding in, if the content fits under the
+/// small title and not under the large one. The offset folds the title, so the content fits and the offset goes back, so the
+/// title unfolds, and all of that is one layout pass which never ends. A bare ScrollView with a `scrollTo` in `onAppear`
+/// does it, and so does setting the offset of the UIScrollView. Once the screen has arrived, the same scroll is harmless.
 @MainActor
 final class ChatTranscriptScroller {
+    /// More than a large title is high, at any text size.
+    private static let titleAllowance: CGFloat = 130
+
+    /// Inside the content of the scroll view.
+    fileprivate weak var finder: UIView?
+    private var waiting: ((_ hasWaited: Bool) -> Void)?
+    private var waitsForScreen = false
+
+    /// Runs `scroll` now, or once it is safe, with whether it had to wait. Only the last one that waits runs.
+    func whenSafe(_ scroll: @escaping (_ hasWaited: Bool) -> Void) {
+        guard let finder, finder.window != nil || finder.enclosingController != nil else {
+            waiting = scroll   // for `didMoveToWindow`
+            return
+        }
+        guard let transition = foldingTransition, !isClearlyTallerThanScreen else {
+            waiting = nil
+            scroll(false)
+            return
+        }
+        // A chat that was just loaded may still have its old height here. After its layout the pin asks again.
+        waiting = scroll
+        guard !waitsForScreen else { return }
+        waitsForScreen = true
+        let isQueued = transition.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.waitsForScreen = false
+            self?.runWaiting()
+        }
+        // A coordinator that does not take it never calls back. The scroll must not wait forever then.
+        if !isQueued {
+            waitsForScreen = false
+            runWaiting()
+        }
+    }
+
+    fileprivate func finderDidMoveToWindow() {
+        Task { @MainActor [weak self] in   // after the layout
+            guard let self, let scroll = self.waiting else { return }
+            self.whenSafe { _ in scroll(true) }
+        }
+    }
+
+    private func runWaiting() {
+        let scroll = waiting
+        waiting = nil
+        scroll?(true)
+    }
+
+    /// The screen's way in or out, when it has a title that folds.
+    private var foldingTransition: (any UIViewControllerTransitionCoordinator)? {
+        guard let screen = finder?.enclosingController, let transition = screen.transitionCoordinator,
+              let navigation = screen.navigationController, navigation.navigationBar.prefersLargeTitles else {
+            return nil
+        }
+        // The title of this screen, not of the one on top: a screen with an inline title that is swiped away or covered
+        // scrolls when it did before.
+        let page = sequence(first: screen, next: \.parent).first { $0.parent === navigation } ?? navigation.topViewController
+        guard page?.navigationItem.largeTitleDisplayMode != .never else {
+            return nil
+        }
+        return transition
+    }
+
+    /// So tall that it does not fit with the title folded either.
+    private var isClearlyTallerThanScreen: Bool {
+        guard let scrollView = finder?.enclosingScrollView else {
+            return false
+        }
+        let insets = scrollView.adjustedContentInset
+        return scrollView.contentSize.height + insets.top + insets.bottom - scrollView.bounds.height > Self.titleAllowance
+    }
+
     @discardableResult
     func scrollToBottom() -> Bool { false }
 
-    /// No-op: the scroller-width loop is an AppKit legacy-scroller behavior with no UIKit equivalent.
-    func stabilizeScrollerWidth() {}
-
     func traceGeometry() -> String? { nil }
+}
+
+/// An invisible view in the background of the transcript's content, by which the scroller finds the scroll view.
+struct ChatScrollViewFinder: UIViewRepresentable {
+    let scroller: ChatTranscriptScroller
+
+    func makeUIView(context: Context) -> UIView {
+        let view = FinderView()
+        view.scroller = scroller
+        view.isUserInteractionEnabled = false
+        scroller.finder = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+
+    private final class FinderView: UIView {
+        weak var scroller: ChatTranscriptScroller?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                scroller?.finderDidMoveToWindow()
+            }
+        }
+    }
+}
+
+private extension UIView {
+    var enclosingScrollView: UIScrollView? {
+        sequence(first: self, next: \.superview).lazy.compactMap { $0 as? UIScrollView }.first
+    }
+
+    var enclosingController: UIViewController? {
+        sequence(first: self as UIResponder, next: \.next).lazy.compactMap { $0 as? UIViewController }.first
+    }
 }
 
 #endif

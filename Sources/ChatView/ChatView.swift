@@ -274,9 +274,9 @@ public struct ChatView: View {
                     // Scroll-invariant space the row diagnostics record their frames in (a name
                     // registration only; no layout effect when diagnostics are off).
                     .coordinateSpace(name: ChatViewDiagnostics.transcriptSpace)
-                    // Hands the backing NSScrollView to the scroller (macOS only, zero-size, no layout
-                    // effect). On the vstack rather than in it, so a lazy row scrolling off screen can
-                    // never take the reference with it.
+                    // Hands the backing scroll view to the scroller (invisible, no layout effect). On the
+                    // vstack rather than in it, so a lazy row scrolling off screen can never take the
+                    // reference with it.
                     .background(transcriptScrollViewFinder)
                     // The pin's geometry (see transcriptMetrics). On the vstack for the same reason:
                     // a lazy row, the bottom sentinel included, stops reporting once off screen.
@@ -396,9 +396,11 @@ public struct ChatView: View {
                 .onChange(of: scrollRequest) { _, target in
                     // Jump to a tapped reply quote's original message (a brief highlight follows).
                     guard let target else { return }
-                    pinTracker.noteProgrammaticScroll()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(target, anchor: .center)
+                    scroller.whenSafe { _ in
+                        pinTracker.noteProgrammaticScroll()
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
                     }
                     scrollRequest = nil
                 }
@@ -413,15 +415,9 @@ public struct ChatView: View {
         }
     }
 
-    /// Captures the transcript's backing NSScrollView so the follow can scroll it directly; nothing at
-    /// all on platforms where ScrollViewProxy stays the only route.
-    @ViewBuilder
+    /// Hands the transcript's backing scroll view to the scroller.
     private var transcriptScrollViewFinder: some View {
-        #if os(macOS)
         ChatScrollViewFinder(scroller: scroller)
-        #else
-        EmptyView()
-        #endif
     }
 
     /// The bottom-of-content marker: the scrollTo target for "the bottom". Reports nothing - a lazy row
@@ -537,13 +533,19 @@ public struct ChatView: View {
             ChatViewDiagnostics.pinScroll("\(source.isEmpty ? "bottom" : source)/appkit")
             return
         }
-        ChatViewDiagnostics.pinScroll("\(source.isEmpty ? "bottom" : source)/proxy")
-        if animated {
-            withAnimation(.easeOut(duration: 0.15)) {
+        scroller.whenSafe { hasWaited in
+            if hasWaited {
+                guard isPinnedToBottom else { return }   // the reader has gone up since
+                pinTracker.noteProgrammaticScroll()
+            }
+            ChatViewDiagnostics.pinScroll("\(source.isEmpty ? "bottom" : source)/proxy")
+            if animated {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                }
+            } else {
                 proxy.scrollTo(bottomAnchor, anchor: .bottom)
             }
-        } else {
-            proxy.scrollTo(bottomAnchor, anchor: .bottom)
         }
     }
 
@@ -729,9 +731,13 @@ public struct ChatView: View {
             return
         }
         let fraction = min(1, max(0, (match.midY - row.minY) / row.height))
-        pinTracker.noteProgrammaticScroll()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            proxy.scrollTo(hit.itemID, anchor: UnitPoint(x: 0, y: fraction))
+        // A row on screen reports while the screen still slides in, and then this would be the first scroll. It takes the
+        // place of the centering scroll held with it, which aims at the same row.
+        scroller.whenSafe { _ in
+            pinTracker.noteProgrammaticScroll()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                proxy.scrollTo(hit.itemID, anchor: UnitPoint(x: 0, y: fraction))
+            }
         }
     }
 
